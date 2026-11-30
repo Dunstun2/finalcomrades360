@@ -37,7 +37,9 @@ import {
   FaClock,
   FaBan,
   FaImage,
-  FaPlay
+  FaPlay,
+  FaGift,
+  FaCreditCard
 } from 'react-icons/fa';
 import { useAuth } from '@/contexts/AuthContext';
 
@@ -135,6 +137,8 @@ const adminMenuItems = [
       { name: 'Product Directory', path: '/dashboard/products', icon: <FaBox className="mr-2" /> },
       { name: 'Categories', path: '/dashboard/categories', icon: <FaBoxes className="mr-2" /> },
       { name: 'FastFood', path: '/dashboard/fastfood', icon: <FaUtensils className="mr-2" /> },
+      { name: 'Kitchen Workers', path: '/seller/workers', icon: <FaUsers className="mr-2" /> },
+      { name: 'Worker Dashboard', path: '/worker/dashboard', icon: <FaUtensils className="mr-2" /> },
       { name: 'Services', path: '/dashboard/services', icon: <FaTools className="mr-2" /> },
       { name: 'Deletion Requests', path: '/dashboard/products/deletion-requests', icon: <FaTimes className="mr-2" /> },
       { name: 'Recycle Bin', path: '/dashboard/products/recycle-bin', icon: <FaClipboardList className="mr-2" /> }
@@ -171,6 +175,7 @@ const adminMenuItems = [
       { name: 'System Revenue', path: '/dashboard/finance/revenue', icon: <FaMoneyBillWave className="mr-2" /> },
       { name: 'Global Earning Verification', path: '/dashboard/finance/payouts?tab=audit', icon: <FaShieldAlt className="mr-2" /> },
       { name: 'Global Withdrawal Disbursements', path: '/dashboard/finance/payouts', icon: <FaMoneyBill className="mr-2" /> },
+      { name: 'Payment Options & Methods', path: '/dashboard/payment-methods', icon: <FaCreditCard className="mr-2" /> },
       { name: 'Logistics Invoices', path: '/dashboard/finance/logistics-invoices', icon: <FaFileAlt className="mr-2" /> }
     ]
   },
@@ -230,6 +235,18 @@ const adminMenuItems = [
     path: '/dashboard/subscriptions',
     icon: <FaClipboardList className="mr-3" />,
     roles: ['admin', 'superadmin', 'super_admin'],
+  },
+  {
+    name: 'Prepaid Vouchers',
+    path: '/dashboard/vouchers',
+    icon: <FaGift className="mr-3" />,
+    roles: ['admin', 'superadmin', 'super_admin'],
+  },
+  {
+    name: 'Payment Methods',
+    path: '/dashboard/payment-methods',
+    icon: <FaCreditCard className="mr-3" />,
+    roles: ['admin', 'superadmin', 'super_admin', 'finance_manager'],
   },
   {
     name: 'CMS',
@@ -332,6 +349,12 @@ const customerMenuItems = [
     name: 'My Meal Plan',
     path: '/customer/subscriptions',
     icon: <FaClipboardList className="mr-3" />,
+    roles: ['customer']
+  },
+  {
+    name: 'My Vouchers',
+    path: '/customer/vouchers',
+    icon: <FaGift className="mr-3" />,
     roles: ['customer']
   },
   {

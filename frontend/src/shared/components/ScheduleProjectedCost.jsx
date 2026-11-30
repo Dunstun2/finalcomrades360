@@ -1,4 +1,5 @@
 import React from 'react';
+import { formatScheduleDateTime, formatTime12 } from '@/shared/utils/scheduleDateTime';
 
 // Helper functions from MealPlanBuilder
 const getCustomerPrice = (item) => {
@@ -10,15 +11,35 @@ const getCustomerPrice = (item) => {
 };
 
 const DAY_ORDER = { monday:1, tuesday:2, wednesday:3, thursday:4, friday:5, saturday:6, sunday:7 };
+const DAY_INDEX = { sunday: 0, monday: 1, tuesday: 2, wednesday: 3, thursday: 4, friday: 5, saturday: 6 };
 const MEAL_ORDER = { breakfast: 0, lunch: 1, dinner: 2 };
 
-const sortSlots = (slots) =>
-  [...slots].sort((a, b) => {
-    const da = DAY_ORDER[a.dayOfWeek] ?? 99;
-    const db = DAY_ORDER[b.dayOfWeek] ?? 99;
+const sortSlots = (slots, startDate = null) => {
+  let startDayIdx = null;
+  if (startDate) {
+    const rawDate = new Date(startDate);
+    if (!isNaN(rawDate.getTime())) {
+      startDayIdx = rawDate.getDay();
+    }
+  }
+
+  return [...slots].sort((a, b) => {
+    let da = DAY_ORDER[a.dayOfWeek?.toLowerCase()] ?? 99;
+    let db = DAY_ORDER[b.dayOfWeek?.toLowerCase()] ?? 99;
+
+    if (startDayIdx !== null) {
+      const idxA = DAY_INDEX[a.dayOfWeek?.toLowerCase()];
+      const idxB = DAY_INDEX[b.dayOfWeek?.toLowerCase()];
+      if (idxA !== undefined && idxB !== undefined) {
+        da = (idxA - startDayIdx + 7) % 7;
+        db = (idxB - startDayIdx + 7) % 7;
+      }
+    }
+
     if (da !== db) return da - db;
     return (MEAL_ORDER[a.mealTimeType] ?? 9) - (MEAL_ORDER[b.mealTimeType] ?? 9);
   });
+};
 
 /**
  * ScheduleProjectedCost Component - Mobile-Optimized table showing meal schedule and costs
@@ -35,11 +56,39 @@ export default function ScheduleProjectedCost({
   slots = [], 
   fastFoodItems = [], 
   activeBenefits = [],
+  startDate = null,
+  occurrences = [],
   title = "📊 Schedule & Projected Cost",
   description = "Preview of how benefits apply across the scheduled meals.",
   billingCycle = "Cycle"
 }) {
   if (!slots || slots.length === 0) return null;
+
+  const formatSlotDateTime = (dayOfWeek, preferredTime) => {
+    if (startDate) {
+      const rawDate = new Date(startDate);
+      if (!isNaN(rawDate.getTime())) {
+        const startYear = rawDate.getFullYear();
+        const startMonth = rawDate.getMonth();
+        const startDay = rawDate.getDate();
+        const startDayIdx = new Date(startYear, startMonth, startDay).getDay();
+        const dayIdx = DAY_INDEX[dayOfWeek?.toLowerCase()];
+        if (dayIdx !== undefined) {
+          const offsetDays = (dayIdx - startDayIdx + 7) % 7;
+          const deliveryDate = new Date(startYear, startMonth, startDay + offsetDays);
+          const weekdayShort = deliveryDate.toLocaleDateString('en-US', { weekday: 'short' });
+          const monthShort = deliveryDate.toLocaleDateString('en-US', { month: 'short' });
+          const dayNum = deliveryDate.getDate();
+          const yearNum = deliveryDate.getFullYear();
+          return {
+            dateStr: `${weekdayShort}, ${monthShort} ${dayNum}, ${yearNum}`,
+            shortTimeStr: formatTime12(preferredTime)
+          };
+        }
+      }
+    }
+    return formatScheduleDateTime(dayOfWeek, preferredTime);
+  };
 
   const FALLBACK_FEE = 50;
 
@@ -59,7 +108,7 @@ export default function ScheduleProjectedCost({
   // Group into delivery trips (same date+time)
   const grouped = {};
   
-  sortSlots(slots).forEach(slot => {
+  sortSlots(slots, startDate).forEach(slot => {
     const key = `${slot.dayOfWeek}|${slot.preferredTime}`;
     if (!grouped[key]) grouped[key] = { dayOfWeek: slot.dayOfWeek, preferredTime: slot.preferredTime, items: [] };
     
@@ -199,7 +248,83 @@ export default function ScheduleProjectedCost({
     };
   });
 
-  const savings = (rawFood + rawDel) - (finalFood + finalDel);
+
+  const getSlotDeliveryStatus = (group, dt) => {
+    if (!occurrences || occurrences.length === 0) return null;
+
+    let slotYMD = null;
+    if (dt?.dateStr) {
+      const p = new Date(dt.dateStr);
+      if (!isNaN(p.getTime())) {
+        const y = p.getFullYear();
+        const m = String(p.getMonth() + 1).padStart(2, '0');
+        const d = String(p.getDate()).padStart(2, '0');
+        slotYMD = `${y}-${m}-${d}`;
+      }
+    }
+
+    const slotItems = (group.items || []).map(i => (i.food?.name || '').toLowerCase().trim());
+    const slotTime = (group.preferredTime || '').replace(/[^0-9:]/g, '');
+
+    const matched = occurrences.find(occ => {
+      const occRaw = occ.date || occ.scheduledDate || occ.deliveryDate;
+      if (slotYMD && occRaw) {
+        const occYMD = String(occRaw).substring(0, 10);
+        if (slotYMD !== occYMD) return false;
+      }
+
+      const occItemName = (
+        occ.schedule?.preferredFastFoodItem?.name ||
+        occ.order?.items?.[0]?.name ||
+        occ.order?.orderItems?.[0]?.name ||
+        ''
+      ).toLowerCase().trim();
+
+      if (occItemName && slotItems.length > 0) {
+        const matches = slotItems.some(rn => rn.includes(occItemName) || occItemName.includes(rn));
+        if (!matches) return false;
+      }
+
+      const occTime = String(occ.schedule?.preferredTime || '').replace(/[^0-9:]/g, '');
+      if (occTime && slotTime && !slotTime.includes(occTime) && !occTime.includes(slotTime)) {
+        return false;
+      }
+
+      return true;
+    });
+
+    return matched ? (matched.status || matched.order?.status || 'scheduled') : null;
+  };
+
+  const renderStatusBadge = (status) => {
+    if (status === 'delivered') {
+      return (
+        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-black uppercase tracking-wide bg-emerald-100 text-emerald-800 border border-emerald-300 shadow-2xs">
+          <span className="text-sm font-bold text-emerald-600">✓</span>
+          <span>Delivered</span>
+        </span>
+      );
+    }
+    if (status === 'skipped') {
+      return (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-amber-50 text-amber-800 border border-amber-200">
+          <span>⏭️</span>
+          <span>Skipped</span>
+        </span>
+      );
+    }
+    if (status === 'scheduled') {
+      return (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-blue-50 text-blue-700 border border-blue-200">
+          <span>⏳</span>
+          <span>Scheduled</span>
+        </span>
+      );
+    }
+    return <span className="text-gray-400 text-xs font-medium">—</span>;
+  };
+
+    const savings = (rawFood + rawDel) - (finalFood + finalDel);
 
   return (
     <div className="mt-6 border-t pt-5">
@@ -208,17 +333,27 @@ export default function ScheduleProjectedCost({
       
       {/* Mobile Layout - Card Format */}
       <div className="block sm:hidden space-y-3">
-        {processedRows.map((rowData, idx) => (
-          <div key={idx} className="bg-white border border-gray-200 rounded-lg p-4 shadow-sm">
-            {/* Schedule Header */}
-            <div className="flex items-center justify-between mb-3">
-              <div className="font-medium text-gray-900 text-sm capitalize">
-                {rowData.group.dayOfWeek} {rowData.group.preferredTime}
+        {processedRows.map((rowData, idx) => {
+          const dt = formatSlotDateTime(rowData.group.dayOfWeek, rowData.group.preferredTime);
+          return (
+            <div key={idx} className="bg-white border border-gray-200 rounded-lg p-4 shadow-sm">
+              {/* Schedule Header */}
+              <div className="flex items-start justify-between mb-3 gap-2">
+                <div className="flex flex-col">
+                  <span className="font-bold text-gray-900 text-xs sm:text-sm flex items-center gap-1">
+                    <span>📅</span> {dt.dateStr}
+                  </span>
+                  <span className="text-xs text-gray-500 flex items-center gap-1 mt-0.5">
+                    <span>⏰</span> {dt.shortTimeStr}
+                  </span>
+                </div>
+                <div className="flex flex-col items-end gap-1">
+                  <div className="text-sm font-bold text-blue-600 flex-shrink-0">
+                    KES {rowData.finalRowCost.toFixed(0)}
+                  </div>
+                  {renderStatusBadge(getSlotDeliveryStatus(rowData.group, dt))}
+                </div>
               </div>
-              <div className="text-sm font-bold text-blue-600">
-                KES {rowData.finalRowCost.toFixed(0)}
-              </div>
-            </div>
             
             {/* Food Items */}
             <div className="mb-3">
@@ -254,7 +389,7 @@ export default function ScheduleProjectedCost({
               <div className="flex flex-wrap">{rowData.tags}</div>
             </div>
           </div>
-        ))}
+        ); })}
 
         {/* Mobile Summary */}
         <div className="bg-gray-50 border border-gray-200 rounded-lg p-4 mt-4">
@@ -275,7 +410,7 @@ export default function ScheduleProjectedCost({
             )}
             <div className="border-t border-gray-200 pt-2 mt-2">
               <div className="flex justify-between text-base">
-                <span className="font-bold text-gray-900">Final Total ({billingCycle}):</span>
+                <span className="font-bold text-gray-900">Final Total ({!billingCycle || billingCycle === 'Cycle' || billingCycle === 'one_time' ? 'One-Time' : billingCycle}):</span>
                 <span className="font-bold text-blue-600">KES {(finalFood + finalDel).toFixed(0)}</span>
               </div>
             </div>
@@ -288,17 +423,24 @@ export default function ScheduleProjectedCost({
         <table className="min-w-full divide-y divide-gray-200 text-sm">
           <thead className="bg-gray-50">
             <tr>
-              {['Schedule','Item','Base Food','Delivery','Benefits Applied','Final Cost'].map(h => (
+              {['📅 Delivery Date & Time','Item','Base Food','Delivery','Benefits Applied','Final Cost','Status'].map(h => (
                 <th key={h} className="px-2 lg:px-3 py-2 text-left text-xs font-semibold text-gray-600 whitespace-nowrap">{h}</th>
               ))}
             </tr>
           </thead>
           <tbody className="divide-y divide-gray-200 bg-white">
-            {processedRows.map((rowData, idx) => (
-              <tr key={idx}>
-                <td className="px-2 lg:px-3 py-2 text-xs text-gray-700 capitalize align-top whitespace-nowrap">
-                  {rowData.group.dayOfWeek} {rowData.group.preferredTime}
-                </td>
+            {processedRows.map((rowData, idx) => {
+              const dt = formatSlotDateTime(rowData.group.dayOfWeek, rowData.group.preferredTime);
+              return (
+                <tr key={idx}>
+                  <td className="px-2 lg:px-3 py-2 text-xs text-gray-700 align-top whitespace-nowrap">
+                    <div className="font-bold text-gray-900 flex items-center gap-1">
+                      <span>📅</span> {dt.dateStr}
+                    </div>
+                    <div className="text-[11px] text-gray-500 flex items-center gap-1 mt-0.5 font-medium">
+                      <span>⏰</span> {dt.shortTimeStr}
+                    </div>
+                  </td>
                 <td className="px-2 lg:px-3 py-2 text-xs font-medium text-gray-900 align-top">
                   {rowData.collapsed.length > 0 ? rowData.collapsed.map((i, n) => (
                     <div key={n}>
@@ -325,28 +467,32 @@ export default function ScheduleProjectedCost({
                 <td className="px-2 lg:px-3 py-2 text-xs font-bold text-gray-900 text-right align-top">
                   KES {rowData.finalRowCost.toFixed(0)}
                 </td>
+                <td className="px-2 lg:px-3 py-2 text-center align-middle whitespace-nowrap">
+                  {renderStatusBadge(getSlotDeliveryStatus(rowData.group, dt))}
+                </td>
               </tr>
-            ))}
+            );
+          })}
             
             <tr className="bg-gray-50 border-t-2 border-gray-200">
               <td colSpan="2" className="px-2 lg:px-3 py-2 text-xs font-semibold text-gray-600 text-right">Raw Totals:</td>
               <td className="px-2 lg:px-3 py-2 text-xs font-semibold text-gray-600 text-right">KES {rawFood.toFixed(0)}</td>
               <td className="px-2 lg:px-3 py-2 text-xs font-semibold text-gray-600 text-right">KES {rawDel.toFixed(0)}</td>
-              <td /><td className="px-2 lg:px-3 py-2 text-xs font-semibold text-gray-600 text-right">KES {(rawFood+rawDel).toFixed(0)}</td>
+              <td /><td className="px-2 lg:px-3 py-2 text-xs font-semibold text-gray-600 text-right">KES {(rawFood+rawDel).toFixed(0)}</td><td />
             </tr>
             {savings > 0 && (
               <tr className="bg-green-50 border-t border-gray-200">
                 <td colSpan="2" className="px-2 lg:px-3 py-2 text-xs font-medium text-green-700 text-right">Benefit Savings:</td>
                 <td className="px-2 lg:px-3 py-2 text-xs font-medium text-green-700 text-right">- KES {(rawFood-finalFood).toFixed(0)}</td>
                 <td className="px-2 lg:px-3 py-2 text-xs font-medium text-green-700 text-right">- KES {(rawDel-finalDel).toFixed(0)}</td>
-                <td /><td className="px-2 lg:px-3 py-2 text-xs font-medium text-green-700 text-right">- KES {savings.toFixed(0)}</td>
+                <td /><td className="px-2 lg:px-3 py-2 text-xs font-medium text-green-700 text-right">- KES {savings.toFixed(0)}</td><td />
               </tr>
             )}
             <tr className={`${savings > 0 ? 'bg-blue-50' : 'bg-gray-50'} border-t-2 border-gray-300`}>
               <td colSpan="2" className="px-2 lg:px-3 py-3 text-sm font-bold text-gray-900 text-right">Final Totals (Entire Schedule):</td>
               <td className="px-2 lg:px-3 py-3 text-sm font-bold text-gray-900 text-right">KES {finalFood.toFixed(0)}</td>
               <td className="px-2 lg:px-3 py-3 text-sm font-bold text-gray-900 text-right">KES {finalDel.toFixed(0)}</td>
-              <td /><td className="px-2 lg:px-3 py-3 text-sm font-bold text-blue-800 text-right">KES {(finalFood+finalDel).toFixed(0)}</td>
+              <td /><td className="px-2 lg:px-3 py-3 text-sm font-bold text-blue-800 text-right">KES {(finalFood+finalDel).toFixed(0)}</td><td />
             </tr>
           </tbody>
         </table>

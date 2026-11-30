@@ -3,7 +3,7 @@ const { Model } = require('sequelize');
 module.exports = (sequelize, DataTypes) => {
   class Plan extends Model {
     static associate(models) {
-      Plan.hasMany(models.PlanBenefit, { foreignKey: 'planId', as: 'benefits' });
+      Plan.hasMany(models.Benefit, { foreignKey: 'planId', as: 'benefits' });
       Plan.hasMany(models.Subscription, { foreignKey: 'planId', as: 'subscriptions' });
       Plan.belongsTo(models.BenefitPackage, { foreignKey: 'benefitPackageId', as: 'benefitPackage' });
       Plan.belongsTo(models.User, { foreignKey: 'creatorId', as: 'creator' });
@@ -55,7 +55,10 @@ module.exports = (sequelize, DataTypes) => {
       defaultValue: 0.00
     },
     billingCycle: {
-      type: DataTypes.ENUM('weekly', 'monthly', 'daily'),
+      // 'one_time' => meal plans pay once for full plan price, no renewal.
+      // 'weekly'/'monthly'/'daily' => recurring plans (seller, service, laundry, delivery).
+      // null => legacy/unset, treated as one_time for meal plans.
+      type: DataTypes.ENUM('weekly', 'monthly', 'daily', 'one_time'),
       allowNull: true
     },
     currency: {

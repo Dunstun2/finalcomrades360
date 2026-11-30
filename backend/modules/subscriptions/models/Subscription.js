@@ -10,6 +10,7 @@ module.exports = (sequelize, DataTypes) => {
       Subscription.hasMany(models.MealOccurrence, { foreignKey: 'subscriptionId', as: 'occurrences' });
       Subscription.hasMany(models.SubscriptionInvoice, { foreignKey: 'subscriptionId', as: 'invoices' });
       Subscription.hasMany(models.SubscriptionEvent, { foreignKey: 'subscriptionId', as: 'events' });
+      if (models.Order) { Subscription.hasMany(models.Order, { foreignKey: 'subscriptionId', as: 'orders' }); }
     }
   }
 
@@ -95,6 +96,23 @@ module.exports = (sequelize, DataTypes) => {
       allowNull: true,
       unique: true
     },
+    guestManageTokenExpiresAt: {
+      type: DataTypes.DATE,
+      allowNull: true,
+      comment: 'Expiration timestamp for guest access token'
+    },
+    // Anti-Abuse & Financial Tracking Fields
+    totalRefunded: {
+      type: DataTypes.FLOAT,
+      allowNull: false,
+      defaultValue: 0.0,
+      comment: 'Accumulated refunded amount for this subscription across skips and cancellations'
+    },
+    lastPlanChangeAt: {
+      type: DataTypes.DATE,
+      allowNull: true,
+      comment: 'Timestamp of last upgrade/downgrade to enforce anti-churn cooling periods'
+    },
     // Subscription lifecycle fields
     activatedAt: {
       type: DataTypes.DATE,
@@ -110,6 +128,23 @@ module.exports = (sequelize, DataTypes) => {
       type: DataTypes.TEXT,
       allowNull: true,
       comment: 'Reason for subscription cancellation'
+    },
+    cancelledBy: {
+      type: DataTypes.STRING(50),
+      allowNull: true,
+      comment: 'Who cancelled the subscription: customer, admin, or system'
+    },
+    // Dunning / retry tracking fields
+    renewalRetryCount: {
+      type: DataTypes.INTEGER,
+      allowNull: false,
+      defaultValue: 0,
+      comment: 'Number of consecutive failed auto-renewal attempts. Reset to 0 on successful renewal.'
+    },
+    lastRenewalAttemptAt: {
+      type: DataTypes.DATE,
+      allowNull: true,
+      comment: 'Timestamp of the most recent renewal attempt (successful or failed)'
     }
   }, {
     sequelize,

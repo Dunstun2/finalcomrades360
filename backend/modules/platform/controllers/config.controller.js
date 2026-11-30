@@ -8,6 +8,7 @@ const PUBLIC_KEYS = [
     'seo_pages',
     'finance_settings',
     'logistic_settings',
+    'mpesa_manual_instructions',
     'delivery_route_fees',
     'delivery_fee_agent_share',
     'delivery_fee_station_share',

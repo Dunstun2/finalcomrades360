@@ -36,6 +36,14 @@ module.exports = (sequelize, DataTypes) => {
       type: DataTypes.DATEONLY,
       allowNull: false
     },
+    preferredTime: {
+      type: DataTypes.STRING(10),
+      allowNull: true
+    },
+    mealTimeType: {
+      type: DataTypes.STRING(20),
+      allowNull: true
+    },
     status: {
       type: DataTypes.ENUM('scheduled', 'prepared', 'skipped', 'delivered', 'cancelled'),
       allowNull: false,
@@ -65,7 +73,14 @@ module.exports = (sequelize, DataTypes) => {
     sequelize,
     modelName: 'MealOccurrence',
     freezeTableName: true,
-    timestamps: true
+    timestamps: true,
+    indexes: [
+      {
+        unique: true,
+        fields: ['subscriptionId', 'mealScheduleId', 'date'],
+        name: 'unique_meal_occurrence_schedule_date'
+      }
+    ]
   });
 
   return MealOccurrence;

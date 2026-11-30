@@ -7,7 +7,7 @@ const registerSchema = Joi.object({
   email: Joi.string().allow('', null).empty(['', null]).email().optional().messages({
     'string.email': 'Please provide a valid email address'
   }),
-  phone: Joi.string().allow('', null).empty(['', null]).pattern(/^(\+254|0)[17]\d{8}$/).optional().messages({
+  phone: Joi.string().allow('', null).empty(['', null]).pattern(/^(\+254|254|0)?[17]\d{8}$/).optional().messages({
     'string.pattern.base': 'Please provide a valid Kenyan phone number'
   }),
   password: Joi.string()
@@ -42,21 +42,24 @@ const sendOtpSchema = Joi.object({
   email: Joi.string().email().optional().messages({
     'string.email': 'Please provide a valid email address'
   }),
-  phone: Joi.string().pattern(/^(\+254|0)[17]\d{8}$/).optional().messages({
+  phone: Joi.string().pattern(/^(\+254|254|0)?[17]\d{8}$/).optional().messages({
     'string.pattern.base': 'Please provide a valid Kenyan phone number'
   })
 });
 
 const loginSchema = Joi.object({
-  // Accept 'identifier' (email or phone)
-  identifier: Joi.string().required().messages({
-    'string.empty': 'Email or phone number is required',
-    'any.required': 'Email or phone number is required'
+  // Accept 'identifier', 'email', or 'phone'
+  identifier: Joi.string().optional().messages({
+    'string.empty': 'Email or phone number is required'
   }),
+  email: Joi.string().optional(),
+  phone: Joi.string().optional(),
   password: Joi.string().required().messages({
     'string.empty': 'Password is required',
     'any.required': 'Password is required'
   })
+}).or('identifier', 'email', 'phone').messages({
+  'object.missing': 'Email or phone number is required'
 }).unknown(true); // Allow other fields for backward compatibility
 
 // Product validation schemas

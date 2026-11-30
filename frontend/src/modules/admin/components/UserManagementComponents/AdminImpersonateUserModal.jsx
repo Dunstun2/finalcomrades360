@@ -46,6 +46,7 @@ export default function AdminImpersonateUserModal({ isOpen, onClose, onSuccess }
       const currentUser = localStorage.getItem('user');
       if (currentToken) {
         localStorage.setItem('admin_token_backup', currentToken);
+        localStorage.setItem('admin_return_url', window.location.pathname + window.location.search);
       }
       if (currentUser) {
         localStorage.setItem('admin_user_backup', currentUser);
@@ -53,13 +54,17 @@ export default function AdminImpersonateUserModal({ isOpen, onClose, onSuccess }
 
       // Save the new token
       localStorage.setItem('token', res.data.token);
+      if (res.data.user) {
+        localStorage.setItem('user', JSON.stringify(res.data.user));
+      }
       
-      if (onSuccess) onSuccess('Impersonation started. Reloading page...');
+      const targetPath = res.data.defaultPath || '/customer';
+      if (onSuccess) onSuccess(`Impersonation started. Redirecting to ${targetPath}...`);
       
       // Reload to apply new context
       setTimeout(() => {
-          window.location.href = '/';
-      }, 1500);
+          window.location.href = targetPath;
+      }, 1000);
       
     } catch (err) {
       setError(err.response?.data?.message || 'Failed to start impersonation.');
@@ -149,7 +154,7 @@ export default function AdminImpersonateUserModal({ isOpen, onClose, onSuccess }
               
               <div className="bg-indigo-50 text-indigo-800 p-3 rounded-lg text-xs font-medium border border-indigo-200 mt-2 flex gap-2">
                 <FaUserSecret className="shrink-0 mt-0.5 text-indigo-500 text-lg" />
-                <span>By continuing, you will be logged out of your admin account and logged in as this user. To return to the admin panel, you will need to log out and log back in.</span>
+                <span>You will enter this user's account to diagnose and perform actions on their behalf. A persistent floating <strong>EXIT</strong> button will remain on your screen to return to the Admin panel with 1 click at any time.</span>
               </div>
             </div>
           )}

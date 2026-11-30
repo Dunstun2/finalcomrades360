@@ -2,16 +2,38 @@ import React, { useState, useEffect } from 'react';
 import api from '@/shared/services/api';
 import { FaCopy, FaCheck } from 'react-icons/fa';
 
-const MpesaManualInstructions = ({ amount, orderId = '', onScreenshotUpload, required = false }) => {
-  const [config, setConfig] = useState({ paybill: '714888', accountNumber: '223052' });
-  const [loading, setLoading] = useState(true);
+const MpesaManualInstructions = ({
+  amount,
+  orderId = '',
+  onScreenshotUpload,
+  required = false,
+  tillNumber = null,
+  paybillNumber = null,
+  accountNumber = null,
+  accountName = null,
+  instructions = null
+}) => {
+  const [config, setConfig] = useState({
+    paybill: paybillNumber || '714888',
+    accountNumber: accountNumber || '223052',
+    till: tillNumber || '174379',
+    accountName: accountName || 'COMRADES360'
+  });
+  const [loading, setLoading] = useState(false);
   const [copiedField, setCopiedField] = useState(null);
   const [uploading, setUploading] = useState(false);
   const [uploadedUrl, setUploadedUrl] = useState(null);
 
+  const displayTill = tillNumber || config.till || '174379';
+  const displayPaybill = paybillNumber || config.paybill || '714888';
+  const displayAccount = accountNumber || config.accountNumber || (orderId ? `ORD-${orderId}` : 'COMRADES');
+  const displayAccountName = accountName || config.accountName || 'COMRADES360';
+
   useEffect(() => {
+    if (tillNumber || paybillNumber) return; // Prop overrides API fetch
     const fetchConfig = async () => {
       try {
+        setLoading(true);
         const response = await api.get('/platform/config/mpesa_manual_instructions');
         if (response.data?.success && response.data?.data) {
           const data = typeof response.data.data === 'string' 
@@ -26,7 +48,7 @@ const MpesaManualInstructions = ({ amount, orderId = '', onScreenshotUpload, req
       }
     };
     fetchConfig();
-  }, []);
+  }, [tillNumber, paybillNumber]);
 
   const handleCopy = (text, field) => {
     navigator.clipboard.writeText(text);
@@ -77,39 +99,87 @@ const MpesaManualInstructions = ({ amount, orderId = '', onScreenshotUpload, req
           </p>
           
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div className="bg-white p-3 rounded border border-green-100 flex justify-between items-center">
-              <div>
-                <p className="text-xs text-gray-500 uppercase tracking-widest font-semibold mb-1">Paybill Number</p>
-                <p className="text-lg font-bold text-gray-900 tracking-wider flex items-center gap-2">
-                  {config.paybill}
-                </p>
+            {tillNumber ? (
+              <div className="bg-white p-3 rounded border border-green-100 flex justify-between items-center sm:col-span-2">
+                <div>
+                  <p className="text-xs text-gray-500 uppercase tracking-widest font-semibold mb-1">Buy Goods Till Number</p>
+                  <p className="text-xl font-mono font-bold text-gray-900 tracking-wider flex items-center gap-2">
+                    {displayTill}
+                  </p>
+                  <p className="text-[11px] text-gray-500 mt-0.5">Lipa na M-Pesa → Buy Goods and Services</p>
+                </div>
+                <button 
+                  type="button"
+                  onClick={() => handleCopy(displayTill, 'till')}
+                  className={`p-2 rounded transition-colors ${copiedField === 'till' ? 'bg-green-100 text-green-600' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}
+                  title="Copy Till Number"
+                >
+                  {copiedField === 'till' ? <FaCheck size={14} /> : <FaCopy size={14} />}
+                </button>
               </div>
-              <button 
-                type="button"
-                onClick={() => handleCopy(config.paybill, 'paybill')}
-                className={`p-2 rounded transition-colors ${copiedField === 'paybill' ? 'bg-green-100 text-green-600' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}
-                title="Copy Paybill"
-              >
-                {copiedField === 'paybill' ? <FaCheck size={14} /> : <FaCopy size={14} />}
-              </button>
-            </div>
+            ) : (
+              <>
+                <div className="bg-white p-3 rounded border border-green-100 flex justify-between items-center">
+                  <div>
+                    <p className="text-xs text-gray-500 uppercase tracking-widest font-semibold mb-1">Paybill Number</p>
+                    <p className="text-lg font-bold text-gray-900 tracking-wider flex items-center gap-2">
+                      {displayPaybill}
+                    </p>
+                  </div>
+                  <button 
+                    type="button"
+                    onClick={() => handleCopy(displayPaybill, 'paybill')}
+                    className={`p-2 rounded transition-colors ${copiedField === 'paybill' ? 'bg-green-100 text-green-600' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}
+                    title="Copy Paybill"
+                  >
+                    {copiedField === 'paybill' ? <FaCheck size={14} /> : <FaCopy size={14} />}
+                  </button>
+                </div>
 
-            <div className="bg-white p-3 rounded border border-green-100 flex justify-between items-center">
-              <div>
-                <p className="text-xs text-gray-500 uppercase tracking-widest font-semibold mb-1">Account Number</p>
-                <p className="text-lg font-bold text-gray-900 tracking-wider flex items-center gap-2">
-                  {config.accountNumber}
-                </p>
+                <div className="bg-white p-3 rounded border border-green-100 flex justify-between items-center">
+                  <div>
+                    <p className="text-xs text-gray-500 uppercase tracking-widest font-semibold mb-1">Account Number</p>
+                    <p className="text-lg font-bold text-gray-900 tracking-wider flex items-center gap-2">
+                      {displayAccount}
+                    </p>
+                  </div>
+                  <button 
+                    type="button"
+                    onClick={() => handleCopy(displayAccount, 'account')}
+                    className={`p-2 rounded transition-colors ${copiedField === 'account' ? 'bg-green-100 text-green-600' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}
+                    title="Copy Account Number"
+                  >
+                    {copiedField === 'account' ? <FaCheck size={14} /> : <FaCopy size={14} />}
+                  </button>
+                </div>
+              </>
+            )}
+
+            {/* Registered Recipient / Business Name */}
+            {displayAccountName && (
+              <div className="bg-white p-3 rounded border border-green-200 sm:col-span-2 flex justify-between items-center">
+                <div>
+                  <p className="text-xs text-emerald-800 uppercase tracking-widest font-bold mb-1 flex items-center gap-1.5">
+                    <span>Recipient / Account Name to Confirm</span>
+                    <span className="bg-emerald-100 text-emerald-800 text-[10px] px-1.5 py-0.5 rounded font-bold uppercase">Must Match</span>
+                  </p>
+                  <p className="text-lg font-mono font-bold text-emerald-950 tracking-wide flex items-center gap-2">
+                    {displayAccountName}
+                  </p>
+                  <p className="text-[11px] text-gray-600 mt-0.5">
+                    Your phone/bank confirmation prompt MUST display <strong>{displayAccountName}</strong> before you enter your PIN.
+                  </p>
+                </div>
+                <button 
+                  type="button"
+                  onClick={() => handleCopy(displayAccountName, 'accountName')}
+                  className={`p-2 rounded transition-colors ${copiedField === 'accountName' ? 'bg-green-100 text-green-600' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}
+                  title="Copy Recipient Name"
+                >
+                  {copiedField === 'accountName' ? <FaCheck size={14} /> : <FaCopy size={14} />}
+                </button>
               </div>
-              <button 
-                type="button"
-                onClick={() => handleCopy(config.accountNumber, 'account')}
-                className={`p-2 rounded transition-colors ${copiedField === 'account' ? 'bg-green-100 text-green-600' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}
-                title="Copy Account Number"
-              >
-                {copiedField === 'account' ? <FaCheck size={14} /> : <FaCopy size={14} />}
-              </button>
-            </div>
+            )}
           </div>
 
           {amount && (
@@ -131,37 +201,57 @@ const MpesaManualInstructions = ({ amount, orderId = '', onScreenshotUpload, req
             </div>
           )}
 
-          <div className="text-xs text-green-700 bg-green-100/50 p-2 rounded border border-green-200 mt-2">
-            <span className="font-semibold block mb-1">Steps:</span>
-            <ol className="list-decimal pl-4 space-y-1">
+          <div className="text-xs text-green-800 bg-green-100/60 p-3 rounded-lg border border-green-200 mt-2 space-y-1.5">
+            <span className="font-bold text-green-900 block mb-1">Step-by-Step Instructions:</span>
+            <ol className="list-decimal pl-4 space-y-1 text-gray-800">
               <li>Open M-Pesa on your phone.</li>
-              <li>Select Lipa na M-Pesa -&gt; Paybill.</li>
-              <li className="flex items-center gap-2 flex-wrap">
-                <span>Enter Business Number <strong>{config.paybill}</strong>.</span>
-                <button
-                  type="button"
-                  onClick={() => handleCopy(config.paybill, 'paybill_step')}
-                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold border transition-colors ${copiedField === 'paybill_step' ? 'bg-green-100 text-green-700 border-green-200' : 'bg-white text-gray-600 border-gray-200 hover:bg-gray-100'}`}
-                  title="Copy Business Number"
-                >
-                  {copiedField === 'paybill_step' ? <FaCheck size={10} /> : <FaCopy size={10} />}
-                  {copiedField === 'paybill_step' ? 'Copied' : 'Copy'}
-                </button>
-              </li>
-              <li className="flex items-center gap-2 flex-wrap">
-                <span>Enter Account Number <strong>{config.accountNumber}</strong>.</span>
-                <button
-                  type="button"
-                  onClick={() => handleCopy(config.accountNumber, 'account_step')}
-                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold border transition-colors ${copiedField === 'account_step' ? 'bg-green-100 text-green-700 border-green-200' : 'bg-white text-gray-600 border-gray-200 hover:bg-gray-100'}`}
-                  title="Copy Account Number"
-                >
-                  {copiedField === 'account_step' ? <FaCheck size={10} /> : <FaCopy size={10} />}
-                  {copiedField === 'account_step' ? 'Copied' : 'Copy'}
-                </button>
-              </li>
+              {tillNumber ? (
+                <>
+                  <li>Select <strong>Lipa na M-Pesa</strong> → <strong>Buy Goods and Services</strong>.</li>
+                  <li className="flex items-center gap-2 flex-wrap">
+                    <span>Enter Till Number <strong>{displayTill}</strong>.</span>
+                    <button
+                      type="button"
+                      onClick={() => handleCopy(displayTill, 'till_step')}
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold border transition-colors ${copiedField === 'till_step' ? 'bg-green-100 text-green-700 border-green-200' : 'bg-white text-gray-600 border-gray-200 hover:bg-gray-100'}`}
+                    >
+                      {copiedField === 'till_step' ? 'Copied' : 'Copy Till'}
+                    </button>
+                  </li>
+                </>
+              ) : (
+                <>
+                  <li>Select <strong>Lipa na M-Pesa</strong> → <strong>Paybill</strong>.</li>
+                  <li className="flex items-center gap-2 flex-wrap">
+                    <span>Enter Business Number <strong>{displayPaybill}</strong>.</span>
+                    <button
+                      type="button"
+                      onClick={() => handleCopy(displayPaybill, 'paybill_step')}
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold border transition-colors ${copiedField === 'paybill_step' ? 'bg-green-100 text-green-700 border-green-200' : 'bg-white text-gray-600 border-gray-200 hover:bg-gray-100'}`}
+                    >
+                      {copiedField === 'paybill_step' ? 'Copied' : 'Copy Business No.'}
+                    </button>
+                  </li>
+                  <li className="flex items-center gap-2 flex-wrap">
+                    <span>Enter Account Number <strong>{displayAccount}</strong>.</span>
+                    <button
+                      type="button"
+                      onClick={() => handleCopy(displayAccount, 'account_step')}
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold border transition-colors ${copiedField === 'account_step' ? 'bg-green-100 text-green-700 border-green-200' : 'bg-white text-gray-600 border-gray-200 hover:bg-gray-100'}`}
+                    >
+                      {copiedField === 'account_step' ? 'Copied' : 'Copy Account'}
+                    </button>
+                  </li>
+                </>
+              )}
+              {displayAccountName && (
+                <li className="font-semibold text-emerald-900 bg-emerald-100/60 p-1.5 rounded border border-emerald-300">
+                  ⚠️ Verify recipient prompt shows: <span className="font-mono font-bold underline">{displayAccountName}</span>
+                </li>
+              )}
               <li>Enter Amount {amount ? <strong>KES {amount.toLocaleString()}</strong> : ''}.</li>
-              <li>Enter M-Pesa PIN and confirm.</li>
+              <li>Enter your M-Pesa PIN and press Send.</li>
+              <li>You will receive an SMS confirmation stating you sent KES {amount ? amount.toLocaleString() : ''} to <strong>{displayAccountName}</strong>.</li>
             </ol>
           </div>
 

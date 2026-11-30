@@ -3,6 +3,8 @@ import { useNavigate, useSearchParams, Link } from 'react-router-dom';
 import { useAuth } from '@/contexts/AuthContext';
 import { adminApi, supportApi } from '@/shared/services/api';
 import { validateKenyanPhone, PHONE_VALIDATION_ERROR, formatKenyanPhoneInput } from '@/utils/validation';
+import { useAlert } from '@/hooks/useAlert';
+import AlertDialog from '@/shared/components/AlertDialog';
 import {
   FaUsers,
   FaUser,
@@ -33,6 +35,7 @@ import {
   FaSave,
   FaTrash,
   FaTrashRestore,
+  FaUserSecret,
   FaEye as FaEyeIcon,
   FaEyeSlash as FaEyeSlashIcon
 } from 'react-icons/fa';
@@ -47,6 +50,7 @@ const SupportModal = ({ isOpen, onClose, user }) => {
   const [newMessage, setNewMessage] = useState('');
   const [loading, setLoading] = useState(false);
   const [sending, setSending] = useState(false);
+  const { showAlert, AlertDialog: AlertDialogComponent } = useAlert();
 
   useEffect(() => {
     if (isOpen && user) {
@@ -84,7 +88,7 @@ const SupportModal = ({ isOpen, onClose, user }) => {
       loadHistory(); // Refresh chat
     } catch (err) {
       console.error('Error sending message:', err);
-      alert('Failed to send message');
+      showAlert('Failed to send message', 'error');
     } finally {
       setSending(false);
     }
@@ -121,8 +125,8 @@ const SupportModal = ({ isOpen, onClose, user }) => {
               >
                 <div
                   className={`max-w-[80%] p-3 rounded-lg ${msg.type === 'admin_to_user'
-                      ? 'bg-blue-600 text-white rounded-br-none'
-                      : 'bg-white border text-gray-800 rounded-bl-none shadow-sm'
+                    ? 'bg-blue-600 text-white rounded-br-none'
+                    : 'bg-white border text-gray-800 rounded-bl-none shadow-sm'
                     }`}
                 >
                   <p className="text-sm">{msg.message}</p>
@@ -155,6 +159,7 @@ const SupportModal = ({ isOpen, onClose, user }) => {
           </div>
         </form>
       </div>
+      <AlertDialogComponent />
     </div>
   );
 };
@@ -163,6 +168,7 @@ const SupportModal = ({ isOpen, onClose, user }) => {
 const BulkMessageModal = ({ isOpen, onClose, selectedUserIds, onSuccess }) => {
   const [message, setMessage] = useState('');
   const [sending, setSending] = useState(false);
+  const { showAlert, AlertDialog: AlertDialogComponent } = useAlert();
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -180,7 +186,7 @@ const BulkMessageModal = ({ isOpen, onClose, selectedUserIds, onSuccess }) => {
       onClose();
     } catch (err) {
       console.error('Error sending bulk messages:', err);
-      alert('Failed to send bulk messages');
+      showAlert('Failed to send bulk messages', 'error');
     } finally {
       setSending(false);
     }
@@ -232,6 +238,7 @@ const BulkMessageModal = ({ isOpen, onClose, selectedUserIds, onSuccess }) => {
           </div>
         </form>
       </div>
+      <AlertDialogComponent />
     </div>
   );
 };
@@ -1055,7 +1062,7 @@ const EditUserModal = ({ isOpen, onClose, user, onUserUpdated }) => {
 
 
 // View User Modal Component
-const ViewUserModal = ({ isOpen, onClose, user }) => {
+const ViewUserModal = ({ isOpen, onClose, user, onImpersonate }) => {
   if (!isOpen || !user) return null;
 
   return (
@@ -1065,12 +1072,27 @@ const ViewUserModal = ({ isOpen, onClose, user }) => {
           {/* Header */}
           <div className="flex items-center justify-between mb-6">
             <h3 className="text-xl font-semibold text-gray-900">User Profile: {user.name}</h3>
-            <button
-              onClick={onClose}
-              className="text-gray-400 hover:text-gray-600 transition-colors"
-            >
-              <FaTimes className="w-5 h-5" />
-            </button>
+            <div className="flex items-center gap-3">
+              {onImpersonate && (
+                <button
+                  onClick={() => {
+                    onClose();
+                    onImpersonate(user);
+                  }}
+                  className="flex items-center gap-2 px-3 py-1.5 bg-purple-600 hover:bg-purple-700 text-white rounded-lg text-xs font-bold shadow-sm transition-all"
+                  title="Log in to this user's account to diagnose issues"
+                >
+                  <FaUserSecret className="text-sm" />
+                  <span>Log In as User</span>
+                </button>
+              )}
+              <button
+                onClick={onClose}
+                className="text-gray-400 hover:text-gray-600 transition-colors"
+              >
+                <FaTimes className="w-5 h-5" />
+              </button>
+            </div>
           </div>
 
           {/* User Info */}
@@ -1329,6 +1351,51 @@ const UserListTab = ({ forcedStatus, activeTab }) => {
     setShowViewUserDialog(true);
   };
 
+  const handleImpersonateUser = async (targetUser) => {
+    if (!targetUser) return;
+
+    const targetRoles = Array.isArray(targetUser.roles) ? targetUser.roles : [targetUser.role];
+    if (targetUser.role === 'superadmin' || targetRoles.includes('superadmin') || targetRoles.includes('super_admin')) {
+      setError('Superadmin accounts cannot be impersonated.');
+      return;
+    }
+
+    if (!window.confirm(`Log in as ${targetUser.name || targetUser.email} to diagnose/manage their account?\n\nA floating EXIT button will allow you to return to Admin anytime.`)) {
+      return;
+    }
+
+    try {
+      setLoading(true);
+      const res = await adminApi.adminImpersonateUser(targetUser.id);
+
+      const currentToken = localStorage.getItem('token');
+      const currentUser = localStorage.getItem('user');
+      if (currentToken) {
+        localStorage.setItem('admin_token_backup', currentToken);
+        localStorage.setItem('admin_return_url', window.location.pathname + window.location.search);
+      }
+      if (currentUser) {
+        localStorage.setItem('admin_user_backup', currentUser);
+      }
+
+      localStorage.setItem('token', res.data.token);
+      if (res.data.user) {
+        localStorage.setItem('user', JSON.stringify(res.data.user));
+      }
+
+      const targetPath = res.data.defaultPath || '/customer';
+      setSuccess(`Switched to ${targetUser.name || 'User'}. Redirecting to ${targetPath}...`);
+
+      setTimeout(() => {
+        window.location.href = targetPath;
+      }, 800);
+    } catch (err) {
+      console.error('Impersonation failed:', err);
+      setError(err.response?.data?.message || 'Failed to start impersonation.');
+      setLoading(false);
+    }
+  };
+
   const handleBanUser = async (user) => {
     // Only super_admin can freeze/unfreeze users
     if (userToFreeze?.role === 'super_admin') {
@@ -1362,7 +1429,7 @@ const UserListTab = ({ forcedStatus, activeTab }) => {
   const handleDeleteUser = async (user) => {
     const isSuperAdmin = user.role === 'super_admin' || user.roles?.includes('super_admin');
     if (isSuperAdmin) {
-      alert('Super Admins cannot be deleted for safety. Please downgrade their role first if absolutely necessary.');
+      showAlert('Super Admins cannot be deleted for safety. Please downgrade their role first if absolutely necessary.', 'warning', 'Cannot Delete Super Admin');
       return;
     }
 
@@ -1731,6 +1798,13 @@ const UserListTab = ({ forcedStatus, activeTab }) => {
                             <FaEye className="w-4 h-4" />
                           </button>
                           <button
+                            onClick={() => handleImpersonateUser(user)}
+                            className="text-purple-600 hover:text-purple-900"
+                            title={`Log in as ${user.name || 'User'} (Impersonate & Diagnose)`}
+                          >
+                            <FaUserSecret className="w-4 h-4" />
+                          </button>
+                          <button
                             onClick={() => handleEditUser(user)}
                             className="text-green-600 hover:text-green-900"
                             title="Edit User"
@@ -1744,7 +1818,7 @@ const UserListTab = ({ forcedStatus, activeTab }) => {
                           >
                             <FaComments className="w-4 h-4" />
                           </button>
-                          
+
                           {forcedStatus === 'deleted' ? (
                             <button
                               onClick={() => handleRestoreUser(user)}
@@ -1805,6 +1879,7 @@ const UserListTab = ({ forcedStatus, activeTab }) => {
         isOpen={showViewUserDialog}
         onClose={() => setShowViewUserDialog(false)}
         user={selectedUser}
+        onImpersonate={handleImpersonateUser}
       />
 
       {/* Add User Dialog */}
@@ -1972,6 +2047,7 @@ const CommunicationTab = () => {
 export default function UserManagement() {
   const { user } = useAuth();
   const navigate = useNavigate();
+  const { showAlert, AlertDialog: AlertDialogComponent } = useAlert();
   const [searchParams] = useSearchParams();
   const [activeTab, setActiveTab] = useState('list');
   const [loading, setLoading] = useState(false);
@@ -1986,7 +2062,7 @@ export default function UserManagement() {
           (m) => m.type === 'user_to_admin' && !m.isRead
         ).length;
         setUnreadMsgCount(count);
-      } catch {}
+      } catch { }
     };
     fetchUnread();
     const interval = setInterval(fetchUnread, 30000);
@@ -2085,6 +2161,7 @@ export default function UserManagement() {
           )}
         </div>
       </div>
+      <AlertDialogComponent />
     </div>
   );
 }

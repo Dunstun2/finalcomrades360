@@ -170,8 +170,8 @@ const getHomepageBatchData = async (req, res) => {
   const isMarketing = req.query.marketing === 'true';
 
   try {
-    // FORCE CACHE BUST FROM V8 -> V9
-    const cacheKey = `homepage:batch:v9:${isMarketing ? 'marketing' : 'standard'}`;
+    // FORCE CACHE BUST FROM V9 -> V10
+    const cacheKey = `homepage:batch:v10:${isMarketing ? 'marketing' : 'standard'}`;
     const ignoreCache = req.query.ignoreCache === 'true';
     const cachedData = ignoreCache ? null : await cacheService.get(cacheKey);
     if (cachedData) {
@@ -347,7 +347,7 @@ const getHomepageBatchData = async (req, res) => {
           whereClause.isAvailable = true;
         }
 
-        const [items, totalCount] = await Promise.all([
+        const [items, totalCount, readyCount, madeToOrderCount] = await Promise.all([
           FastFood.findAll({
             where: whereClause,
             attributes: [
@@ -355,17 +355,40 @@ const getHomepageBatchData = async (req, res) => {
               'vendor', 'isFeatured', 'isActive', 'isAvailable',
               'dietaryTags', 'kitchenVendor', 'vendorLocation', 'updatedAt',
               'discountPercentage', 'discountPrice', 'deliveryFee', 'marketingCommission', 'marketingCommissionType', 'marketingEnabled',
-              'categoryId', 'subcategoryId', 'status'
+              'categoryId', 'subcategoryId', 'status',
+              'preparationType', 'readyQuantity', 'preparationTimeMinutes'
             ],
             order: [['createdAt', 'DESC']],
             limit: 48
           }),
-          FastFood.count({ where: whereClause })
+          FastFood.count({ where: whereClause }),
+          FastFood.count({
+            where: {
+              [Op.and]: [
+                whereClause,
+                { preparationType: 'ready' }
+              ]
+            }
+          }),
+          FastFood.count({
+            where: {
+              [Op.and]: [
+                whereClause,
+                {
+                  [Op.or]: [
+                    { preparationType: 'made_to_order' },
+                    { preparationType: null },
+                    { preparationType: { [Op.ne]: 'ready' } }
+                  ]
+                }
+              ]
+            }
+          })
         ]);
-        return { items, totalCount };
+        return { items, totalCount, readyCount, madeToOrderCount };
       } catch (err) {
         console.error('[HomepageBatch] FastFood query failed:', err.message);
-        return { items: [], totalCount: 0 };
+        return { items: [], totalCount: 0, readyCount: 0, madeToOrderCount: 0 };
       }
     };
 
@@ -668,7 +691,12 @@ const getHomepageBatchData = async (req, res) => {
       pagination: {
         totalProducts: productsRes.totalCount,
         totalServices: servicesRes.totalCount,
-        totalFastFood: fastFoodRes.totalCount
+        totalFastFood: fastFoodRes.totalCount,
+        fastFoodCounts: {
+          total: fastFoodRes.totalCount,
+          ready: fastFoodRes.readyCount || 0,
+          madeToOrder: fastFoodRes.madeToOrderCount || 0
+        }
       }
     };
 

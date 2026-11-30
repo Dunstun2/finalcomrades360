@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo, Suspense, lazy } from 'react';
 import { useNavigate, Link, useLocation } from 'react-router-dom';
 import BottomNavbar from '@/shared/components/BottomNavbar';
+import AlertDialog from '@/shared/components/AlertDialog';
 import {
   FaTrophy, FaMoneyBillWave, FaWallet, FaShoppingCart,
   FaCog, FaUserPlus, FaCrown, FaMousePointer, FaChartLine,
@@ -129,6 +130,14 @@ const MarketerDashboard = () => {
 
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [marketerData, setMarketerData] = useState(null);
+
+  // AlertDialog state
+  const [alertConfig, setAlertConfig] = useState({
+    isOpen: false,
+    title: '',
+    message: '',
+    type: 'info'
+  });
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -324,6 +333,48 @@ const MarketerDashboard = () => {
     }
   }, []);
 
+  const [submittingAccount, setSubmittingAccount] = useState(false);
+
+  const handleAddSocialAccount = async () => {
+    if (!newAccount.platform || !newAccount.handle) return;
+    try {
+      setSubmittingAccount(true);
+      const res = await api.post('/social-media', {
+        platform: newAccount.platform,
+        handle: newAccount.handle
+      });
+      if (res.data?.success) {
+        toast({ title: 'Account Added', description: `${newAccount.platform} account added successfully!` });
+        setNewAccount({ platform: '', handle: '' });
+        fetchSocialMediaAccounts();
+      }
+    } catch (err) {
+      toast({
+        title: 'Error',
+        description: err.response?.data?.message || err.message || 'Failed to add account',
+        variant: 'destructive'
+      });
+    } finally {
+      setSubmittingAccount(false);
+    }
+  };
+
+  const handleDeleteSocialAccount = async (id, platform) => {
+    try {
+      const res = await api.delete(`/social-media/${id}`);
+      if (res.data?.success) {
+        toast({ title: 'Account Removed', description: `${platform} account removed.` });
+        fetchSocialMediaAccounts();
+      }
+    } catch (err) {
+      toast({
+        title: 'Error',
+        description: err.response?.data?.message || err.message || 'Failed to remove account',
+        variant: 'destructive'
+      });
+    }
+  };
+
   // New Order state (marketer creating orders for clients)
   const [newOrderForm, setNewOrderForm] = useState({
     productId: '',
@@ -414,8 +465,26 @@ const MarketerDashboard = () => {
         fetchMyCustomers(); // Refresh the list
       }
     } catch (err) {
+      const status = err.response?.status;
       const msg = err.response?.data?.message || 'Failed to register customer.';
-      toast({ title: 'Registration Failed', description: msg, variant: 'destructive' });
+
+      // Handle 409 Conflict - Customer already exists
+      if (status === 409) {
+        setAlertConfig({
+          isOpen: true,
+          title: 'Customer Already Exists',
+          message: msg || 'This customer is already registered in our system. Please use a different email or phone number.',
+          type: 'warning'
+        });
+      }
+      // Handle 400 Bad Request - Validation error
+      else if (status === 400) {
+        toast({ title: 'Invalid Information', description: msg, variant: 'destructive' });
+      }
+      // Other errors
+      else {
+        toast({ title: 'Registration Failed', description: msg, variant: 'destructive' });
+      }
     } finally {
       setSubmittingUser(false);
     }
@@ -561,25 +630,50 @@ const MarketerDashboard = () => {
 
     try {
       if (!newOrderForm.productId) {
-        alert('Please select a product');
+        setAlertConfig({
+          isOpen: true,
+          title: 'Validation Error',
+          message: 'Please select a product',
+          type: 'error'
+        });
         return;
       }
       if (!newOrderForm.customerEmail.trim()) {
-        alert('Please enter customer email');
+        setAlertConfig({
+          isOpen: true,
+          title: 'Validation Error',
+          message: 'Please enter customer email',
+          type: 'error'
+        });
         return;
       }
       if (!newOrderForm.customerPhone.trim()) {
-        alert('Please enter customer phone');
+        setAlertConfig({
+          isOpen: true,
+          title: 'Validation Error',
+          message: 'Please enter customer phone',
+          type: 'error'
+        });
         return;
       }
       if (!newOrderForm.deliveryAddress.trim()) {
-        alert('Please enter delivery address');
+        setAlertConfig({
+          isOpen: true,
+          title: 'Validation Error',
+          message: 'Please enter delivery address',
+          type: 'error'
+        });
         return;
       }
 
       const product = products.find((p) => String(p.id) === String(newOrderForm.productId));
       if (!product) {
-        alert('Selected product not found');
+        setAlertConfig({
+          isOpen: true,
+          title: 'Error',
+          message: 'Selected product not found',
+          type: 'error'
+        });
         return;
       }
 
@@ -625,7 +719,12 @@ const MarketerDashboard = () => {
       const data = response.data;
 
       if (data.success || response.status === 200) {
-        alert(`Order placed successfully for customer! Order Number: ${data.order?.orderNumber || 'N/A'}`);
+        setAlertConfig({
+          isOpen: true,
+          title: 'Order Placed Successfully',
+          message: `Order placed successfully for customer! Order Number: ${data.order?.orderNumber || 'N/A'}`,
+          type: 'success'
+        });
         navigate('/marketing?tab=orders');
         setActiveTab('orders'); // Auto-switch to orders tab to see the new entry
         // Store a lightweight summary of the last marketer-created order
@@ -644,12 +743,22 @@ const MarketerDashboard = () => {
           deliveryAddress: ''
         });
       } else {
-        alert(data?.message || 'Failed to place order');
+        setAlertConfig({
+          isOpen: true,
+          title: 'Order Failed',
+          message: data?.message || 'Failed to place order',
+          type: 'error'
+        });
       }
     } catch (error) {
       const message = error.response?.data?.message || error.message || 'Failed to place order';
       console.error('Error placing marketer order:', message);
-      alert(message);
+      setAlertConfig({
+        isOpen: true,
+        title: 'Error',
+        message: message,
+        type: 'error'
+      });
     } finally {
       setSubmittingNewOrder(false);
     }
@@ -763,23 +872,46 @@ const MarketerDashboard = () => {
         const walletRes = await api.get('/marketing/wallet');
         const wallet = walletRes.data || {};
 
+        // Determine marketer level from lifetime earnings (not withdrawable balance)
+        const lifetimeEarnings = parseFloat(stats.lifetimeEarnings || 0);
+        const computedLevel = lifetimeEarnings > 50000
+          ? 'Gold Marketer'
+          : lifetimeEarnings > 10000
+            ? 'Silver Marketer'
+            : 'Bronze Marketer';
+
+        // Aggregate clicks per product
+        const clicksMap = {};
+        (stats.clicks || []).forEach(row => {
+          const key = row.productId ? `Product #${row.productId}` : 'General Store Link';
+          clicksMap[key] = (clicksMap[key] || 0) + (parseInt(row.count) || 0);
+        });
+        const topProductsByClicks = Object.entries(clicksMap)
+          .map(([name, count]) => ({ name, count }))
+          .sort((a, b) => b.count - a.count)
+          .slice(0, 5);
+
         if (pageNum === 1) {
-          setMarketerData({
-            totalEarnings: wallet.balance + wallet.successBalance + wallet.pendingBalance || 0,
+          setMarketerData(prev => ({
+            ...prev,
+            totalEarnings: (wallet.balance || 0) + (wallet.successBalance || 0) + (wallet.pendingBalance || 0),
             totalClicks,
             totalConversions,
             conversionRate,
             totalReferrals: totalConversions, // Simplified for now
             totalLinks: (stats.clicks || []).length,
             activeLinks: (stats.clicks || []).length,
-            rank: 0,
-            level: wallet.balance > 50000 ? 'Gold Marketer' : wallet.balance > 10000 ? 'Silver Marketer' : 'Bronze Marketer',
-            weeklyEarnings: 0, // Need backend support for time-based earnings
-            monthlyEarnings: 0,
+            // rank is updated separately after leaderboard fetch
+            level: computedLevel,
+            weeklyEarnings: parseFloat(stats.weeklyEarnings || 0),
+            monthlyEarnings: parseFloat(stats.monthlyEarnings || 0),
+            lifetimeEarnings,
+            timeSeries: stats.timeSeries || [],
+            topProductsByClicks,
             pendingPayouts: wallet.pendingBalance || 0,
             completedPayouts: 0,
             recentTransactions: wallet.transactions || []
-          });
+          }));
         }
       } catch (statsErr) {
         console.warn('Failed to fetch marketer stats:', statsErr);
@@ -854,17 +986,19 @@ const MarketerDashboard = () => {
 
   const tabs = [
     { id: 'overview', name: 'Overview', icon: <FaTrophy className="w-4 h-4" /> },
-    { id: 'earnings', name: 'Earnings & Payouts', icon: <FaMoneyBillWave className="w-4 h-4" /> },
-    { id: 'wallet', name: 'Marketer Wallet', icon: <FaWallet className="w-4 h-4" /> },
     { id: 'products', name: 'Browse Products', icon: <FaShoppingCart className="w-4 h-4" /> },
-    { id: 'promo-codes', name: 'Available Promo Codes', icon: <FaTags className="w-4 h-4" /> },
-    { id: 'configure', name: 'Configure', icon: <FaCog className="w-4 h-4" /> },
+    { id: 'direct-orders', name: 'Direct Orders', icon: <FaShoppingCart className="w-4 h-4" /> },
     { id: 'new-order', name: 'New Order', icon: <FaShoppingCart className="w-4 h-4" /> },
     { id: 'orders', name: 'Orders', icon: <FaBox className="w-4 h-4" /> },
     { id: 'add-user', name: 'Add Customer', icon: <FaUserPlus className="w-4 h-4" /> },
     { id: 'my-customers', name: 'My Customers', icon: <FaUsers className="w-4 h-4" /> },
+    { id: 'links', name: 'Shared Links', icon: <FaShareAlt className="w-4 h-4" /> },
+    { id: 'campaigns', name: 'Campaigns', icon: <FaChartBar className="w-4 h-4" /> },
+    { id: 'promo-codes', name: 'Available Promo Codes', icon: <FaTags className="w-4 h-4" /> },
+    { id: 'configure', name: 'Configure', icon: <FaCog className="w-4 h-4" /> },
+    { id: 'earnings', name: 'Earnings & Payouts', icon: <FaMoneyBillWave className="w-4 h-4" /> },
+    { id: 'wallet', name: 'Marketer Wallet', icon: <FaWallet className="w-4 h-4" /> },
     { id: 'leaderboard', name: 'Leaderboard', icon: <FaCrown className="w-4 h-4" /> },
-    { id: 'direct-orders', name: 'Direct Orders', icon: <FaShoppingCart className="w-4 h-4" /> },
     { id: 'tools', name: 'Marketing Tools', icon: <FaTools className="w-4 h-4" /> },
     { id: 'manual', name: 'Marketer Manual', icon: <FaBookOpen className="w-4 h-4" /> }
   ];
@@ -902,9 +1036,14 @@ const MarketerDashboard = () => {
     const fetchLeaderboardData = async () => {
       try {
         setLoadingLeaderboard(true);
-        // Replace with your actual API endpoint
         const response = await api.get('/marketing/leaderboard');
-        setLeaderboardData(response.data || []);
+        const data = response.data || [];
+        setLeaderboardData(data);
+        // Update the marketer's own rank from the leaderboard response
+        const myEntry = data.find(item => item.isCurrentUser);
+        if (myEntry) {
+          setMarketerData(prev => ({ ...prev, rank: myEntry.rank }));
+        }
       } catch (error) {
         console.error('Error fetching leaderboard data:', error);
         setLeaderboardError('Failed to load leaderboard data');
@@ -913,7 +1052,8 @@ const MarketerDashboard = () => {
       }
     };
 
-    if (activeTab === 'leaderboard') {
+    // Fetch leaderboard on tab switch OR on initial load (rank is shown on overview)
+    if (activeTab === 'leaderboard' || activeTab === 'overview') {
       fetchLeaderboardData();
     }
   }, [activeTab]);
@@ -1118,6 +1258,26 @@ const MarketerDashboard = () => {
         </div>
       </div>
 
+      {/* Top Clicks Breakdown */}
+      {marketerData?.topProductsByClicks?.length > 0 && (
+        <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-4">
+          <h3 className="text-lg font-bold text-gray-800 mb-3 flex items-center gap-2">
+            <FaMousePointer className="text-blue-500" />
+            Top Links by Clicks
+          </h3>
+          <div className="divide-y divide-gray-100">
+            {marketerData.topProductsByClicks.map((item, idx) => (
+              <div key={idx} className="py-2.5 flex items-center justify-between">
+                <span className="text-sm font-medium text-gray-700">{item.name}</span>
+                <span className="text-sm font-bold text-blue-600 bg-blue-50 px-2.5 py-0.5 rounded-full">
+                  {item.count} clicks
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-4">
         <h3 className="text-lg font-bold text-gray-800 mb-4 flex items-center">
           <FaHistory className="mr-2 text-blue-500" />
@@ -1211,6 +1371,40 @@ const MarketerDashboard = () => {
           </p>
         </div>
       </div>
+
+      {/* 7-day Performance Table */}
+      {marketerData?.timeSeries?.length > 0 && (
+        <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-4">
+          <h3 className="text-lg font-bold text-gray-800 mb-4 flex items-center gap-2">
+            <FaChartLine className="text-blue-500" /> Last 7 Days Performance
+          </h3>
+          <div className="overflow-x-auto">
+            <table className="min-w-full text-sm">
+              <thead>
+                <tr className="bg-gray-50">
+                  <th className="px-4 py-2 text-left text-xs font-semibold text-gray-500 uppercase">Date</th>
+                  <th className="px-4 py-2 text-right text-xs font-semibold text-gray-500 uppercase">Clicks</th>
+                  <th className="px-4 py-2 text-right text-xs font-semibold text-gray-500 uppercase">Conversions</th>
+                  <th className="px-4 py-2 text-right text-xs font-semibold text-gray-500 uppercase">Conv. Rate</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-100">
+                {marketerData.timeSeries.map((day, idx) => {
+                  const rate = day.clicks > 0 ? ((day.conversions / day.clicks) * 100).toFixed(1) : '0.0';
+                  return (
+                    <tr key={idx} className="hover:bg-gray-50">
+                      <td className="px-4 py-2 font-medium text-gray-700">{new Date(day.date).toLocaleDateString('en-KE', { weekday: 'short', month: 'short', day: 'numeric' })}</td>
+                      <td className="px-4 py-2 text-right text-blue-600 font-semibold">{day.clicks}</td>
+                      <td className="px-4 py-2 text-right text-green-600 font-semibold">{day.conversions}</td>
+                      <td className="px-4 py-2 text-right text-gray-600">{rate}%</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
 
       <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-4">
         <div className="flex justify-between items-center mb-6">
@@ -1449,6 +1643,55 @@ const MarketerDashboard = () => {
     <div className="space-y-6">
       <h2 className="text-2xl font-bold text-gray-800">Configure Settings</h2>
 
+      {/* Commission & Account Info */}
+      <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-4">
+        <h3 className="text-lg font-semibold mb-4 flex items-center gap-2">
+          <FaDollarSign className="text-green-500" /> Account & Commission Info
+        </h3>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div className="bg-green-50 rounded-lg p-3">
+            <p className="text-xs text-green-700 font-semibold uppercase tracking-wide">Your Referral Code</p>
+            <p className="text-lg font-black text-green-800 mt-1">{user?.referralCode || '—'}</p>
+          </div>
+          <div className="bg-blue-50 rounded-lg p-3">
+            <p className="text-xs text-blue-700 font-semibold uppercase tracking-wide">Marketer Level</p>
+            <p className="text-lg font-black text-blue-800 mt-1">{marketerData?.level || 'Bronze Marketer'}</p>
+          </div>
+          <div className="bg-purple-50 rounded-lg p-3">
+            <p className="text-xs text-purple-700 font-semibold uppercase tracking-wide">Lifetime Earnings</p>
+            <p className="text-lg font-black text-purple-800 mt-1">KES {(marketerData?.lifetimeEarnings || 0).toLocaleString()}</p>
+          </div>
+        </div>
+        <div className="mt-4 p-3 bg-gray-50 rounded-lg text-sm text-gray-600">
+          <p className="font-semibold mb-1">Commission Structure</p>
+          <ul className="space-y-1 text-xs">
+            <li>• <strong>Primary referral:</strong> 60% of platform commission on each sale you generate</li>
+            <li>• <strong>Secondary referral:</strong> 40% if another marketer's customer uses your code</li>
+            <li>• Commission is credited after delivery + 7-day return window</li>
+          </ul>
+        </div>
+      </div>
+
+      {/* Top Clicks Breakdown */}
+      {marketerData?.topProductsByClicks?.length > 0 && (
+        <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-4">
+          <h3 className="text-lg font-bold text-gray-800 mb-3 flex items-center gap-2">
+            <FaMousePointer className="text-blue-500" />
+            Top Links by Clicks
+          </h3>
+          <div className="divide-y divide-gray-100">
+            {marketerData.topProductsByClicks.map((item, idx) => (
+              <div key={idx} className="py-2.5 flex items-center justify-between">
+                <span className="text-sm font-medium text-gray-700">{item.name}</span>
+                <span className="text-sm font-bold text-blue-600 bg-blue-50 px-2.5 py-0.5 rounded-full">
+                  {item.count} clicks
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-4">
         <h3 className="text-lg font-medium mb-4">Social Media Accounts</h3>
 
@@ -1489,16 +1732,25 @@ const MarketerDashboard = () => {
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 {socialAccounts.map((account, index) => (
-                  <div key={index} className="border border-gray-200 rounded-lg p-4">
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center">
-                        <FaCheckCircle className="w-5 h-5 text-green-500 mr-2" />
-                        <span className="font-medium">{account.platform}</span>
-                        <span className="text-gray-600 ml-2">@{account.handle}</span>
+                  <div key={account.id || index} className="border border-gray-200 rounded-lg p-4 bg-white shadow-sm flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <FaCheckCircle className="w-5 h-5 text-green-500 flex-shrink-0" />
+                      <div>
+                        <span className="font-semibold text-gray-800">{account.platform}</span>
+                        <span className="text-gray-500 text-sm ml-2">@{account.handle}</span>
                       </div>
-                      <span className="px-2 py-1 bg-green-100 text-green-800 text-xs rounded-full">
-                        Verified
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="px-2 py-0.5 bg-green-100 text-green-800 text-xs font-semibold rounded-full">
+                        Connected
                       </span>
+                      <button
+                        onClick={() => handleDeleteSocialAccount(account.id, account.platform)}
+                        className="text-red-500 hover:text-red-700 p-1 rounded hover:bg-red-50 transition-colors"
+                        title="Remove Account"
+                      >
+                        <FaTimes size={13} />
+                      </button>
                     </div>
                   </div>
                 ))}
@@ -1511,31 +1763,35 @@ const MarketerDashboard = () => {
                 <select
                   value={newAccount.platform}
                   onChange={(e) => setNewAccount({ ...newAccount, platform: e.target.value })}
-                  className="border border-gray-300 rounded-lg px-3 py-2"
+                  className="border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
                 >
                   <option value="">Select Platform</option>
-                  <option value="facebook">Facebook</option>
-                  <option value="twitter">Twitter</option>
-                  <option value="instagram">Instagram</option>
-                  <option value="linkedin">LinkedIn</option>
-                  <option value="tiktok">TikTok</option>
-                  <option value="youtube">YouTube</option>
+                  <option value="Facebook">Facebook</option>
+                  <option value="Twitter">Twitter / X</option>
+                  <option value="Instagram">Instagram</option>
+                  <option value="LinkedIn">LinkedIn</option>
+                  <option value="TikTok">TikTok</option>
+                  <option value="YouTube">YouTube</option>
+                  <option value="WhatsApp">WhatsApp</option>
+                  <option value="Telegram">Telegram</option>
+                  <option value="Snapchat">Snapchat</option>
+                  <option value="Pinterest">Pinterest</option>
                 </select>
 
                 <input
                   type="text"
-                  placeholder="Handle/Username"
+                  placeholder="Handle/Username (e.g. johndoe)"
                   value={newAccount.handle}
                   onChange={(e) => setNewAccount({ ...newAccount, handle: e.target.value })}
-                  className="border border-gray-300 rounded-lg px-3 py-2"
+                  className="border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
                 />
 
                 <button
-                  onClick={() => {/* TODO: Implement add account logic */ }}
-                  disabled={!newAccount.platform || !newAccount.handle}
-                  className="bg-blue-600 text-white px-4 py-2 rounded-lg hover:bg-blue-700 disabled:bg-gray-400"
+                  onClick={handleAddSocialAccount}
+                  disabled={submittingAccount || !newAccount.platform || !newAccount.handle}
+                  className="bg-blue-600 text-white px-4 py-2 rounded-lg hover:bg-blue-700 disabled:bg-gray-400 font-semibold text-sm transition-colors flex items-center justify-center gap-2"
                 >
-                  Add Account
+                  {submittingAccount ? 'Connecting...' : 'Add Account'}
                 </button>
               </div>
             </div>
@@ -1610,6 +1866,7 @@ const MarketerDashboard = () => {
               <thead className="bg-gray-50">
                 <tr>
                   <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Order #</th>
+                  <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Type</th>
                   <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Customer</th>
                   <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Total</th>
                   <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Commission</th>
@@ -1644,6 +1901,13 @@ const MarketerDashboard = () => {
                     >
                       <td className="px-6 py-4 whitespace-nowrap text-sm font-medium text-gray-900">
                         {order.orderNumber || order.id}
+                      </td>
+                      <td className="px-6 py-4 whitespace-nowrap">
+                        {order.userId === user?.id ? (
+                          <span className="px-2 py-1 text-xs font-semibold rounded-full bg-blue-100 text-blue-800">Your Order</span>
+                        ) : (
+                          <span className="px-2 py-1 text-xs font-semibold rounded-full bg-purple-100 text-purple-800">Referred</span>
+                        )}
                       </td>
                       <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-900">
                         <div className="flex flex-col">
@@ -2018,12 +2282,33 @@ const MarketerDashboard = () => {
     }
   }, [activeTab]);
 
+  const renderCampaigns = () => (
+    <div className="space-y-6">
+      <div className="flex items-center justify-between">
+        <h2 className="text-2xl font-bold text-gray-800">My Campaigns</h2>
+        <button
+          onClick={() => toast({ title: 'Coming Soon', description: 'Campaign creation is being enabled. Check back shortly.' })}
+          className="px-4 py-2 bg-blue-600 text-white text-sm font-bold rounded-lg hover:bg-blue-700 flex items-center gap-2"
+        >
+          <FaChartBar size={12} /> New Campaign
+        </button>
+      </div>
+      <div className="bg-blue-50 border border-blue-200 rounded-xl p-6 text-center">
+        <FaChartBar className="w-10 h-10 text-blue-400 mx-auto mb-3" />
+        <h3 className="text-base font-bold text-blue-800 mb-1">Campaign Management</h3>
+        <p className="text-sm text-blue-600">Create and manage marketing campaigns. Track impressions, clicks, and conversions per campaign. Admin approval required before a campaign goes live.</p>
+      </div>
+    </div>
+  );
+
   const renderTabContent = () => {
     switch (activeTab) {
       case 'overview':
         return renderOverview();
       case 'links':
         return renderSharedLinks();
+      case 'campaigns':
+        return renderCampaigns();
       case 'new-order':
         // This case is handled by the useEffect redirect above,
         // but we provide a fallback in case the redirect hasn't fired yet.
@@ -2257,6 +2542,7 @@ const MarketerDashboard = () => {
                           <th className="text-left px-4 py-3 font-semibold text-gray-500 text-xs uppercase tracking-wider hidden md:table-cell">Referral Code</th>
                           <th className="text-center px-4 py-3 font-semibold text-gray-500 text-xs uppercase tracking-wider">Orders</th>
                           <th className="text-center px-4 py-3 font-semibold text-gray-500 text-xs uppercase tracking-wider">Status</th>
+                          <th className="text-center px-4 py-3 font-semibold text-gray-500 text-xs uppercase tracking-wider">Verified</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-gray-50">
@@ -2317,12 +2603,29 @@ const MarketerDashboard = () => {
                                     : <span className="inline-flex items-center gap-1 text-xs font-semibold px-2.5 py-1 rounded-full bg-gray-100 text-gray-500"><span className="w-1.5 h-1.5 rounded-full bg-gray-400" />Idle</span>
                                   }
                                 </td>
+                                <td className="px-4 py-3 text-center">
+                                  {customer.customerVerificationStatus === 'verified' ? (
+                                    <span className="inline-flex items-center gap-1 text-xs font-semibold px-2.5 py-1 rounded-full bg-green-100 text-green-700">
+                                      <FaCheckCircle className="w-3 h-3" />Verified
+                                    </span>
+                                  ) : customer.customerVerificationStatus === 'pending' ? (
+                                    <span className="inline-flex items-center gap-1 text-xs font-semibold px-2.5 py-1 rounded-full bg-amber-100 text-amber-700">
+                                      <FaClock className="w-3 h-3" />Pending
+                                    </span>
+                                  ) : customer.customerVerificationStatus === 'expired' ? (
+                                    <span className="inline-flex items-center gap-1 text-xs font-semibold px-2.5 py-1 rounded-full bg-red-100 text-red-700">
+                                      <FaTimes className="w-3 h-3" />Expired
+                                    </span>
+                                  ) : (
+                                    <span className="text-gray-300 text-xs">—</span>
+                                  )}
+                                </td>
                               </tr>
 
                               {/* Expanded Customer Orders */}
                               {isSelected && (
                                 <tr>
-                                  <td colSpan={5} className="bg-blue-50/60 px-4 py-4">
+                                  <td colSpan={6} className="bg-blue-50/60 px-4 py-4">
                                     {loadingCustomerOrders ? (
                                       <div className="flex items-center gap-2 text-sm text-gray-500"><div className="animate-spin rounded-full h-4 w-4 border-b-2 border-blue-600" />Loading orders...</div>
                                     ) : customerOrders.length === 0 ? (
@@ -2456,8 +2759,8 @@ const MarketerDashboard = () => {
                     setActiveTab(tab.id);
                   }}
                   className={`w-full flex items-center gap-2 px-4 py-2 lg:py-2.5 lg:px-4 rounded-xl transition-all duration-200 text-[9px] lg:text-[15px] font-bold uppercase tracking-tight ${activeTab === tab.id
-                      ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-100 scale-105 z-10'
-                      : 'text-gray-500 hover:bg-gray-100 hover:text-indigo-600 text-left'
+                    ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-100 scale-105 z-10'
+                    : 'text-gray-500 hover:bg-gray-100 hover:text-indigo-600 text-left'
                     }`}
                 >
                   <span className="text-sm lg:text-base opacity-90">{tab.icon}</span>
@@ -2514,17 +2817,17 @@ const MarketerDashboard = () => {
                   <span className="text-sm font-bold">🛠️</span>
                 </div>
                 <div>
-                  <h3 className="text-xs lg:text-sm font-black uppercase tracking-widest leading-none">Admin Bypass Mode Active</h3>
-                  <p className="text-[10px] text-white/70 font-medium mt-0.5">Bypassing standard marketer restrictions & campaign gates.</p>
+                  <h3 className="text-xs lg:text-sm font-black uppercase tracking-widest leading-none">Admin View Mode</h3>
+                  <p className="text-[10px] text-white/70 font-medium mt-0.5">Viewing your marketer dashboard with admin privileges.</p>
                 </div>
               </div>
               <div className="flex items-center gap-2">
-                <span className="hidden sm:inline-block text-[10px] bg-white/20 px-2 py-1 rounded font-bold uppercase tracking-tighter border border-white/20">Privileged Session</span>
+                <span className="hidden sm:inline-block text-[10px] bg-white/20 px-2 py-1 rounded font-bold uppercase tracking-tighter border border-white/20">Admin Session</span>
                 <button
-                  onClick={() => navigate('/dashboard/other-dashboards')}
+                  onClick={() => navigate('/dashboard')}
                   className="text-[10px] lg:text-xs font-black bg-white text-blue-900 px-3 py-1.5 rounded-lg hover:bg-gray-100 transition-all uppercase shadow-sm"
                 >
-                  Exit Bypass
+                  Back to Admin
                 </button>
               </div>
             </div>
@@ -2654,6 +2957,15 @@ const MarketerDashboard = () => {
         .custom-scrollbar::-webkit-scrollbar-thumb { background: #e2e8f0; border-radius: 10px; }
         .custom-scrollbar::-webkit-scrollbar-thumb:hover { background: #cbd5e1; }
       `}} />
+
+      {/* AlertDialog Component */}
+      <AlertDialog
+        isOpen={alertConfig.isOpen}
+        onClose={() => setAlertConfig(prev => ({ ...prev, isOpen: false }))}
+        title={alertConfig.title}
+        message={alertConfig.message}
+        type={alertConfig.type}
+      />
 
     </div>
   );

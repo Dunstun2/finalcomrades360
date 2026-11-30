@@ -24,6 +24,16 @@ export const AuthProvider = ({ children }) => {
   const [verificationRequired, setVerificationRequired] = useState(false);
   const [verificationMessage, setVerificationMessage] = useState('');
 
+  // Helper to normalize user data with activeRole and effectiveRole
+  const normalizeUserData = (userData) => {
+    return {
+      ...userData,
+      role: userData.role || 'customer',
+      roles: Array.isArray(userData.roles) ? userData.roles : (userData.role ? [userData.role] : ['customer']),
+      activeRole: userData.activeRole || null,
+      effectiveRole: userData.activeRole || userData.role || 'customer'
+    };
+  };
   useEffect(() => {
     // Validate session in background — doesn't block UI
     const checkAuth = async () => {
@@ -39,18 +49,14 @@ export const AuthProvider = ({ children }) => {
         const response = await api.get('/auth/me');
         console.log(`[AuthContext] /auth/me done in ${(performance.now() - t0).toFixed(0)}ms`);
         const userData = response.data;
-        const sessionUser = {
-          ...userData,
-          role: userData.role || 'customer',
-          roles: userData.roles || [userData.role || 'customer']
-        };
+        const sessionUser = normalizeUserData(userData);
         setUser(sessionUser);
         localStorage.setItem('user', JSON.stringify(sessionUser));
         joinUserRoom(sessionUser.id);
 
         const userRoles = Array.isArray(userData.roles) ? userData.roles : [userData.role || 'customer'];
         const isAdmin = userRoles.some(r => ['admin', 'superadmin', 'super_admin'].includes(r));
-        const hasSpecialistRole = userRoles.some(r => r !== 'customer' && !['admin', 'superadmin', 'super_admin'].includes(r));
+        const hasSpecialistRole = userRoles.some(r => !['customer', 'fastfood_worker', 'admin', 'superadmin', 'super_admin'].includes(r));
 
         if (hasSpecialistRole && !isAdmin && !userData.isVerified) {
           setVerificationRequired(true);
@@ -92,7 +98,7 @@ export const AuthProvider = ({ children }) => {
         password: credentials?.password
       };
       const response = await api.post(authPath, payload);
-      
+
       // Safety: Handle non-object or missing data
       if (!response.data || typeof response.data !== 'object') {
         console.warn('[AuthContext] Unexpected non-object response from login:', response.data);
@@ -118,22 +124,18 @@ export const AuthProvider = ({ children }) => {
         console.warn('[AuthContext] No token found in login response.');
       }
 
-      const sessionUser = {
-        ...userData,
-        role: userData.role || 'customer',
-        roles: Array.isArray(userData.roles) ? userData.roles : (userData.role ? [userData.role] : ['customer'])
-      };
+      const sessionUser = normalizeUserData(userData);
 
       setUser(sessionUser);
       localStorage.setItem('user', JSON.stringify(sessionUser));
-      
+
       if (sessionUser.id) joinUserRoom(sessionUser.id);
-      
+
       console.log('User state set in AuthContext:', { email: sessionUser.email, role: sessionUser.role });
 
       const userRoles = sessionUser.roles;
       const isAdmin = userRoles.some(r => ['admin', 'superadmin', 'super_admin'].includes(r));
-      const hasSpecialistRole = userRoles.some(r => r !== 'customer' && !['admin', 'superadmin', 'super_admin'].includes(r));
+      const hasSpecialistRole = userRoles.some(r => !['customer', 'fastfood_worker', 'admin', 'superadmin', 'super_admin'].includes(r));
 
       if (hasSpecialistRole && !isAdmin && !sessionUser.isVerified) {
         console.log('Verification required for specialist roles:', userRoles);
@@ -234,7 +236,7 @@ export const AuthProvider = ({ children }) => {
   const googleLogin = async (googleToken, tokenType = 'id_token', isRegistration = false) => {
     try {
       const response = await api.post('/auth/google', { token: googleToken, tokenType, isRegistration });
-      
+
       if (!response.data || typeof response.data !== 'object') {
         throw new Error('Google Login failed: Invalid response from server.');
       }
@@ -250,11 +252,7 @@ export const AuthProvider = ({ children }) => {
         localStorage.setItem('token', token);
       }
 
-      const sessionUser = {
-        ...userData,
-        role: userData.role || 'customer',
-        roles: Array.isArray(userData.roles) ? userData.roles : (userData.role ? [userData.role] : ['customer'])
-      };
+      const sessionUser = normalizeUserData(userData);
 
       setUser(sessionUser);
       localStorage.setItem('user', JSON.stringify(sessionUser));
@@ -275,11 +273,7 @@ export const AuthProvider = ({ children }) => {
   // setSession — used by OTP verification flow to log in without calling /auth/login again
   const setSession = useCallback((token, userData) => {
     localStorage.setItem('token', token);
-    const sessionUser = {
-      ...userData,
-      role: userData.role || 'customer',
-      roles: userData.roles || []
-    };
+    const sessionUser = normalizeUserData(userData);
     setUser(sessionUser);
     localStorage.setItem('user', JSON.stringify(sessionUser));
     joinUserRoom(sessionUser.id);
@@ -314,11 +308,8 @@ export const AuthProvider = ({ children }) => {
       const token = localStorage.getItem('token');
       if (token) {
         const response = await api.get('/auth/me');
-        setUser(prev => ({
-          ...response.data,
-          role: response.data.role || 'customer',
-          roles: response.data.roles || [response.data.role || 'customer']
-        }));
+        const sessionUser = normalizeUserData(response.data);
+        setUser(sessionUser);
 
         window.dispatchEvent(new CustomEvent('userDataUpdated', {
           detail: response.data
@@ -336,11 +327,8 @@ export const AuthProvider = ({ children }) => {
       const token = localStorage.getItem('token');
       if (token) {
         const response = await api.get('/auth/me');
-        setUser({
-          ...response.data,
-          role: response.data.role || 'customer',
-          roles: response.data.roles || [response.data.role || 'customer']
-        });
+        const sessionUser = normalizeUserData(response.data);
+        setUser(sessionUser);
         setVerificationRequired(false);
         setVerificationMessage('');
       }
@@ -353,6 +341,54 @@ export const AuthProvider = ({ children }) => {
       setLoading(false);
     }
   };
+
+  // Switch role (for superadmins and multi-role users)
+  const switchRole = useCallback(async (targetRole) => {
+    try {
+      setError(null);
+
+      console.log(`[AuthContext] Switching to role: ${targetRole}`);
+
+      const response = await api.post('/users/switch-role', { targetRole });
+
+      if (response.data && response.data.user) {
+        const updatedUser = {
+          ...response.data.user,
+          role: response.data.user.role || 'customer',
+          roles: response.data.user.roles || [response.data.user.role || 'customer'],
+          activeRole: response.data.activeRole || null,
+          effectiveRole: response.data.effectiveRole || response.data.user.role
+        };
+
+        // Update user state
+        setUser(updatedUser);
+        localStorage.setItem('user', JSON.stringify(updatedUser));
+
+        console.log(`[AuthContext] Role switched successfully to: ${targetRole}`, {
+          activeRole: updatedUser.activeRole,
+          effectiveRole: updatedUser.effectiveRole
+        });
+
+        return {
+          success: true,
+          message: response.data.message,
+          activeRole: updatedUser.activeRole,
+          effectiveRole: updatedUser.effectiveRole
+        };
+      }
+
+      throw new Error('Invalid response from server');
+    } catch (error) {
+      const errorMessage = error.response?.data?.message || error.message || 'Failed to switch role';
+      console.error('[AuthContext] Role switch failed:', errorMessage);
+      setError(errorMessage);
+
+      return {
+        success: false,
+        message: errorMessage
+      };
+    }
+  }, []);
 
   const value = useMemo(() => ({
     user,
@@ -368,7 +404,8 @@ export const AuthProvider = ({ children }) => {
     setSession,
     googleLogin,
     loginWithGoogle,
-  }), [user, loading, error, verificationRequired, verificationMessage, login, logout, updateUser, retryAuth, setSession, googleLogin, loginWithGoogle]);
+    switchRole,
+  }), [user, loading, error, verificationRequired, verificationMessage, login, logout, updateUser, retryAuth, setSession, googleLogin, loginWithGoogle, switchRole]);
 
   return (
     <AuthContext.Provider value={value}>

@@ -7,10 +7,10 @@ const SellerDashboard = () => {
     const handleWithdraw = async () => {
         try {
             const response = await api.post('/wallet/withdraw', { amount: withdrawAmount });
-            alert(`Withdrawal successful. Remaining balance: ${response.data.balance}`);
+            showAlert(`Withdrawal successful. Remaining balance: ${response.data.balance}`, 'success');
         } catch (error) {
             console.error('Error processing withdrawal:', error);
-            alert('Failed to process withdrawal');
+            showAlert('Failed to process withdrawal', 'error');
         }
     };
 

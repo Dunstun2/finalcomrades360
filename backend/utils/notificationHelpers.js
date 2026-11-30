@@ -5,7 +5,26 @@ const { sendMessage } = require('./messageService');
 const { getDynamicMessage, getEnabledChannels } = require('./templateUtils');
 const { sendEmail } = require('./mailer');
 const { getIO } = require('../realtime/socket');
-const siteUrl = process.env.FRONTEND_URL || 'https://comrades360.shop';
+
+/**
+ * Get the appropriate frontend URL based on environment
+ * - Development: Uses FRONTEND_URL from .env (localhost:4000)
+ * - Production: Uses FRONTEND_URL from .env.production (comrades360.shop)
+ */
+function getFrontendUrl() {
+    const envUrl = process.env.FRONTEND_URL;
+    const isProduction = process.env.NODE_ENV === 'production';
+
+    // Production mode: use production URL
+    if (isProduction) {
+        return envUrl || 'https://comrades360.shop';
+    }
+
+    // Development mode: use localhost
+    return envUrl || 'http://localhost:4000';
+}
+
+const siteUrl = getFrontendUrl();
 /**
  * File-based diagnostic logging
  */
@@ -41,7 +60,7 @@ async function sendCustomerNotificationAcrossChannels(templateKey, data, custome
         // 1. Resolve Customer Data (Self-Healing)
         let customer = customerSource || {};
         const userId = customer.id || order?.userId;
-        
+
         if (!customer.phone || !customer.email) {
             if (userId) {
                 logNotify(`SELF-HEAL: Fetching User ID ${userId}...`);
@@ -74,7 +93,7 @@ async function sendCustomerNotificationAcrossChannels(templateKey, data, custome
         if (data.quickRejectUrl && !message.includes(data.quickRejectUrl)) {
             message += `\n\n❌ REJECT TASK INSTANTLY:\n${data.quickRejectUrl}`;
         }
-        
+
         // Priority for phone/email: 
         // 1. Order direct (Guest/Marketing) -> This is critical as Marketing orders use req.body fields
         // 2. Resolved User (if available)
@@ -95,7 +114,7 @@ async function sendCustomerNotificationAcrossChannels(templateKey, data, custome
         }
 
         const runWithTimeout = (promise, channelName) => {
-            const timeout = new Promise((_, reject) => 
+            const timeout = new Promise((_, reject) =>
                 setTimeout(() => reject(new Error('TIMEOUT (10s)')), 10000)
             );
             return Promise.race([promise, timeout])
@@ -181,7 +200,7 @@ async function createNotification(userId, title, message, type = 'info') {
                     createdAt: notification.createdAt,
                     read: false
                 });
-                
+
                 // Also emit a general data-update event for background sync
                 io.emit('realtime:data-updated', { scope: 'notifications', userId });
             }
@@ -207,7 +226,7 @@ async function notifyDeliveryAgentAssignment(agentOrId, orderOrId, optionalOrder
     if (typeof agentOrId !== 'object') {
         agent = await User.findByPk(agentOrId);
     }
-    
+
     if (!agent) {
         logNotify(`ABORT: No agent found for ID ${typeof agentOrId === 'object' ? agentOrId.id : agentOrId}`);
         return null;
@@ -267,7 +286,7 @@ async function notifyDeliveryAgentAssignment(agentOrId, orderOrId, optionalOrder
             } else {
                 logNotify(`AGENT_NOTIFY: Order.findByPk(${orderId}) returned null`);
             }
-        } catch(e) {
+        } catch (e) {
             logNotify(`AGENT_NOTIFY: FAILED to fetch full order: ${e.message}`);
             console.error('Failed to fetch full order for notification', e);
         }
@@ -285,6 +304,13 @@ async function notifyDeliveryAgentAssignment(agentOrId, orderOrId, optionalOrder
         }
 
         totalAmount = fullOrder.total?.toLocaleString() || '0';
+        if (fullOrder.paymentConfirmed) {
+            totalAmount = `${totalAmount} (PAID / PREPAID - Do NOT collect cash)`;
+        } else if (fullOrder.voucherCode && Number(fullOrder.voucherAmount) > 0) {
+            totalAmount = `${totalAmount} (Collect KES ${fullOrder.total} - KES ${Number(fullOrder.voucherAmount).toLocaleString()} already covered by Voucher ${fullOrder.voucherCode})`;
+        } else {
+            totalAmount = `${totalAmount} (Collect on delivery)`;
+        }
         deliveryLocation = fullOrder.deliveryAddress || fullOrder.marketingDeliveryAddress || 'Selected Location';
         customerPhone = fullOrder.customerPhone || fullOrder.user?.phone || 'N/A';
     }
@@ -310,7 +336,7 @@ async function notifyDeliveryAgentAssignment(agentOrId, orderOrId, optionalOrder
                 if (task.deliveryLocation) deliveryLocation = task.deliveryLocation;
             }
         }
-    } catch(e) {
+    } catch (e) {
         console.error("Failed to fetch delivery task for agent notification", e);
         // taskIdForLink still has the caller-supplied value, so links will still work
     }
@@ -357,8 +383,8 @@ async function notifyDeliveryAgentAssignment(agentOrId, orderOrId, optionalOrder
         const crypto = require('crypto');
         const secret = process.env.JWT_SECRET || 'fallback_secret';
         const token = crypto.createHmac('sha256', secret)
-                            .update(taskIdForLink.toString() + agent.id.toString())
-                            .digest('hex');
+            .update(taskIdForLink.toString() + agent.id.toString())
+            .digest('hex');
         const backendUrl = process.env.BACKEND_URL || (process.env.BASE_URL ? process.env.BASE_URL.replace(/\/api$/, '') : 'https://comrades360.shop');
         quickAcceptUrl = `${backendUrl}/api/quick-action/accept?taskId=${taskIdForLink}&agentId=${agent.id}&token=${token}`;
         quickRejectUrl = `${backendUrl}/api/quick-action/reject?taskId=${taskIdForLink}&agentId=${agent.id}&token=${token}`;
@@ -418,22 +444,27 @@ async function notifyCustomerOrderPlaced(order, customer, itemsCount, itemNames,
     const name = customer?.name || order.customerName || 'Customer';
     const phone = customer?.phone || order.customerPhone;
     const customerInfo = `${name}${phone ? (', ' + phone) : ''}`;
-    const deliveryLocation = order.deliveryMethod === 'pick_station' 
-        ? (order.pickStation || 'N/A') 
+    const deliveryLocation = order.deliveryMethod === 'pick_station'
+        ? (order.pickStation || 'N/A')
         : (order.deliveryAddress || order.marketingDeliveryAddress || 'N/A');
 
     const deliveryFeeVal = Number(order.deliveryFee || 0);
     const deliveryFee = deliveryFeeVal > 0 ? deliveryFeeVal.toLocaleString() : '0';
     const paymentMethodLabel = `${order.paymentMethod || 'N/A'} - ${order.paymentType || 'N/A'}`;
     const discountVal = Number(order.discountAmount || 0);
-    const preDiscountSubtotal = Number(order.total || 0) + discountVal - Number(order.deliveryFee || 0);
+    const voucherVal = Number(order.voucherAmount || 0);
+    const preDiscountSubtotal = Number(order.total || 0) + voucherVal + discountVal - Number(order.deliveryFee || 0);
     const subtotal = preDiscountSubtotal.toLocaleString();
     const trackUrl = `${siteUrl}/track/${order.orderNumber}`;
 
-    // Build discount section for notifications
+    // Build discount & voucher sections for notifications
     let discountSection = '';
     if (discountVal > 0) {
         discountSection = `\n🎉 Promo Discount: - KES ${discountVal.toLocaleString()}${order.promoCode ? ` (Code: ${order.promoCode})` : ''}`;
+    }
+    let voucherSection = '';
+    if (voucherVal > 0) {
+        voucherSection = `\n🎟️ Voucher Applied: - KES ${voucherVal.toLocaleString()}${order.voucherCode ? ` (${order.voucherCode})` : ''}`;
     }
 
     // For guest customers (no account) on direct/marketing orders, include a signup link
@@ -443,12 +474,16 @@ async function notifyCustomerOrderPlaced(order, customer, itemsCount, itemNames,
     const signupUrl = isGuestCustomer && marketerRefCode
         ? `${siteUrl}/register?ref=${marketerRefCode}`
         : isGuestCustomer
-        ? `${siteUrl}/register`
-        : null;
+            ? `${siteUrl}/register`
+            : null;
+
+    const remainingToPayText = order.paymentConfirmed
+        ? `KES 0 (Fully Paid - KES ${voucherVal.toLocaleString()} Voucher + Prepaid)`
+        : `KES ${order.total?.toLocaleString() || '0'}${voucherVal > 0 ? ` (Remaining balance after KES ${voucherVal.toLocaleString()} voucher deduction)` : ''}`;
 
     const defaultTemplate = signupUrl
-        ? `Hello {name}, your order #{orderNumber} has been placed successfully! 🛍️\n\nItems:\n{itemsList}\nDelivery Fee: KES {deliveryFee}${discountVal > 0 ? '\n{discountSection}' : ''}\n\n💰 Total to Pay: KES {total}\n\nPayment: {paymentMethod}\n\nDelivery Information:\nMethod: {deliveryMethod}\nLocation: {deliveryLocation}\n\n🔍 Track your order: {trackUrl}\n\n👤 Don't have an account yet? Create one to manage all your orders:\n{signupUrl}`
-        : `Hello {name}, your order #{orderNumber} has been placed successfully! 🛍️\n\nItems:\n{itemsList}\nDelivery Fee: KES {deliveryFee}${discountVal > 0 ? '\n{discountSection}' : ''}\n\n💰 Total to Pay: KES {total}\n\nPayment: {paymentMethod}\n\nDelivery Information:\nMethod: {deliveryMethod}\nLocation: {deliveryLocation}\n\nThank you for shopping with Comrades360! \n\nTrack your order here: {trackUrl}`;
+        ? `Hello {name}, your order #{orderNumber} has been placed successfully! 🛍️\n\nItems:\n{itemsList}\nDelivery Fee: KES {deliveryFee}${discountVal > 0 ? '\n{discountSection}' : ''}${voucherVal > 0 ? '\n{voucherSection}' : ''}\n\n💰 Total to Pay: ${remainingToPayText}\n\nPayment: {paymentMethod}\n\nDelivery Information:\nMethod: {deliveryMethod}\nLocation: {deliveryLocation}\n\n🔍 Track your order: {trackUrl}\n\n👤 Don't have an account yet? Create one to manage all your orders:\n{signupUrl}`
+        : `Hello {name}, your order #{orderNumber} has been placed successfully! 🛍️\n\nItems:\n{itemsList}\nDelivery Fee: KES {deliveryFee}${discountVal > 0 ? '\n{discountSection}' : ''}${voucherVal > 0 ? '\n{voucherSection}' : ''}\n\n💰 Total to Pay: ${remainingToPayText}\n\nPayment: {paymentMethod}\n\nDelivery Information:\nMethod: {deliveryMethod}\nLocation: {deliveryLocation}\n\nThank you for shopping with Comrades360! \n\nTrack your order here: {trackUrl}`;
 
 
     await sendCustomerNotificationAcrossChannels('orderPlaced', {
@@ -458,6 +493,7 @@ async function notifyCustomerOrderPlaced(order, customer, itemsCount, itemNames,
         subtotal,
         deliveryFee,
         discountSection,
+        voucherSection,
         total: order.total?.toLocaleString() || '0',
         paymentMethod: paymentMethodLabel,
         deliveryMethod,
@@ -637,9 +673,15 @@ async function notifyCustomerMarketerCreated(userOrId, tempPassword, loginIdenti
     const customerName = user?.name || 'Customer';
     const userId = user?.id || userOrId;
 
-    const defaultTemplate = `HELLO {name}, Your Comrades360 Account has been successfully created by {marketerName}. \n\nYour temporary password is: {tempPassword}\n\nPlease login at {loginUrl} and change your password immediately to secure your account.\n\nWelcome to the Comrades360 family!`;
-    
-    const loginUrl = `${process.env.FRONTEND_URL || 'https://comrades360.shop'}/login`;
+    const verificationUrl = user?.customerVerificationToken
+        ? `${getFrontendUrl()}/verify-account?token=${user.customerVerificationToken}`
+        : null;
+
+    const defaultTemplate = verificationUrl
+        ? `Hello {name}, your Comrades360 account has been created by {marketerName}! 🎉\n\n✨ WELCOME TO COMRADES360 ✨\nYour premier marketplace for products, fast food, and services - all in one place!\n\n⚠️ IMPORTANT: VERIFY YOUR ACCOUNT WITHIN 30 DAYS\nClick here to verify:\n{verificationUrl}\n\n🔐 Your temporary password: {tempPassword}\n📱 Login here: {loginUrl}\n\n💡 What you can do on Comrades360:\n✅ Shop from verified sellers\n✅ Order delicious fast food\n✅ Book professional services\n✅ Track orders in real-time\n✅ Earn loyalty points\n\n⚠️ Note: Unverified accounts will be automatically deleted after 30 days.\n\nWelcome to the Comrades360 family! 🛍️`
+        : `Hello {name}, your Comrades360 account has been successfully created by {marketerName}! 🎉\n\n✨ WELCOME TO COMRADES360 ✨\nYour premier marketplace for products, fast food, and services - all in one place!\n\n🔐 Your temporary password: {tempPassword}\n📱 Login here: {loginUrl}\n\n💡 What you can do on Comrades360:\n✅ Shop from verified sellers\n✅ Order delicious fast food\n✅ Book professional services\n✅ Track orders in real-time\n✅ Earn loyalty points\n\nPlease change your password immediately after your first login to secure your account.\n\nWelcome to the Comrades360 family! 🛍️`;
+
+    const loginUrl = `${getFrontendUrl()}/login`;
 
     await sendCustomerNotificationAcrossChannels('WELCOME_MARKETER_CREATED', {
         name: customerName,
@@ -647,7 +689,8 @@ async function notifyCustomerMarketerCreated(userOrId, tempPassword, loginIdenti
         loginIdentifier,
         tempPassword,
         loginUrl,
-        title: 'Your Comrades360 Account! 🛍️',
+        verificationUrl: verificationUrl || loginUrl,
+        title: verificationUrl ? 'Verify Your Comrades360 Account! 🎉' : 'Your Comrades360 Account! 🛍️',
         type: 'success',
         defaultTemplate
     }, user || { id: userId });
@@ -703,7 +746,7 @@ async function notifySellerStockEvent(product, type) {
     if (!seller && product.sellerId) {
         seller = await User.findByPk(product.sellerId);
     }
-    
+
     if (!seller) {
         logNotify(`ABORT: No seller found for product ${product.id} stock event.`);
         return;
@@ -712,7 +755,7 @@ async function notifySellerStockEvent(product, type) {
     const isOutOfStock = type === 'out_of_stock';
     const templateKey = isOutOfStock ? 'productOutOfStock' : 'productLowStock';
     const title = isOutOfStock ? '🚫 Product Out of Stock' : '⚠️ Low Stock Warning';
-    const defaultTemplate = isOutOfStock 
+    const defaultTemplate = isOutOfStock
         ? `🚨 Alert! Your product "{name}" is now OUT OF STOCK.\n\nIt has been automatically hidden from public listings to prevent overselling.\n\nPlease restock as soon as possible to resume sales.`
         : `⚠️ Warning: Your product "{name}" is running low on stock.\n\nCurrent stock: {stock}\nThreshold: {threshold}\n\nConsider restocking soon to avoid service interruption.`;
 
@@ -724,7 +767,7 @@ async function notifySellerStockEvent(product, type) {
         type: isOutOfStock ? 'warning' : 'info',
         defaultTemplate
     }, seller);
-    
+
     logNotify(`NOTIFIED: Seller ${seller.id} about ${type} for product ${product.id}`);
 }
 
@@ -763,7 +806,7 @@ async function notifyUserIdStatusUpdate(user, action, rejectionReason = null) {
 async function notifyCustomerOrderThankYou(order, type = 'all') {
     const name = order.User?.name || order.customerName || 'Customer';
     const orderNumber = order.orderNumber;
-    
+
     let suffix = '';
     if (type === 'fastfood') suffix = ' Hope you enjoyed your meal! 🍔';
     if (type === 'product') suffix = ' We hope you love your new purchase! 🛍️';
@@ -851,7 +894,7 @@ async function notifyCustomerReadyForCollection(order, agent) {
                 ]
             });
             if (found) fullOrder = found;
-        } catch(e) {
+        } catch (e) {
             console.error('Failed to fetch full order for collection notification', e);
         }
     }

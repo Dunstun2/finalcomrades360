@@ -148,9 +148,9 @@ const OtherDashboards = () => {
           <div className="bg-blue-50 p-4 rounded-lg">
             <div className="flex items-center space-x-2">
               <FaCheckCircle className="text-blue-600" />
-              <span className="font-medium text-blue-900">Bypass Mode Active</span>
+              <span className="font-medium text-blue-900">Admin View Mode</span>
             </div>
-            <p className="text-sm text-blue-700 mt-1">Specialized dashboards are accessed with super-user privileges, bypassing maintenance and UI gates.</p>
+            <p className="text-sm text-blue-700 mt-1">You're viewing specialized dashboards with admin privileges. All actions are performed as your own account.</p>
           </div>
           <div className="bg-green-50 p-4 rounded-lg">
             <div className="flex items-center space-x-2">

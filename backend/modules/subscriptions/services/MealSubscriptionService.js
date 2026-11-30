@@ -18,13 +18,85 @@ const { Op } = require('sequelize');
 
 class MealSubscriptionService {
   /**
+   * Helper to get current Date in Africa/Nairobi wall-clock time
+   */
+  getNairobiWallClockTime() {
+    const now = new Date();
+    const formatter = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'Africa/Nairobi',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false
+    });
+    const parts = formatter.formatToParts(now);
+    const m = {};
+    parts.forEach(p => m[p.type] = p.value);
+    return new Date(`${m.year}-${m.month}-${m.day}T${m.hour}:${m.minute}:${m.second}`);
+  }
+
+  /**
    * Overwrites/Saves the weekly schedule for a subscription.
+   * Enforces price allowance validation for custom plans and refreshes cost projection snapshot.
    */
   async saveSchedule(subscriptionId, userId, scheduleList) {
     const sub = await Subscription.findOne({
-      where: { id: subscriptionId, userId }
+      where: { id: subscriptionId, userId },
+      include: [{ model: Plan, as: 'plan' }]
     });
     if (!sub) throw new Error('Subscription not found');
+
+    const { Benefit, Feature } = require('../../../database/models.registry');
+    const { generateCostProjection } = require('../utils/costProjectionCalculator');
+
+    // 1. Normalise schedule entries and collect food IDs
+    const normalizedEntries = [];
+    const foodIds = new Set();
+    for (const item of scheduleList) {
+      const ids = item.preferredFastFoodItemIds?.length
+        ? item.preferredFastFoodItemIds
+        : item.preferredFastFoodItemId
+          ? [item.preferredFastFoodItemId]
+          : [null];
+
+      for (const foodId of ids) {
+        if (foodId) foodIds.add(foodId);
+        normalizedEntries.push({
+          dayOfWeek: item.dayOfWeek.toLowerCase(),
+          mealTimeType: item.mealTimeType.toLowerCase(),
+          preferredTime: item.preferredTime,
+          pickupStationId: item.pickupStationId || null,
+          deliveryAddress: item.deliveryAddress || null,
+          preferredFastFoodItemId: foodId || null
+        });
+      }
+    }
+
+    const foodItems = await FastFood.findAll({
+      where: { id: Array.from(foodIds) }
+    });
+    const foodPriceMap = {};
+    foodItems.forEach(f => {
+      foodPriceMap[f.id] = parseFloat(f.basePrice) || 0;
+    });
+
+    let newSchedulePrice = 0;
+    normalizedEntries.forEach(entry => {
+      if (entry.preferredFastFoodItemId && foodPriceMap[entry.preferredFastFoodItemId] !== undefined) {
+        newSchedulePrice += foodPriceMap[entry.preferredFastFoodItemId];
+      }
+    });
+
+    // 2. Custom plan price validation: prevent tampering by expanding schedule beyond paid customPrice
+    if (!sub.planId && sub.customPrice != null) {
+      const maxAllowed = parseFloat(sub.customPrice) || 0;
+      if (newSchedulePrice > maxAllowed) {
+        throw new Error(`Updated meal schedule total (KES ${newSchedulePrice.toFixed(2)}) exceeds the paid allowance for this subscription (KES ${maxAllowed.toFixed(2)}). Please adjust your selections.`);
+      }
+    }
 
     return await sequelize.transaction(async (t) => {
       // Clear existing schedule
@@ -33,32 +105,49 @@ class MealSubscriptionService {
         transaction: t
       });
 
-      // Insert new schedule list.
-      // Each incoming item may carry preferredFastFoodItemIds (array, new) or
-      // preferredFastFoodItemId (single integer, legacy). When multiple dishes
-      // are selected we expand them into one MealSchedule row each so the
-      // existing daily-occurrence generator can process them unchanged.
       const created = [];
-      for (const item of scheduleList) {
-        // Normalise: collect all item IDs from either field
-        const foodIds = item.preferredFastFoodItemIds?.length
-          ? item.preferredFastFoodItemIds
-          : item.preferredFastFoodItemId
-            ? [item.preferredFastFoodItemId]
-            : [null]; // slot with no dish yet — store one row with null
+      for (const schedData of normalizedEntries) {
+        const sched = await MealSchedule.create({
+          subscriptionId,
+          ...schedData
+        }, { transaction: t });
+        created.push(sched);
+      }
 
-        for (const foodId of foodIds) {
-          const sched = await MealSchedule.create({
-            subscriptionId,
-            dayOfWeek: item.dayOfWeek.toLowerCase(),
-            mealTimeType: item.mealTimeType.toLowerCase(),
-            preferredTime: item.preferredTime,
-            pickupStationId: item.pickupStationId || null,
-            deliveryAddress: item.deliveryAddress || null,
-            preferredFastFoodItemId: foodId || null
-          }, { transaction: t });
-          created.push(sched);
+      // Update cost projection snapshot to prevent staleness
+      try {
+        let benefits = [];
+        if (sub.plan?.benefitPackageId) {
+          benefits = await Benefit.findAll({
+            where: { packageId: sub.plan.benefitPackageId },
+            include: [{ model: Feature, as: 'feature' }],
+            transaction: t
+          });
         }
+        if (sub.plan?.benefits?.length) {
+          benefits = [...benefits, ...sub.plan.benefits];
+        }
+
+        const costProjection = await generateCostProjection(
+          created.map(c => ({
+            dayOfWeek: c.dayOfWeek,
+            mealTimeType: c.mealTimeType,
+            preferredTime: c.preferredTime,
+            fastFoodItemId: c.preferredFastFoodItemId,
+            pickupStationId: c.pickupStationId,
+            deliveryAddress: c.deliveryAddress
+          })),
+          foodItems,
+          benefits,
+          sub.plan?.billingCycle || 'weekly'
+        );
+
+        if (costProjection) {
+          sub.costProjectionSnapshot = costProjection;
+          await sub.save({ transaction: t });
+        }
+      } catch (snapshotErr) {
+        console.warn(`[saveSchedule] Could not refresh cost projection snapshot: ${snapshotErr.message}`);
       }
 
       return created;
@@ -74,9 +163,12 @@ class MealSubscriptionService {
 
     console.log(`[MealGen] Generating occurrences for date: ${dateString} (${dayOfWeek}), options:`, options);
 
-    // Build query for active subscriptions
+    // Build query for active subscriptions.
+    // Meal subscriptions require upfront payment — ONLY generate orders for
+    // 'Active' and 'Trial' statuses. 'Grace' / 'Past Due' mean payment is
+    // overdue; generating orders would create unfunded fulfilment obligations.
     const subWhere = {
-      status: ['Active', 'Trial', 'Grace']
+      status: ['Active', 'Trial']
     };
     if (options.subscriptionId) {
       subWhere.id = options.subscriptionId;
@@ -92,8 +184,18 @@ class MealSubscriptionService {
       }]
     });
 
-    // Filter only those that are meal subscriptions (either custom or explicit meal templates)
-    const mealSubs = activeSubs.filter(sub => !sub.planId || sub.plan?.type === 'meal');
+    // Filter only those that are meal subscriptions (either custom or explicit meal templates).
+    // When a specific subscriptionId was requested (admin retry), allow all statuses through.
+    const mealSubs = activeSubs.filter(sub => {
+      const isMealType = !sub.planId || sub.plan?.type === 'meal';
+      if (!isMealType) return false;
+      if (!options.subscriptionId && !['Active', 'Trial'].includes(sub.status)) {
+        console.log(`[MealGen] Skipping Sub #${sub.id} — status '${sub.status}' is not eligible for meal generation.`);
+        return false;
+      }
+      return true;
+    });
+
 
     const results = [];
 
@@ -146,6 +248,27 @@ class MealSubscriptionService {
         const group = groupedSchedules[key];
         
         await sequelize.transaction(async (t) => {
+          // Double check within transaction with row lock: ensure no occurrence was created concurrently
+          const validGroup = [];
+          for (const sched of group) {
+            const alreadyExists = await MealOccurrence.findOne({
+              where: {
+                subscriptionId: sub.id,
+                mealScheduleId: sched.id,
+                date: dateString
+              },
+              transaction: t,
+              lock: t.LOCK ? t.LOCK.UPDATE : true
+            });
+            if (!alreadyExists) {
+              validGroup.push(sched);
+            } else {
+              console.log(`[MealGen] Occurrence already generated by concurrent task for Sub #${sub.id}, Sched #${sched.id} on ${dateString}`);
+            }
+          }
+
+          if (validGroup.length === 0) return;
+
           // Pre-load benefits
           const freeMealsBenefit = await BenefitService.getActiveBenefit(sub, 'free_meals');
           const freeDeliveryBenefit = await BenefitService.getActiveBenefit(sub, 'free_delivery') || await BenefitService.getActiveBenefit(sub, 'reduced_delivery_fee');
@@ -175,7 +298,7 @@ class MealSubscriptionService {
           const vendorQuantities = {};
           const vendorBaseFees = {};
 
-          for (const sched of group) {
+          for (const sched of validGroup) {
             let fastFoodItem = null;
             if (sched.preferredFastFoodItemId) {
               fastFoodItem = await FastFood.findByPk(sched.preferredFastFoodItemId, { transaction: t });
@@ -218,31 +341,21 @@ class MealSubscriptionService {
             let itemPrice = item.basePrice;
             let usedFreeMeal = false;
             
-            // Try Free Meal
+            // Try Free Meal (At most 1 free meal voucher applied per scheduled dish to prevent stacking exploits)
             if (freeMealsBenefit) {
                const remainingFreeMeals = await UsageService.getRemaining(sub.id, 'free_meals', { transaction: t });
                if (remainingFreeMeals > 0) {
                   const maxMealValue = parseFloat(freeMealsBenefit.value?.maxMealValue) || 0;
-                  let itemDiscount = 0;
-                  let mealsConsumed = 0;
-                  let tempRemaining = remainingFreeMeals;
+                  // If maxMealValue is defined and > 0, discount is capped at maxMealValue; otherwise full item price
+                  const discount = maxMealValue > 0 ? Math.min(itemPrice, maxMealValue) : itemPrice;
+                  itemPrice = Math.max(0, itemPrice - discount);
                   
-                  while (itemPrice > 0 && tempRemaining > 0) {
-                     const stepDiscount = maxMealValue > 0 ? Math.min(itemPrice, maxMealValue) : itemPrice;
-                     itemDiscount += stepDiscount;
-                     itemPrice -= stepDiscount;
-                     tempRemaining--;
-                     mealsConsumed++;
+                  try {
+                    await UsageService.trackUsage(sub.id, 'free_meals', 1, { transaction: t });
+                    usedFreeMeal = true;
+                  } catch (err) {
+                    console.log(`[MealGen] Warning: Could not track free_meals usage: ${err.message}`);
                   }
-                  
-                  if (mealsConsumed > 0) {
-                     try {
-                       await UsageService.trackUsage(sub.id, 'free_meals', mealsConsumed, { transaction: t });
-                     } catch (err) {
-                       console.log(`[MealGen] Warning: Could not track free_meals usage: ${err.message}`);
-                     }
-                  }
-                  usedFreeMeal = true;
                }
             }
             
@@ -299,15 +412,14 @@ class MealSubscriptionService {
           const orderNumber = `MEAL-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`;
           const firstSched = itemsData[0].sched; // Shared routing config
 
-          // Evaluate same-day delay
+          // Evaluate same-day delay using Nairobi wall-clock time
           let trackingMessage = 'Subscription meal order generated';
           if (options.isSameDay) {
             const [hours, minutes] = firstSched.preferredTime.split(':').map(Number);
-            const deliveryTime = new Date();
-            deliveryTime.setHours(hours, minutes, 0, 0);
+            const nairobiNow = this.getNairobiWallClockTime();
+            const deliveryTime = new Date(nairobiNow.getFullYear(), nairobiNow.getMonth(), nairobiNow.getDate(), hours, minutes, 0, 0);
             
-            const now = new Date();
-            const differenceMinutes = (deliveryTime.getTime() - now.getTime()) / (1000 * 60);
+            const differenceMinutes = (deliveryTime.getTime() - nairobiNow.getTime()) / (1000 * 60);
             
             if (differenceMinutes < cutoffMinutes) {
                trackingMessage = 'Subscription activated near meal time. Delivery schedule adjusted by +1 hour to allow for preparation.';
@@ -317,6 +429,12 @@ class MealSubscriptionService {
 
           const order = await Order.create({
             userId: sub.userId,
+            subscriptionId: sub.id,
+            sellerId: itemsData[0]?.fastFoodItem?.sellerId || null,
+            items: itemsData.length,
+            deliveryTimePreference: firstSched.preferredTime || null,
+            estimatedDelivery: new Date(`${dateString}T${firstSched.preferredTime || '12:00'}:00`),
+            deliveryNotes: `${(firstSched.mealTimeType || 'MEAL').toUpperCase()} - Scheduled Delivery for ${dateString} at ${firstSched.preferredTime || ''}`,
             orderNumber,
             checkoutGroupId: orderNumber,
             checkoutOrderNumber: orderNumber,
@@ -381,7 +499,7 @@ class MealSubscriptionService {
   /**
    * Skips a meal occurrence if within cutoff and refunds the meal value to Wallet.
    */
-  async skipMeal(occurrenceId, userId) {
+  async skipMeal(occurrenceId, userId = null, guestManageToken = null) {
     const occurrence = await MealOccurrence.findByPk(occurrenceId, {
       include: [{
         model: Subscription,
@@ -390,10 +508,23 @@ class MealSubscriptionService {
     });
 
     if (!occurrence) throw new Error('Meal occurrence not found');
-    if (occurrence.subscription.userId !== userId) throw new Error('Unauthorized');
+
+    if (userId) {
+      if (occurrence.subscription.userId !== userId) throw new Error('Unauthorized');
+    } else if (guestManageToken) {
+      if (occurrence.subscription.guestManageToken !== guestManageToken.trim()) {
+        throw new Error('Unauthorized guest token for this meal occurrence');
+      }
+      if (occurrence.subscription.guestManageTokenExpiresAt && new Date(occurrence.subscription.guestManageTokenExpiresAt) < new Date()) {
+        throw new Error('Guest management link has expired');
+      }
+    } else {
+      throw new Error('Authentication or valid guest token required to skip meal');
+    }
+
     if (occurrence.status !== 'scheduled') throw new Error(`Cannot skip meal in '${occurrence.status}' status`);
 
-    // Verify cutoff window from Config (e.g. 40 minutes before delivery preferredTime)
+    // Verify cutoff window from Config using Nairobi wall-clock time
     const configRecord = await PlatformConfig.findOne({ where: { key: 'meal_subscription_skip_cutoff_minutes' } });
     const cutoffMinutes = configRecord ? parseInt(configRecord.value) : 40;
 
@@ -401,11 +532,11 @@ class MealSubscriptionService {
     if (!schedule) throw new Error('Schedule not found');
 
     const [hours, minutes] = schedule.preferredTime.split(':').map(Number);
-    const deliveryTime = new Date(occurrence.date);
-    deliveryTime.setHours(hours, minutes, 0, 0);
+    const dateParts = String(occurrence.date).split('-').map(Number);
+    const deliveryTime = new Date(dateParts[0], dateParts[1] - 1, dateParts[2], hours, minutes, 0, 0);
 
-    const now = new Date();
-    const differenceMs = deliveryTime.getTime() - now.getTime();
+    const nairobiNow = this.getNairobiWallClockTime();
+    const differenceMs = deliveryTime.getTime() - nairobiNow.getTime();
     const differenceMinutes = differenceMs / (1000 * 60);
 
     if (differenceMinutes < cutoffMinutes) {
@@ -447,7 +578,7 @@ class MealSubscriptionService {
         }
       }
 
-      // Credit wallet (only for registered users; guests get separate handling)
+      // Credit wallet and track cumulative refund
       if (occurrence.subscription.userId && refundAmount > 0) {
         await BillingService.creditWallet(
           occurrence.subscription.userId,
@@ -455,6 +586,11 @@ class MealSubscriptionService {
           `Refund for skipped meal occurrence on ${occurrence.date}`,
           { transaction: t }
         );
+
+        // Accumulate totalRefunded on subscription to prevent double-dipping upon cancellation
+        const sub = occurrence.subscription;
+        sub.totalRefunded = (parseFloat(sub.totalRefunded) || 0) + refundAmount;
+        await sub.save({ transaction: t });
       }
 
       // Log subscription event
@@ -518,6 +654,209 @@ class MealSubscriptionService {
     });
 
     return occurrence;
+  }
+
+  /**
+   * Reschedules a meal occurrence to a new date and/or time.
+   */
+  async rescheduleMeal(occurrenceId, userId, { date, time, mealTimeType }) {
+    const occurrence = await MealOccurrence.findByPk(occurrenceId, {
+      include: [
+        { model: Subscription, as: 'subscription' },
+        { model: MealSchedule, as: 'schedule', include: [{ model: FastFood, as: 'preferredFastFoodItem' }] },
+        { model: Order, as: 'order' }
+      ]
+    });
+
+    if (!occurrence) throw new Error('Meal occurrence not found');
+    if (occurrence.subscription.userId !== userId) throw new Error('Unauthorized');
+    if (occurrence.status !== 'scheduled') {
+      throw new Error(`Cannot reschedule meal in '${occurrence.status}' status`);
+    }
+
+    // Cutoff validation for current delivery time
+    const configRecord = await PlatformConfig.findOne({ where: { key: 'meal_subscription_skip_cutoff_minutes' } });
+    const cutoffMinutes = configRecord ? parseInt(configRecord.value) : 40;
+
+    const currentPreferredTime = occurrence.preferredTime || occurrence.schedule?.preferredTime || '12:00';
+    const [hours, minutes] = currentPreferredTime.split(':').map(Number);
+    const dateParts = String(occurrence.date).split('-').map(Number);
+    const deliveryTime = new Date(dateParts[0], dateParts[1] - 1, dateParts[2], hours || 12, minutes || 0, 0, 0);
+
+    const nairobiNow = this.getNairobiWallClockTime();
+    const differenceMinutes = (deliveryTime.getTime() - nairobiNow.getTime()) / (1000 * 60);
+
+    if (differenceMinutes < cutoffMinutes) {
+      throw new Error(`Cannot reschedule meal. Cutoff limit is ${cutoffMinutes} minutes before scheduled delivery.`);
+    }
+
+    const newDate = date || occurrence.date;
+    const newTime = time || occurrence.preferredTime || occurrence.schedule?.preferredTime || '12:30';
+    const newType = mealTimeType || occurrence.mealTimeType || occurrence.schedule?.mealTimeType || 'lunch';
+
+    // Validate new target date/time is in the future
+    const newDateParts = String(newDate).split('-').map(Number);
+    const [newH, newM] = String(newTime).split(':').map(Number);
+    const newDeliveryTime = new Date(newDateParts[0], newDateParts[1] - 1, newDateParts[2], newH || 12, newM || 0, 0, 0);
+
+    const newDifferenceMinutes = (newDeliveryTime.getTime() - nairobiNow.getTime()) / (1000 * 60);
+    if (newDifferenceMinutes < cutoffMinutes) {
+      throw new Error(`The selected delivery time must be at least ${cutoffMinutes} minutes from now.`);
+    }
+
+    // Check unique index if date changes: ['subscriptionId', 'mealScheduleId', 'date']
+    if (newDate !== occurrence.date) {
+      const existing = await MealOccurrence.findOne({
+        where: {
+          subscriptionId: occurrence.subscriptionId,
+          mealScheduleId: occurrence.mealScheduleId,
+          date: newDate,
+          status: { [Op.ne]: 'cancelled' },
+          id: { [Op.ne]: occurrence.id }
+        }
+      });
+      if (existing) {
+        throw new Error(`You already have a scheduled delivery on ${newDate} for this subscription meal slot.`);
+      }
+    }
+
+    await sequelize.transaction(async (t) => {
+      occurrence.date = newDate;
+      occurrence.preferredTime = newTime;
+      occurrence.mealTimeType = newType;
+      await occurrence.save({ transaction: t });
+
+      // Update linked Order if exists
+      if (occurrence.orderId) {
+        const order = await Order.findByPk(occurrence.orderId, { transaction: t });
+        if (order) {
+          order.deliveryTimePreference = newTime;
+          order.estimatedDelivery = new Date(`${newDate}T${newTime}:00`);
+          order.deliveryNotes = `${newType.toUpperCase()} - Rescheduled Delivery for ${newDate} at ${newTime}`;
+          await order.save({ transaction: t });
+        }
+      }
+
+      // Log subscription event
+      subscriptionEventBus.emit('MealRescheduled', {
+        subscriptionId: occurrence.subscriptionId,
+        userId,
+        occurrenceId: occurrence.id,
+        newDate,
+        newTime,
+        newType
+      });
+    });
+
+    return occurrence;
+  }
+
+  /**
+   * Reconciles and ensures that a subscription has all occurrences generated
+   * from its startDate up to tomorrow (or expiryDate, whichever is earlier).
+   * Safe and idempotent: skips any occurrences that already exist.
+   * This guarantees that even if the server was turned off or downtime occurred,
+   * all missed past and upcoming delivery orders are automatically populated.
+   */
+  async ensureOccurrencesUpToDate(subscription) {
+    if (!subscription || !['Active', 'Trial'].includes(subscription.status)) {
+      return 0;
+    }
+
+    const isMealType = !subscription.planId || subscription.plan?.type === 'meal';
+    if (!isMealType) return 0;
+
+    const startDate = subscription.startDate ? new Date(subscription.startDate) : new Date(subscription.createdAt);
+    if (isNaN(startDate.getTime())) return 0;
+
+    const now = new Date();
+    const tomorrow = new Date(now);
+    tomorrow.setDate(tomorrow.getDate() + 1);
+
+    // Limit end date to subscription expiry or tomorrow
+    const maxDate = subscription.expiryDate
+      ? new Date(Math.min(new Date(subscription.expiryDate).getTime(), tomorrow.getTime()))
+      : tomorrow;
+
+    // Normalize start date to YYYY-MM-DD
+    const startStr = startDate.toISOString().split('T')[0];
+    const endStr = maxDate.toISOString().split('T')[0];
+
+    if (startStr > endStr) return 0;
+
+    // Fetch subscription's schedules
+    const schedules = await MealSchedule.findAll({
+      where: { subscriptionId: subscription.id }
+    });
+    if (schedules.length === 0) return 0;
+
+    const scheduledWeekdays = new Set(schedules.map(s => String(s.dayOfWeek || '').toLowerCase()));
+
+    // Generate dates in the window
+    let cur = new Date(startStr + 'T00:00:00');
+    const endDate = new Date(endStr + 'T00:00:00');
+    let totalCreated = 0;
+
+    while (cur <= endDate) {
+      const dateStr = cur.toISOString().split('T')[0];
+      const weekday = cur.toLocaleDateString('en-US', { weekday: 'long' }).toLowerCase();
+
+      // Only run generation if this day of week has scheduled meals or exact date match
+      if (scheduledWeekdays.has(weekday) || scheduledWeekdays.has(dateStr)) {
+        // Quick check if occurrences already exist for this date
+        const count = await MealOccurrence.count({
+          where: {
+            subscriptionId: subscription.id,
+            date: dateStr
+          }
+        });
+
+        if (count === 0) {
+          console.log(`[Reconcile] Catching up missed occurrences for Sub #${subscription.id} on ${dateStr} (${weekday})...`);
+          const results = await this.generateDailyOccurrences(dateStr, { subscriptionId: subscription.id });
+          totalCreated += results.length;
+        }
+      }
+
+      cur.setDate(cur.getDate() + 1);
+    }
+
+    if (totalCreated > 0) {
+      console.log(`[Reconcile] Caught up ${totalCreated} occurrences for Sub #${subscription.id}`);
+    }
+    return totalCreated;
+  }
+
+  /**
+   * Sweeps across ALL active meal subscriptions and catches up any missed occurrences.
+   * Useful on server boot, daily cron sweeps, and administrative recovery.
+   */
+  async reconcileAllActiveSubscriptions() {
+    console.log('[Reconcile] Starting system-wide meal occurrence reconciliation sweep...');
+    try {
+      const activeSubs = await Subscription.findAll({
+        where: {
+          status: ['Active', 'Trial']
+        },
+        include: [{
+          model: Plan,
+          as: 'plan',
+          required: false
+        }]
+      });
+
+      let totalCaughtUp = 0;
+      for (const sub of activeSubs) {
+        const count = await this.ensureOccurrencesUpToDate(sub);
+        totalCaughtUp += count;
+      }
+
+      console.log(`[Reconcile] System-wide sweep completed. Reconciled ${totalCaughtUp} missing occurrences across ${activeSubs.length} active subscriptions.`);
+      return totalCaughtUp;
+    } catch (err) {
+      console.error('[Reconcile] Error during system-wide reconciliation:', err);
+      return 0;
+    }
   }
 }
 

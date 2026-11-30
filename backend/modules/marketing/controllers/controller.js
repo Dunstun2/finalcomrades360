@@ -145,29 +145,110 @@ const myStats = async (req, res) => {
   try {
     const marketerId = req.user?.id || req.user?.userId;
 
-    // Clicks per product
+    // --- Date boundaries ---
+    const now = new Date();
+
+    // Week: Monday 00:00:00 → Sunday 23:59:59
+    const dayOfWeek = now.getDay(); // 0=Sun
+    const diffToMon = (dayOfWeek === 0 ? -6 : 1 - dayOfWeek);
+    const weekStart = new Date(now);
+    weekStart.setDate(now.getDate() + diffToMon);
+    weekStart.setHours(0, 0, 0, 0);
+    const weekEnd = new Date(weekStart);
+    weekEnd.setDate(weekStart.getDate() + 6);
+    weekEnd.setHours(23, 59, 59, 999);
+
+    // Month: 1st → last day
+    const monthStart = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
+    const monthEnd = new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59, 999);
+
+    // --- Clicks per product+platform (existing) ---
     const clicksRows = await ReferralTracking.findAll({
-      attributes: ['productId', 'socialPlatform', [MarketingAnalytics.sequelize.fn('COUNT', MarketingAnalytics.sequelize.col('id')), 'count']],
+      attributes: ['productId', 'socialPlatform', [ReferralTracking.sequelize.fn('COUNT', ReferralTracking.sequelize.col('id')), 'count']],
       where: { referrerId: marketerId },
       group: ['productId', 'socialPlatform']
     });
 
-    // Conversions per product (via ReferralTracking)
+    // --- Conversions per product (existing) ---
     const convRows = await ReferralTracking.findAll({
-      attributes: ['productId', [MarketingAnalytics.sequelize.fn('COUNT', MarketingAnalytics.sequelize.col('id')), 'count']],
+      attributes: ['productId', [ReferralTracking.sequelize.fn('COUNT', ReferralTracking.sequelize.col('id')), 'count']],
       where: { referrerId: marketerId, convertedAt: { [Op.not]: null } },
       group: ['productId']
     });
 
-    // Commission totals per product
+    // --- Commission totals per product (existing) ---
     const commRows = await Commission.findAll({
       attributes: ['productId', [Commission.sequelize.fn('SUM', Commission.sequelize.col('commissionAmount')), 'commission']],
       where: { marketerId },
       group: ['productId']
     });
 
-    res.json({ clicks: clicksRows, conversions: convRows, commissions: commRows });
+    // --- Weekly earnings ---
+    const weeklyResult = await Commission.findOne({
+      attributes: [[Commission.sequelize.fn('SUM', Commission.sequelize.col('commissionAmount')), 'total']],
+      where: {
+        marketerId,
+        createdAt: { [Op.between]: [weekStart, weekEnd] }
+      },
+      raw: true
+    });
+    const weeklyEarnings = parseFloat(weeklyResult?.total || 0);
+
+    // --- Monthly earnings ---
+    const monthlyResult = await Commission.findOne({
+      attributes: [[Commission.sequelize.fn('SUM', Commission.sequelize.col('commissionAmount')), 'total']],
+      where: {
+        marketerId,
+        createdAt: { [Op.between]: [monthStart, monthEnd] }
+      },
+      raw: true
+    });
+    const monthlyEarnings = parseFloat(monthlyResult?.total || 0);
+
+    // --- Lifetime earnings ---
+    const lifetimeResult = await Commission.findOne({
+      attributes: [[Commission.sequelize.fn('SUM', Commission.sequelize.col('commissionAmount')), 'total']],
+      where: { marketerId },
+      raw: true
+    });
+    const lifetimeEarnings = parseFloat(lifetimeResult?.total || 0);
+
+    // --- Time-series: last 7 days daily clicks & conversions ---
+    const timeSeries = [];
+    for (let i = 6; i >= 0; i--) {
+      const dayStart = new Date(now);
+      dayStart.setDate(now.getDate() - i);
+      dayStart.setHours(0, 0, 0, 0);
+      const dayEnd = new Date(dayStart);
+      dayEnd.setHours(23, 59, 59, 999);
+
+      const [dayClicks, dayConv] = await Promise.all([
+        MarketingAnalytics.count({
+          where: { marketerId, actionType: 'click', createdAt: { [Op.between]: [dayStart, dayEnd] } }
+        }),
+        ReferralTracking.count({
+          where: { referrerId: marketerId, convertedAt: { [Op.between]: [dayStart, dayEnd] } }
+        })
+      ]);
+
+      timeSeries.push({
+        date: dayStart.toISOString().slice(0, 10),
+        clicks: dayClicks,
+        conversions: dayConv
+      });
+    }
+
+    res.json({
+      clicks: clicksRows,
+      conversions: convRows,
+      commissions: commRows,
+      weeklyEarnings,
+      monthlyEarnings,
+      lifetimeEarnings,
+      timeSeries
+    });
   } catch (e) {
+    console.error('myStats error:', e);
     res.status(500).json({ error: e.message });
   }
 };
@@ -433,10 +514,14 @@ const getCustomerOrders = async (req, res) => {
 };
 
 // GET /api/marketing/leaderboard
-// Returns top 20 marketers based on earnings/conversions
+// Returns top marketers based on earnings/conversions with pagination support
 const getLeaderboard = async (req, res) => {
   try {
-    // We'll aggregate from commissions to get top performers
+    const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
+    const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 50, 1), 100);
+    const offset = (page - 1) * limit;
+
+    // Aggregate from commissions to get top performers
     const leaderboardData = await Commission.findAll({
       attributes: [
         'marketerId',
@@ -451,14 +536,15 @@ const getLeaderboard = async (req, res) => {
       }],
       group: ['Commission.marketerId', 'marketer.id', 'marketer.name', 'marketer.referralCode'],
       order: [[Commission.sequelize.fn('SUM', Commission.sequelize.col('commissionAmount')), 'DESC']],
-      limit: 20,
+      limit,
+      offset,
       subQuery: false
     });
 
     const leaderboard = leaderboardData.map((item, index) => {
       const earnings = parseFloat(item.get('earnings') || 0);
       return {
-        rank: index + 1,
+        rank: offset + index + 1,
         id: item.marketerId,
         name: item.marketer?.name || 'Anonymous Marketer',
         earnings: earnings,

@@ -123,6 +123,9 @@ const FastFoodDetails = () => {
   const { toggleWishlist, isInWishlist } = useWishlist();
   const { toast } = useToast();
 
+  // Extract preparationChoice from navigation state (passed from section click)
+  const preparationChoice = location.state?.preparationChoice || null;
+
   const [item, setItem] = useState(null);
   const [loading, setLoading] = useState(true);
   const [activeImage, setActiveImage] = useState(null);
@@ -213,7 +216,7 @@ const FastFoodDetails = () => {
           const batchRes = await fastFoodService.getActiveBatches();
           if (batchRes.success && Array.isArray(batchRes.batches)) {
             setActiveBatches(batchRes.batches);
-            
+
             // Auto-select first batch if none selected and in cart
             if (batchRes.batches.length > 0) {
               // We might want to see if any item already in cart has a batch, 
@@ -415,7 +418,7 @@ const FastFoodDetails = () => {
 
   const nextOpening = useMemo(() => {
     if (isOpen || !schedule.length || item?.availabilityMode === 'CLOSED') return null;
-    
+
     const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
     const now = new Date();
     const todayIndex = now.getDay();
@@ -474,7 +477,7 @@ const FastFoodDetails = () => {
   const getSizeVariantId = (variant) => {
     if (!variant) return '';
     if (typeof variant === 'string') return normalizeOptionId(variant);
-    
+
     // Robust ID lookup: Check all common keys used by vendors
     const id = variant.id || variant.name || variant.size || variant.variant || variant.label || variant.sku || variant.title;
     return normalizeOptionId(id);
@@ -483,7 +486,7 @@ const FastFoodDetails = () => {
   const getComboOptionId = (combo) => {
     if (!combo) return '';
     if (typeof combo === 'string') return normalizeOptionId(combo);
-    
+
     const id = combo.id || combo.name || combo.variant || combo.label || combo.sku || combo.title;
     return normalizeOptionId(id);
   };
@@ -494,7 +497,7 @@ const FastFoodDetails = () => {
     const bId = batchId ? String(batchId) : null;
 
     const cartItems = Array.isArray(cart?.items) ? cart.items : [];
-    
+
     return cartItems.some((cartItem) => {
       // Must be fastfood
       const isFF = String(cartItem?.itemType || '') === 'fastfood' || !!cartItem?.fastFoodId;
@@ -508,7 +511,7 @@ const FastFoodDetails = () => {
       const cartVariantId = normalizeOptionId(cartItem?.variantId);
       const cartComboId = normalizeOptionId(cartItem?.comboId);
       const cartBatchId = cartItem?.batchId ? String(cartItem.batchId) : null;
-      
+
       return cartVariantId === vId && cartComboId === cId && cartBatchId === bId;
     });
   };
@@ -845,7 +848,8 @@ const FastFoodDetails = () => {
 
     const payload = {
       type: 'fastfood',
-      batchId: selectedBatchId
+      batchId: selectedBatchId,
+      preparationChoice: preparationChoice // Pass customer's section choice ('ready' or 'made_to_order')
     };
 
     // Clean the product object to avoid sending all variants/combos
@@ -868,7 +872,7 @@ const FastFoodDetails = () => {
       payload.comboId = null;
     }
 
-     setPrimaryButtonBusy(true);
+    setPrimaryButtonBusy(true);
     try {
       pushDebugEvent('submit-add-start', {
         source,
@@ -1117,37 +1121,36 @@ const FastFoodDetails = () => {
 
               {/* Simplified Price and Action Box - Now always in left column below gallery */}
               <div className="bg-orange-50 rounded-2xl p-3 border border-orange-100">
-                  <div className="flex flex-row items-center justify-between gap-3">
-                    <div className="flex items-center gap-2 flex-wrap shrink-0">
-                      <span className="text-2xl sm:text-3xl font-black text-orange-700 leading-none">
-                        {pricing.finalPrice > 0 ? `KES ${pricing.finalPrice.toLocaleString()}` : 'Contact for price'}
-                      </span>
-                      {pricing.hasDiscount && (
-                        <div className="flex items-center gap-2">
-                          <span className="text-sm text-gray-400 line-through">KES {pricing.base.toLocaleString()}</span>
-                          <span className="bg-red-600 text-white text-[10px] px-2 py-0.5 rounded font-bold">{pricing.pct}% OFF</span>
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="flex gap-2 shrink-0">
-                      <button
-                        onClick={() => isBaseItemInCart ? handleRemoveFromCart(null, null) : submitAddToCart(null, null, false, 'base-add-global')}
-                        disabled={!isOpen || primaryButtonBusy}
-                        className={`flex-1 sm:flex-none h-9 px-6 rounded-xl border-2 text-[10px] font-black uppercase tracking-widest transition-all disabled:opacity-50 flex items-center justify-center gap-2 ${
-                          isBaseItemInCart 
-                            ? 'bg-red-50 text-red-600 border-red-100 hover:bg-red-100' 
-                            : 'bg-blue-50 text-blue-700 border-2 border-blue-100 hover:bg-blue-100'
-                        }`}
-                      >
-                        <ShoppingBag className="h-4 w-4 shrink-0" />
-                        <span className="whitespace-nowrap">{isBaseItemInCart ? 'Remove' : 'Add to Cart'}</span>
-                      </button>
-                    </div>
+                <div className="flex flex-row items-center justify-between gap-3">
+                  <div className="flex items-center gap-2 flex-wrap shrink-0">
+                    <span className="text-2xl sm:text-3xl font-black text-orange-700 leading-none">
+                      {pricing.finalPrice > 0 ? `KES ${pricing.finalPrice.toLocaleString()}` : 'Contact for price'}
+                    </span>
+                    {pricing.hasDiscount && (
+                      <div className="flex items-center gap-2">
+                        <span className="text-sm text-gray-400 line-through">KES {pricing.base.toLocaleString()}</span>
+                        <span className="bg-red-600 text-white text-[10px] px-2 py-0.5 rounded font-bold">{pricing.pct}% OFF</span>
+                      </div>
+                    )}
                   </div>
-                  {!isOpen && (
-                     <p className="text-[10px] text-red-600 font-bold mt-2 text-center sm:text-right uppercase tracking-tighter">Kitchen is currently closed</p>
-                  )}
+
+                  <div className="flex gap-2 shrink-0">
+                    <button
+                      onClick={() => isBaseItemInCart ? handleRemoveFromCart(null, null) : submitAddToCart(null, null, false, 'base-add-global')}
+                      disabled={!isOpen || primaryButtonBusy}
+                      className={`flex-1 sm:flex-none h-9 px-6 rounded-xl border-2 text-[10px] font-black uppercase tracking-widest transition-all disabled:opacity-50 flex items-center justify-center gap-2 ${isBaseItemInCart
+                        ? 'bg-red-50 text-red-600 border-red-100 hover:bg-red-100'
+                        : 'bg-blue-50 text-blue-700 border-2 border-blue-100 hover:bg-blue-100'
+                        }`}
+                    >
+                      <ShoppingBag className="h-4 w-4 shrink-0" />
+                      <span className="whitespace-nowrap">{isBaseItemInCart ? 'Remove' : 'Add to Cart'}</span>
+                    </button>
+                  </div>
+                </div>
+                {!isOpen && (
+                  <p className="text-[10px] text-red-600 font-bold mt-2 text-center sm:text-right uppercase tracking-tighter">Kitchen is currently closed</p>
+                )}
               </div>
               <p className="text-xs text-gray-500 mt-2">
                 Delivery in about {toNumber(item.deliveryTimeEstimateMinutes, 30)} mins from seller kitchen.
@@ -1167,7 +1170,7 @@ const FastFoodDetails = () => {
                         const variantPrice = getOptionPrice(variant, pricing.finalPrice);
                         const vId = getSizeVariantId(variant);
                         const variantInCart = isFastFoodOptionInCart(vId, null, selectedBatchId);
-                        
+
                         return (
                           <div key={`${vId}-${index}`} className="p-4 flex items-center justify-between gap-3 hover:bg-orange-50/30 transition-colors">
                             <div className="min-w-0 flex-1">
@@ -1183,11 +1186,10 @@ const FastFoodDetails = () => {
                               <button
                                 onClick={() => variantInCart ? handleRemoveFromCart(vId, null) : submitAddToCart(variant, null, false, 'variant-add')}
                                 disabled={!isOpen || primaryButtonBusy || variant.isAvailable === false}
-                                className={`h-9 px-4 rounded-xl border-2 text-[10px] font-black uppercase tracking-tight transition-all disabled:opacity-50 ${
-                                  variantInCart 
-                                    ? 'bg-red-50 text-red-600 border-red-100 hover:bg-red-100' 
-                                    : 'bg-blue-50 text-blue-700 border-blue-100 hover:bg-blue-100'
-                                }`}
+                                className={`h-9 px-4 rounded-xl border-2 text-[10px] font-black uppercase tracking-tight transition-all disabled:opacity-50 ${variantInCart
+                                  ? 'bg-red-50 text-red-600 border-red-100 hover:bg-red-100'
+                                  : 'bg-blue-50 text-blue-700 border-blue-100 hover:bg-blue-100'
+                                  }`}
                               >
                                 {variantInCart ? 'Remove' : 'Add'}
                               </button>
@@ -1211,7 +1213,7 @@ const FastFoodDetails = () => {
                         const comboPrice = getOptionPrice(combo, pricing.finalPrice);
                         const cId = getComboOptionId(combo);
                         const comboInCart = isFastFoodOptionInCart(null, cId, selectedBatchId);
-                        
+
                         return (
                           <div key={`${cId}-${index}`} className="p-4 space-y-2 hover:bg-orange-50/30 transition-colors">
                             <div className="flex items-center justify-between gap-3">
@@ -1225,11 +1227,10 @@ const FastFoodDetails = () => {
                                 <button
                                   onClick={() => comboInCart ? handleRemoveFromCart(null, cId) : submitAddToCart(null, combo, false, 'combo-add')}
                                   disabled={!isOpen || primaryButtonBusy || combo.isAvailable === false}
-                                  className={`flex-1 h-9 px-4 rounded-xl border-2 text-[10px] font-black uppercase tracking-tight transition-all disabled:opacity-50 ${
-                                    comboInCart 
-                                      ? 'bg-red-50 text-red-600 border-red-100 hover:bg-red-100' 
-                                      : 'bg-blue-50 text-blue-700 border-blue-100 hover:bg-blue-100'
-                                  }`}
+                                  className={`flex-1 h-9 px-4 rounded-xl border-2 text-[10px] font-black uppercase tracking-tight transition-all disabled:opacity-50 ${comboInCart
+                                    ? 'bg-red-50 text-red-600 border-red-100 hover:bg-red-100'
+                                    : 'bg-blue-50 text-blue-700 border-blue-100 hover:bg-blue-100'
+                                    }`}
                                 >
                                   {comboInCart ? 'Remove' : 'Add'}
                                 </button>
@@ -1252,7 +1253,7 @@ const FastFoodDetails = () => {
                     {item.name}
                     {toNumber(item.orderCount) > 5 && (
                       <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-black bg-orange-100 text-orange-700 border border-orange-200 uppercase tracking-tighter">
-                         🔥 {item.orderCount}+ Orders
+                        🔥 {item.orderCount}+ Orders
                       </span>
                     )}
                     {item.preparationType === 'ready' ? (
@@ -1292,9 +1293,8 @@ const FastFoodDetails = () => {
                 {item.spiceLevel && item.spiceLevel !== 'none' && (
                   <div className="rounded-xl border border-gray-100 p-2.5 bg-gray-50/50">
                     <p className="text-[10px] uppercase font-bold text-gray-500">Spice Level</p>
-                    <p className={`font-bold text-sm flex items-center gap-1.5 capitalize ${
-                        item.spiceLevel === 'hot' || item.spiceLevel === 'extra hot' ? 'text-red-600' :
-                        item.spiceLevel === 'medium' ? 'text-orange-600' : 'text-emerald-600'
+                    <p className={`font-bold text-sm flex items-center gap-1.5 capitalize ${item.spiceLevel === 'hot' || item.spiceLevel === 'extra hot' ? 'text-red-600' :
+                      item.spiceLevel === 'medium' ? 'text-orange-600' : 'text-emerald-600'
                       }`}>
                       <Flame className="h-3.5 w-3.5" /> {item.spiceLevel}
                     </p>
@@ -1318,7 +1318,7 @@ const FastFoodDetails = () => {
 
                   {loadingBatches ? (
                     <div className="flex gap-2 overflow-x-auto pb-2">
-                       {[1, 2].map(i => <div key={i} className="flex-shrink-0 w-32 h-20 bg-gray-100 animate-pulse rounded-xl" />)}
+                      {[1, 2].map(i => <div key={i} className="flex-shrink-0 w-32 h-20 bg-gray-100 animate-pulse rounded-xl" />)}
                     </div>
                   ) : activeBatches.length > 0 ? (
                     <div className="flex gap-3 overflow-x-auto pb-2 scrollbar-hide snap-x">
@@ -1327,11 +1327,10 @@ const FastFoodDetails = () => {
                           key={batch.id}
                           type="button"
                           onClick={() => setSelectedBatchId(batch.id)}
-                          className={`flex-shrink-0 w-44 h-[72px] p-3 rounded-xl border-2 transition-colors snap-start text-left select-none ${
-                            selectedBatchId === batch.id
-                              ? 'bg-white border-orange-600 ring-4 ring-orange-50'
-                              : 'bg-white border-gray-100'
-                          }`}
+                          className={`flex-shrink-0 w-44 h-[72px] p-3 rounded-xl border-2 transition-colors snap-start text-left select-none ${selectedBatchId === batch.id
+                            ? 'bg-white border-orange-600 ring-4 ring-orange-50'
+                            : 'bg-white border-gray-100'
+                            }`}
                         >
                           <div className="flex items-center gap-2 mb-1.5">
                             <div className={`w-3 h-3 rounded-full border-2 flex items-center justify-center ${selectedBatchId === batch.id ? 'border-orange-600' : 'border-gray-300'}`}>
@@ -1354,8 +1353,8 @@ const FastFoodDetails = () => {
                     </div>
                   ) : (
                     <div className="p-4 bg-white/50 rounded-xl border border-dashed border-orange-200 text-center">
-                       <p className="text-xs font-bold text-orange-700 italic">No delivery batches currently available.</p>
-                       <p className="text-[10px] text-gray-500 mt-1">Please check back later during operating hours.</p>
+                      <p className="text-xs font-bold text-orange-700 italic">No delivery batches currently available.</p>
+                      <p className="text-[10px] text-gray-500 mt-1">Please check back later during operating hours.</p>
                     </div>
                   )}
                 </div>
@@ -1463,152 +1462,151 @@ const FastFoodDetails = () => {
         </div>
 
 
-            {/* Reviews section stays more centered and controlled */}
-            <div className="max-w-6xl mx-auto w-full">
+        {/* Reviews section stays more centered and controlled */}
+        <div className="max-w-6xl mx-auto w-full">
 
-            {reviews.length > 0 && (
-              <section className="px-3 md:px-0 mt-8">
-                <h2 className="text-2xl md:text-3xl font-black mb-8 text-center uppercase tracking-tight">Review and Rating</h2>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  {visibleReviews.map((review, index) => (
-                    <div key={`${review.id || index}`} className="p-6 bg-white rounded-3xl border border-gray-100 shadow-sm hover:shadow-md transition-shadow">
-                      <div className="flex items-center justify-between gap-3">
-                        <div>
-                          <p className="font-black text-gray-900">{review.userName || review.customerName || 'Verified Buyer'}</p>
-                          <p className="text-[10px] uppercase font-black text-gray-400 tracking-widest">{review.createdAt ? new Date(review.createdAt).toLocaleDateString() : 'Recent review'}</p>
-                        </div>
-                        <div className="flex gap-0.5 text-amber-400">
-                          {[...Array(5)].map((_, starIndex) => (
-                            <Star key={`${index}-${starIndex}`} className={`h-3.5 w-3.5 ${starIndex < toNumber(review.rating, 0) ? 'fill-current' : 'opacity-20'}`} />
-                          ))}
-                        </div>
+          {reviews.length > 0 && (
+            <section className="px-3 md:px-0 mt-8">
+              <h2 className="text-2xl md:text-3xl font-black mb-8 text-center uppercase tracking-tight">Review and Rating</h2>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {visibleReviews.map((review, index) => (
+                  <div key={`${review.id || index}`} className="p-6 bg-white rounded-3xl border border-gray-100 shadow-sm hover:shadow-md transition-shadow">
+                    <div className="flex items-center justify-between gap-3">
+                      <div>
+                        <p className="font-black text-gray-900">{review.userName || review.customerName || 'Verified Buyer'}</p>
+                        <p className="text-[10px] uppercase font-black text-gray-400 tracking-widest">{review.createdAt ? new Date(review.createdAt).toLocaleDateString() : 'Recent review'}</p>
                       </div>
-                      <p className="mt-4 text-sm text-gray-600 leading-relaxed italic">"{review.comment || review.text || 'No comment provided.'}"</p>
+                      <div className="flex gap-0.5 text-amber-400">
+                        {[...Array(5)].map((_, starIndex) => (
+                          <Star key={`${index}-${starIndex}`} className={`h-3.5 w-3.5 ${starIndex < toNumber(review.rating, 0) ? 'fill-current' : 'opacity-20'}`} />
+                        ))}
+                      </div>
                     </div>
-                  ))}
-                </div>
-
-                {hasMoreReviews && (
-                  <div className="flex justify-center mt-8">
-                    <button
-                      onClick={() => setVisibleReviewsCount((count) => count + 4)}
-                      className="h-11 px-8 rounded-2xl bg-orange-600 text-white hover:bg-orange-700 font-black text-xs uppercase tracking-widest shadow-lg shadow-orange-100 transition-all"
-                    >
-                      Load More Reviews
-                    </button>
+                    <p className="mt-4 text-sm text-gray-600 leading-relaxed italic">"{review.comment || review.text || 'No comment provided.'}"</p>
                   </div>
-                )}
-              </section>
-            )}
-          </div>
-      </div>
-
-        {/* More From This Seller Section (Outside main card for full width) */}
-        {(loadingRelatedItems || relatedItems.length > 0) && (
-          <div className="mt-12 mb-8 animate-in fade-in slide-in-from-bottom-4 duration-700">
-            <div className="px-4 mb-6 flex items-center justify-between">
-              <div>
-                <h2 className="text-2xl md:text-3xl font-black text-gray-900">More From This Seller</h2>
-                <p className="text-sm text-gray-600 mt-1">
-                  Explore other dishes from {item.kitchenVendor || item.vendorDetail?.name || item.seller?.name || 'this seller'}.
-                </p>
+                ))}
               </div>
-              <div className="hidden md:flex gap-2">
-                <button 
-                  onClick={() => scrollRelated('left')}
-                  className="w-10 h-10 rounded-full bg-white border border-orange-100 flex items-center justify-center text-orange-600 hover:bg-orange-50 transition-colors shadow-sm"
-                >
-                  <ArrowLeft className="h-5 w-5" />
-                </button>
-                <button 
-                  onClick={() => scrollRelated('right')}
-                  className="w-10 h-10 rounded-full bg-white border border-orange-100 flex items-center justify-center text-orange-600 hover:bg-orange-50 transition-colors shadow-sm"
-                >
-                  <ArrowLeft className="h-5 w-5 rotate-180" />
-                </button>
-              </div>
-            </div>
 
-            <div className="bg-orange-50/50 md:rounded-3xl p-3 md:p-6 border border-orange-100/50 relative group">
-              {loadingRelatedItems ? (
-                <div className="flex gap-4 overflow-hidden">
-                  {Array.from({ length: 6 }).map((_, index) => (
-                    <div key={`related-fastfood-skeleton-${index}`} className="h-64 w-[160px] sm:w-[180px] md:w-[200px] flex-shrink-0 rounded-lg bg-white/50 animate-pulse border border-orange-100" />
-                  ))}
-                </div>
-              ) : (
-                <div 
-                  ref={relatedScrollRef}
-                  className="flex overflow-x-auto gap-4 pb-4 no-scrollbar snap-x snap-mandatory scroll-smooth pt-1 px-1"
-                >
-                  {relatedItems.map((relatedItem) => (
-                    <div key={relatedItem.id} className="w-[160px] sm:w-[180px] md:w-[200px] flex-shrink-0 snap-start">
-                      <FastFoodCard
-                        item={relatedItem}
-                        navigate={navigate}
-                        renderActions={({ handleView: cardHandleView }) => {
-                          const inCart = isRelatedItemInCart(relatedItem.id);
-                          const relatedBusy = !!relatedButtonBusyMap[relatedItem.id];
-                          return (
-                            <div className="flex flex-col border-t border-gray-100 gap-1 pt-2">
-                              <div className="flex items-center justify-between px-1 mb-1">
-                                {inCart && (
-                                  <span className="text-[9px] font-black text-emerald-600 bg-emerald-50 px-1.5 py-0.5 rounded-md">In Cart</span>
-                                )}
-                              </div>
-                              <div className="flex gap-1">
-                                <button
-                                  onClick={(e) => {
-                                    e.preventDefault();
-                                    e.stopPropagation();
-                                    toggleRelatedItemInCart(relatedItem);
-                                  }}
-                                  disabled={relatedBusy}
-                                  className={`flex-1 min-w-0 px-1 py-1.5 sm:py-2 rounded-xl text-[10px] font-black uppercase tracking-tight transition-all disabled:opacity-60 border-2 ${
-                                    inCart 
-                                      ? 'bg-red-50 text-red-600 border-red-100 hover:bg-red-100' 
-                                      : 'bg-blue-50 text-blue-700 border-blue-100 hover:bg-blue-100'
-                                  }`}
-                                >
-                                  {relatedBusy ? '...' : (inCart ? 'Remove' : 'Add')}
-                                </button>
-
-                                <button
-                                  onClick={(e) => {
-                                    e.preventDefault();
-                                    e.stopPropagation();
-                                    cardHandleView(e);
-                                  }}
-                                  className="flex-1 min-w-0 px-1 py-1.5 sm:py-2 text-[10px] font-black uppercase tracking-tight text-white bg-blue-800 hover:bg-blue-900 rounded-xl transition-all shadow-sm"
-                                >
-                                  View
-                                </button>
-                              </div>
-                            </div>
-                          );
-                        }}
-                      />
-                    </div>
-                  ))}
-                  
-                  {/* View All Card Link */}
-                  {relatedItems.length >= 10 && (
-                    <div 
-                      onClick={() => navigate(`/fastfood?vendorId=${item.vendor || item.vendorId || item.sellerId}`)}
-                      className="w-[150px] sm:w-[170px] md:w-[190px] flex-shrink-0 snap-start flex flex-col items-center justify-center bg-white/40 rounded-2xl border-2 border-dashed border-orange-200 hover:bg-white/60 hover:border-orange-400 transition-all cursor-pointer p-4 text-center group"
-                    >
-                      <div className="w-14 h-14 rounded-full bg-orange-100 flex items-center justify-center mb-4 group-hover:scale-110 transition-transform duration-300">
-                        <ArrowLeft className="h-6 w-6 text-orange-600 rotate-180" />
-                      </div>
-                      <h4 className="font-black text-gray-900 text-sm mb-1 uppercase tracking-tight">View All</h4>
-                      <p className="text-[10px] text-gray-500 font-bold uppercase tracking-widest">Dishes from this kitchen</p>
-                    </div>
-                  )}
+              {hasMoreReviews && (
+                <div className="flex justify-center mt-8">
+                  <button
+                    onClick={() => setVisibleReviewsCount((count) => count + 4)}
+                    className="h-11 px-8 rounded-2xl bg-orange-600 text-white hover:bg-orange-700 font-black text-xs uppercase tracking-widest shadow-lg shadow-orange-100 transition-all"
+                  >
+                    Load More Reviews
+                  </button>
                 </div>
               )}
+            </section>
+          )}
+        </div>
+      </div>
+
+      {/* More From This Seller Section (Outside main card for full width) */}
+      {(loadingRelatedItems || relatedItems.length > 0) && (
+        <div className="mt-12 mb-8 animate-in fade-in slide-in-from-bottom-4 duration-700">
+          <div className="px-4 mb-6 flex items-center justify-between">
+            <div>
+              <h2 className="text-2xl md:text-3xl font-black text-gray-900">More From This Seller</h2>
+              <p className="text-sm text-gray-600 mt-1">
+                Explore other dishes from {item.kitchenVendor || item.vendorDetail?.name || item.seller?.name || 'this seller'}.
+              </p>
+            </div>
+            <div className="hidden md:flex gap-2">
+              <button
+                onClick={() => scrollRelated('left')}
+                className="w-10 h-10 rounded-full bg-white border border-orange-100 flex items-center justify-center text-orange-600 hover:bg-orange-50 transition-colors shadow-sm"
+              >
+                <ArrowLeft className="h-5 w-5" />
+              </button>
+              <button
+                onClick={() => scrollRelated('right')}
+                className="w-10 h-10 rounded-full bg-white border border-orange-100 flex items-center justify-center text-orange-600 hover:bg-orange-50 transition-colors shadow-sm"
+              >
+                <ArrowLeft className="h-5 w-5 rotate-180" />
+              </button>
             </div>
           </div>
-        )}
+
+          <div className="bg-orange-50/50 md:rounded-3xl p-3 md:p-6 border border-orange-100/50 relative group">
+            {loadingRelatedItems ? (
+              <div className="flex gap-4 overflow-hidden">
+                {Array.from({ length: 6 }).map((_, index) => (
+                  <div key={`related-fastfood-skeleton-${index}`} className="h-64 w-[160px] sm:w-[180px] md:w-[200px] flex-shrink-0 rounded-lg bg-white/50 animate-pulse border border-orange-100" />
+                ))}
+              </div>
+            ) : (
+              <div
+                ref={relatedScrollRef}
+                className="flex overflow-x-auto gap-4 pb-4 no-scrollbar snap-x snap-mandatory scroll-smooth pt-1 px-1"
+              >
+                {relatedItems.map((relatedItem) => (
+                  <div key={relatedItem.id} className="w-[160px] sm:w-[180px] md:w-[200px] flex-shrink-0 snap-start">
+                    <FastFoodCard
+                      item={relatedItem}
+                      navigate={navigate}
+                      renderActions={({ handleView: cardHandleView }) => {
+                        const inCart = isRelatedItemInCart(relatedItem.id);
+                        const relatedBusy = !!relatedButtonBusyMap[relatedItem.id];
+                        return (
+                          <div className="flex flex-col border-t border-gray-100 gap-1 pt-2">
+                            <div className="flex items-center justify-between px-1 mb-1">
+                              {inCart && (
+                                <span className="text-[9px] font-black text-emerald-600 bg-emerald-50 px-1.5 py-0.5 rounded-md">In Cart</span>
+                              )}
+                            </div>
+                            <div className="flex gap-1">
+                              <button
+                                onClick={(e) => {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  toggleRelatedItemInCart(relatedItem);
+                                }}
+                                disabled={relatedBusy}
+                                className={`flex-1 min-w-0 px-1 py-1.5 sm:py-2 rounded-xl text-[10px] font-black uppercase tracking-tight transition-all disabled:opacity-60 border-2 ${inCart
+                                  ? 'bg-red-50 text-red-600 border-red-100 hover:bg-red-100'
+                                  : 'bg-blue-50 text-blue-700 border-blue-100 hover:bg-blue-100'
+                                  }`}
+                              >
+                                {relatedBusy ? '...' : (inCart ? 'Remove' : 'Add')}
+                              </button>
+
+                              <button
+                                onClick={(e) => {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  cardHandleView(e);
+                                }}
+                                className="flex-1 min-w-0 px-1 py-1.5 sm:py-2 text-[10px] font-black uppercase tracking-tight text-white bg-blue-800 hover:bg-blue-900 rounded-xl transition-all shadow-sm"
+                              >
+                                View
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      }}
+                    />
+                  </div>
+                ))}
+
+                {/* View All Card Link */}
+                {relatedItems.length >= 10 && (
+                  <div
+                    onClick={() => navigate(`/fastfood?vendorId=${item.vendor || item.vendorId || item.sellerId}`)}
+                    className="w-[150px] sm:w-[170px] md:w-[190px] flex-shrink-0 snap-start flex flex-col items-center justify-center bg-white/40 rounded-2xl border-2 border-dashed border-orange-200 hover:bg-white/60 hover:border-orange-400 transition-all cursor-pointer p-4 text-center group"
+                  >
+                    <div className="w-14 h-14 rounded-full bg-orange-100 flex items-center justify-center mb-4 group-hover:scale-110 transition-transform duration-300">
+                      <ArrowLeft className="h-6 w-6 text-orange-600 rotate-180" />
+                    </div>
+                    <h4 className="font-black text-gray-900 text-sm mb-1 uppercase tracking-tight">View All</h4>
+                    <p className="text-[10px] text-gray-500 font-bold uppercase tracking-widest">Dishes from this kitchen</p>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
 
       <Footer />

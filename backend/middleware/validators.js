@@ -24,8 +24,40 @@ const normalizeKenyanPhone = (p = '') => {
   // 3. Fallback: If it's 254... (12 digits) but missing +
   if (/^254[17]\d{8}$/.test(s)) return '+' + s;
 
+  // 4. 9 digits starting with 1 or 7 (e.g. 705453550, 107289949)
+  if (/^[17]\d{8}$/.test(s)) return '+254' + s;
+
   // If it doesn't match any, return null (invalid)
   return null;
 };
 
-module.exports = { isValidEmail, normalizeKenyanPhone, validateKenyanPhone };
+/**
+ * Generate all possible phone number variants for database queries.
+ * Matches local (07/01), international (+254/254), and 9-digit subscriber formats.
+ */
+const getKenyanPhoneVariants = (input = '') => {
+  if (!input) return [];
+  const raw = String(input).trim();
+  const cleaned = raw.replace(/[\s\-\(\)\.]/g, '');
+  const variants = new Set([raw, cleaned]);
+
+  const digits = cleaned.replace(/\D/g, '');
+  const match9 = digits.match(/([17]\d{8})$/);
+  if (match9) {
+    const core9 = match9[1];
+    variants.add(core9);            // 705453550
+    variants.add(`0${core9}`);       // 0705453550
+    variants.add(`+254${core9}`);    // +254705453550
+    variants.add(`254${core9}`);     // 254705453550
+  }
+
+  if (cleaned.startsWith('+')) {
+    variants.add(cleaned.slice(1));
+  } else if (/^\d{10,15}$/.test(cleaned)) {
+    variants.add(`+${cleaned}`);
+  }
+
+  return Array.from(variants).filter(Boolean);
+};
+
+module.exports = { isValidEmail, normalizeKenyanPhone, validateKenyanPhone, getKenyanPhoneVariants };

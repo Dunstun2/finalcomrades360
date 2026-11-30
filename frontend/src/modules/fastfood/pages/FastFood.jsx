@@ -33,6 +33,7 @@ export default function FastFood() {
     const [hasAttemptedDefaultTab, setHasAttemptedDefaultTab] = useState(false);
     const [searchTerm, setSearchTerm] = useState('');
     const [prepFilter, setPrepFilter] = useState('all'); // 'all' | 'ready' | 'made_to_order'
+    const [counts, setCounts] = useState({ total: 0, ready: 0, madeToOrder: 0 });
     const [currentTime, setCurrentTime] = useState(new Date());
     const { heroPromotions, loading: heroLoading } = useHeroPromotions('fastfood');
 
@@ -52,11 +53,20 @@ export default function FastFood() {
     }, [items, currentTime]);
 
     const readyItems = React.useMemo(() => {
-        return sortedItems.filter(item => item.preparationType === 'ready');
+        // Include: 1) 'ready' items, 2) BOTH mode items (made_to_order with readyQuantity > 0)
+        return sortedItems.filter(item => {
+            const isReady = item.preparationType === 'ready';
+            const isBoth = item.preparationType === 'made_to_order' && item.readyQuantity > 0;
+            return isReady || isBoth;
+        });
     }, [sortedItems]);
 
     const madeToOrderItems = React.useMemo(() => {
-        return sortedItems.filter(item => item.preparationType !== 'ready');
+        // Include: 1) 'made_to_order' items without ready stock, 2) BOTH mode items (made_to_order with readyQuantity > 0)
+        return sortedItems.filter(item => {
+            const isMadeToOrder = item.preparationType === 'made_to_order';
+            return isMadeToOrder; // This includes both "prepare only" and "BOTH" items
+        });
     }, [sortedItems]);
 
     const navigate = useNavigate();
@@ -119,7 +129,7 @@ export default function FastFood() {
         const subcategoryId = urlParams.get('subcategoryId');
         const tabParam = urlParams.get('tab');
         if (tabParam) setActiveTab(tabParam);
-        
+
         if (subcategoryId && subcategories.length > 0) {
             const subcategory = subcategories.find(sub => sub.id === parseInt(subcategoryId));
             if (subcategory) setSelectedSubcategory(subcategory);
@@ -132,7 +142,7 @@ export default function FastFood() {
             else setLoadingMore(true);
             const limit = activeTab === 'live' ? '100' : '12';
             const params = new URLSearchParams({ limit, page: pageNum.toString(), view: 'public', search: urlSearchQuery });
-            
+
             const urlParams = new URLSearchParams(location.search);
             const vendorId = urlParams.get('vendorId');
             if (vendorId) params.append('vendor', vendorId);
@@ -149,7 +159,7 @@ export default function FastFood() {
             const response = await api.get(`/fastfood?${params.toString()}`);
             if (response.data.success) {
                 let fetchedItems = response.data.data;
-                
+
                 // Fallback logic: If 'live' was default and no items, switch to 'all'
                 if (activeTab === 'live' && fetchedItems.length === 0 && !hasAttemptedDefaultTab && !urlSearchQuery) {
                     setHasAttemptedDefaultTab(true);
@@ -158,6 +168,12 @@ export default function FastFood() {
                 }
 
                 setHasAttemptedDefaultTab(true);
+
+                if (response.data.counts) {
+                    setCounts(response.data.counts);
+                } else if (response.data.totalCount !== undefined) {
+                    setCounts(prev => ({ ...prev, total: response.data.totalCount }));
+                }
 
                 if (reset) {
                     setItems(fetchedItems);
@@ -171,12 +187,39 @@ export default function FastFood() {
         finally { setLoading(false); setLoadingMore(false); }
     }, [selectedCategory, selectedSubcategory, activeTab, userLocation, urlSearchQuery]);
 
+    const fetchCounts = useCallback(async () => {
+        try {
+            const params = new URLSearchParams({
+                browseAll: 'true',
+                view: 'public',
+                search: urlSearchQuery
+            });
+            if (selectedSubcategory) params.append('subcategoryId', selectedSubcategory.id);
+            if (selectedCategory !== 'all') params.append('category', selectedCategory);
+            const urlParams = new URLSearchParams(location.search);
+            const vendorId = urlParams.get('vendorId');
+            if (vendorId) params.append('vendor', vendorId);
+            if (localStorage.getItem('marketing_mode') === 'true') params.append('marketing', 'true');
+
+            const res = await api.get(`/fastfood/counts?${params.toString()}`);
+            if (res.data?.success && res.data?.counts) {
+                setCounts(res.data.counts);
+            }
+        } catch (e) {
+            console.warn('Could not fetch fast food counts:', e);
+        }
+    }, [selectedCategory, selectedSubcategory, urlSearchQuery, location.search]);
+
+    useEffect(() => {
+        fetchCounts();
+    }, [fetchCounts]);
+
     useEffect(() => {
         if ("geolocation" in navigator) {
             const requestLocation = () => {
                 navigator.geolocation.getCurrentPosition(
                     (position) => setUserLocation({ lat: position.coords.latitude, lng: position.coords.longitude }),
-                    () => {}, // Silent fallback on denial/timeout
+                    () => { }, // Silent fallback on denial/timeout
                     { enableHighAccuracy: false, timeout: 5000, maximumAge: 60000 }
                 );
             };
@@ -216,316 +259,311 @@ export default function FastFood() {
 
     return (
         <div className="relative min-h-screen bg-[#FDFCFB]">
-            <MaintenanceOverlay 
-                isVisible={isMaintenanceActive} 
-                message={maintenanceSettings.sections?.fastfood?.message} 
+            <MaintenanceOverlay
+                isVisible={isMaintenanceActive}
+                message={maintenanceSettings.sections?.fastfood?.message}
             />
-            
+
             <div className={isMaintenanceActive ? "blur-md pointer-events-none opacity-50 select-none transition-all duration-700" : "transition-all duration-700"}>
                 <div className="min-h-screen flex flex-col pb-20 px-1.5 sm:px-4">
 
 
-                        {/* Unified Hero Banner (Media on top, content below on mobile — same as Homepage) */}
-                        <HeroBanner
-                            title="Hot Campus Fast Food Deals"
-                            subtitle="Order fresh burgers, pizzas, and local meals delivered piping hot to your door."
-                            promotions={heroPromotions}
-                            loading={heroLoading}
-                        />
+                    {/* Unified Hero Banner (Media on top, content below on mobile — same as Homepage) */}
+                    <HeroBanner
+                        title="Hot Campus Fast Food Deals"
+                        subtitle="Order fresh burgers, pizzas, and local meals delivered piping hot to your door."
+                        promotions={heroPromotions}
+                        loading={heroLoading}
+                    />
 
 
 
-                        {/* Compact Tab Navigation */}
-                        <div className="flex justify-center mt-2 sm:mt-4 mb-3 sm:mb-6 px-2 sm:px-4 relative z-20">
-                            <div className="w-full max-w-lg bg-white/90 backdrop-blur-md p-1 sm:p-1.5 rounded-xl shadow-md border border-white/50 flex gap-1">
-                                <button
-                                    onClick={() => navigate('/')}
-                                    className="flex-1 flex items-center justify-center px-2 sm:px-6 py-2 sm:py-3 rounded-lg text-xs sm:text-sm font-bold transition-all duration-300 text-gray-500 hover:bg-blue-50 hover:text-blue-600"
-                                >
-                                    <FaArrowLeft className="mr-1" /> Home
-                                </button>
-                                <button
-                                    onClick={() => handleTabChange('all')}
-                                    className={`flex-1 flex items-center justify-center px-2 sm:px-6 py-2 sm:py-3 rounded-lg text-xs sm:text-sm font-bold transition-all duration-300 ${activeTab === 'all' ? 'bg-gray-900 text-white shadow-md' : 'text-gray-500 hover:bg-gray-50'}`}
-                                >
-                                    <FaUtensils className="mr-1" /> Browse
-                                </button>
-                                <button
-                                    onClick={() => handleTabChange('live')}
-                                    className={`flex-1 flex items-center justify-center px-2 sm:px-6 py-2 sm:py-3 rounded-lg text-xs sm:text-sm font-bold transition-all duration-300 ${activeTab === 'live' ? 'bg-orange-600 text-white shadow-md' : 'text-gray-500 hover:text-orange-600'}`}
-                                >
-                                    <FaFire className="mr-1" /> Live
-                                </button>
-                            </div>
+                    {/* Compact Tab Navigation */}
+                    <div className="flex justify-center mt-2 sm:mt-4 mb-3 sm:mb-6 px-2 sm:px-4 relative z-20">
+                        <div className="w-full max-w-lg bg-white/90 backdrop-blur-md p-1 sm:p-1.5 rounded-xl shadow-md border border-white/50 flex gap-1">
+                            <button
+                                onClick={() => navigate('/')}
+                                className="flex-1 flex items-center justify-center px-2 sm:px-6 py-2 sm:py-3 rounded-lg text-xs sm:text-sm font-bold transition-all duration-300 text-gray-500 hover:bg-blue-50 hover:text-blue-600"
+                            >
+                                <FaArrowLeft className="mr-1" /> Home
+                            </button>
+                            <button
+                                onClick={() => handleTabChange('all')}
+                                className={`flex-1 flex items-center justify-center px-2 sm:px-6 py-2 sm:py-3 rounded-lg text-xs sm:text-sm font-bold transition-all duration-300 ${activeTab === 'all' ? 'bg-gray-900 text-white shadow-md' : 'text-gray-500 hover:bg-gray-50'}`}
+                            >
+                                <FaUtensils className="mr-1" /> Browse
+                            </button>
+                            <button
+                                onClick={() => handleTabChange('live')}
+                                className={`flex-1 flex items-center justify-center px-2 sm:px-6 py-2 sm:py-3 rounded-lg text-xs sm:text-sm font-bold transition-all duration-300 ${activeTab === 'live' ? 'bg-orange-600 text-white shadow-md' : 'text-gray-500 hover:text-orange-600'}`}
+                            >
+                                <FaFire className="mr-1" /> Live
+                            </button>
                         </div>
+                    </div>
 
-                        <div className="w-full px-0 md:px-4 py-4 md:py-6">
-                            {loading && items.length === 0 ? (
-                                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4 animate-pulse">
-                                    {[...Array(12)].map((_, i) => <div key={i} className="bg-gray-200 rounded-xl h-64"></div>)}
+                    <div className="w-full px-0 md:px-4 py-4 md:py-6">
+                        {loading && items.length === 0 ? (
+                            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4 animate-pulse">
+                                {[...Array(12)].map((_, i) => <div key={i} className="bg-gray-200 rounded-xl h-64"></div>)}
+                            </div>
+                        ) : activeTab === 'live' ? (
+                            <LiveMenuGrid items={sortedItems} searchTerm={searchTerm} navigate={navigate} counts={counts} />
+                        ) : (
+                            <div className={`transition-opacity duration-300 ${loading ? 'opacity-50' : 'opacity-100'}`}>
+                                {/* Preparation Type Filter Pills */}
+                                <div className="w-full grid grid-cols-2 sm:grid-cols-3 gap-1.5 sm:gap-2 mb-3">
+                                    {/* All Meals - visible on desktop, hidden on small screens so full words fit */}
+                                    <button
+                                        type="button"
+                                        onClick={() => setPrepFilter('all')}
+                                        className={`hidden sm:flex w-full py-2 px-2 rounded-xl text-xs sm:text-sm font-bold transition-all shadow-sm items-center justify-center text-center ${prepFilter === 'all'
+                                            ? 'bg-gray-900 text-white shadow-md'
+                                            : 'bg-white text-gray-700 hover:bg-gray-100 border border-gray-200'
+                                            }`}
+                                    >
+                                        <span>All Meals ({counts?.total ?? sortedItems.length})</span>
+                                    </button>
+
+                                    {/* Ready to Eat - Full words */}
+                                    <button
+                                        type="button"
+                                        onClick={() => setPrepFilter(prepFilter === 'ready' ? 'all' : 'ready')}
+                                        className={`w-full py-2 px-1.5 sm:px-2 rounded-xl text-[11px] sm:text-xs font-bold transition-all shadow-sm flex items-center justify-center gap-1 text-center ${prepFilter === 'ready'
+                                            ? 'bg-emerald-600 text-white shadow-md shadow-emerald-200'
+                                            : 'bg-emerald-50 text-emerald-800 hover:bg-emerald-100 border border-emerald-200/80'
+                                            }`}
+                                        title={prepFilter === 'ready' ? 'Click to show all meals' : 'Filter by Ready to Eat'}
+                                    >
+                                        <span className="shrink-0 text-xs sm:text-sm">⚡</span>
+                                        <span className="whitespace-nowrap">Ready to Eat ({counts?.ready ?? readyItems.length})</span>
+                                    </button>
+
+                                    {/* Prepared on Order - Full words */}
+                                    <button
+                                        type="button"
+                                        onClick={() => setPrepFilter(prepFilter === 'made_to_order' ? 'all' : 'made_to_order')}
+                                        className={`w-full py-2 px-1.5 sm:px-2 rounded-xl text-[11px] sm:text-xs font-bold transition-all shadow-sm flex items-center justify-center gap-1 text-center ${prepFilter === 'made_to_order'
+                                            ? 'bg-orange-600 text-white shadow-md shadow-orange-200'
+                                            : 'bg-orange-50 text-orange-800 hover:bg-orange-100 border border-orange-200/80'
+                                            }`}
+                                        title={prepFilter === 'made_to_order' ? 'Click to show all meals' : 'Filter by Prepared on Order'}
+                                    >
+                                        <span className="shrink-0 text-xs sm:text-sm">👨‍🍳</span>
+                                        <span className="whitespace-nowrap">Prepared on Order ({counts?.madeToOrder ?? madeToOrderItems.length})</span>
+                                    </button>
                                 </div>
-                            ) : activeTab === 'live' ? (
-                                <LiveMenuGrid items={sortedItems} searchTerm={searchTerm} navigate={navigate} />
-                            ) : (
-                                <div className={`transition-opacity duration-300 ${loading ? 'opacity-50' : 'opacity-100'}`}>
-                                    {/* Preparation Type Filter Pills */}
-                                    <div className="w-full grid grid-cols-2 sm:grid-cols-3 gap-1.5 sm:gap-2 mb-3">
-                                        {/* All Meals - visible on desktop, hidden on small screens so full words fit */}
+
+                                {/* Mobile Reset chip when a specific filter is active */}
+                                {prepFilter !== 'all' && (
+                                    <div className="flex sm:hidden justify-center -mt-1 mb-3">
                                         <button
                                             type="button"
                                             onClick={() => setPrepFilter('all')}
-                                            className={`hidden sm:flex w-full py-2 px-2 rounded-xl text-xs sm:text-sm font-bold transition-all shadow-sm items-center justify-center text-center ${
-                                                prepFilter === 'all'
-                                                    ? 'bg-gray-900 text-white shadow-md'
-                                                    : 'bg-white text-gray-700 hover:bg-gray-100 border border-gray-200'
-                                            }`}
+                                            className="text-[11px] font-bold text-gray-600 hover:text-gray-900 bg-white hover:bg-gray-100 px-3 py-1 rounded-full flex items-center gap-1 transition-all shadow-sm border border-gray-200"
                                         >
-                                            <span>All Meals ({sortedItems.length})</span>
-                                        </button>
-
-                                        {/* Ready to Eat - Full words */}
-                                        <button
-                                            type="button"
-                                            onClick={() => setPrepFilter(prepFilter === 'ready' ? 'all' : 'ready')}
-                                            className={`w-full py-2 px-1.5 sm:px-2 rounded-xl text-[11px] sm:text-xs font-bold transition-all shadow-sm flex items-center justify-center gap-1 text-center ${
-                                                prepFilter === 'ready'
-                                                    ? 'bg-emerald-600 text-white shadow-md shadow-emerald-200'
-                                                    : 'bg-emerald-50 text-emerald-800 hover:bg-emerald-100 border border-emerald-200/80'
-                                            }`}
-                                            title={prepFilter === 'ready' ? 'Click to show all meals' : 'Filter by Ready to Eat'}
-                                        >
-                                            <span className="shrink-0 text-xs sm:text-sm">⚡</span>
-                                            <span className="whitespace-nowrap">Ready to Eat ({readyItems.length})</span>
-                                        </button>
-
-                                        {/* Prepared on Order - Full words */}
-                                        <button
-                                            type="button"
-                                            onClick={() => setPrepFilter(prepFilter === 'made_to_order' ? 'all' : 'made_to_order')}
-                                            className={`w-full py-2 px-1.5 sm:px-2 rounded-xl text-[11px] sm:text-xs font-bold transition-all shadow-sm flex items-center justify-center gap-1 text-center ${
-                                                prepFilter === 'made_to_order'
-                                                    ? 'bg-orange-600 text-white shadow-md shadow-orange-200'
-                                                    : 'bg-orange-50 text-orange-800 hover:bg-orange-100 border border-orange-200/80'
-                                            }`}
-                                            title={prepFilter === 'made_to_order' ? 'Click to show all meals' : 'Filter by Prepared on Order'}
-                                        >
-                                            <span className="shrink-0 text-xs sm:text-sm">👨‍🍳</span>
-                                            <span className="whitespace-nowrap">Prepared on Order ({madeToOrderItems.length})</span>
+                                            <span>✕ Show all meals ({counts?.total ?? sortedItems.length})</span>
                                         </button>
                                     </div>
+                                )}
 
-                                    {/* Mobile Reset chip when a specific filter is active */}
-                                    {prepFilter !== 'all' && (
-                                        <div className="flex sm:hidden justify-center -mt-1 mb-3">
-                                            <button
-                                                type="button"
-                                                onClick={() => setPrepFilter('all')}
-                                                className="text-[11px] font-bold text-gray-600 hover:text-gray-900 bg-white hover:bg-gray-100 px-3 py-1 rounded-full flex items-center gap-1 transition-all shadow-sm border border-gray-200"
-                                            >
-                                                <span>✕ Show all meals ({sortedItems.length})</span>
-                                            </button>
+                                {/* Mobile Category Dropdown Menu (< md) */}
+                                <div className="relative md:hidden mb-4">
+                                    <button
+                                        type="button"
+                                        onClick={() => setIsCategoryDropdownOpen(!isCategoryDropdownOpen)}
+                                        className="w-full flex items-center justify-between px-4 py-3 bg-white border border-gray-200 rounded-xl shadow-sm text-sm font-bold text-gray-800 transition-all hover:border-orange-300 active:scale-[0.99]"
+                                    >
+                                        <div className="flex items-center gap-2.5 truncate">
+                                            <span className="text-base">{selectedSubcategory?.emoji || '🍽️'}</span>
+                                            <span className="truncate">{selectedSubcategory ? selectedSubcategory.name : 'All Categories'}</span>
                                         </div>
-                                    )}
+                                        <FaChevronDown className={`text-gray-400 text-xs transition-transform duration-200 shrink-0 ml-2 ${isCategoryDropdownOpen ? 'rotate-180 text-orange-600' : ''}`} />
+                                    </button>
 
-                                    {/* Mobile Category Dropdown Menu (< md) */}
-                                    <div className="relative md:hidden mb-4">
-                                        <button
-                                            type="button"
-                                            onClick={() => setIsCategoryDropdownOpen(!isCategoryDropdownOpen)}
-                                            className="w-full flex items-center justify-between px-4 py-3 bg-white border border-gray-200 rounded-xl shadow-sm text-sm font-bold text-gray-800 transition-all hover:border-orange-300 active:scale-[0.99]"
-                                        >
-                                            <div className="flex items-center gap-2.5 truncate">
-                                                <span className="text-base">{selectedSubcategory?.emoji || '🍽️'}</span>
-                                                <span className="truncate">{selectedSubcategory ? selectedSubcategory.name : 'All Categories'}</span>
-                                            </div>
-                                            <FaChevronDown className={`text-gray-400 text-xs transition-transform duration-200 shrink-0 ml-2 ${isCategoryDropdownOpen ? 'rotate-180 text-orange-600' : ''}`} />
-                                        </button>
-
-                                        {isCategoryDropdownOpen && (
-                                            <>
-                                                <div
-                                                    className="fixed inset-0 z-40"
-                                                    onClick={() => setIsCategoryDropdownOpen(false)}
-                                                />
-                                                <div className="absolute top-full left-0 right-0 mt-1.5 z-50 bg-white rounded-xl shadow-xl border border-gray-100 py-1.5 max-h-72 overflow-y-auto divide-y divide-gray-50 animate-in fade-in slide-in-from-top-2 duration-150">
+                                    {isCategoryDropdownOpen && (
+                                        <>
+                                            <div
+                                                className="fixed inset-0 z-40"
+                                                onClick={() => setIsCategoryDropdownOpen(false)}
+                                            />
+                                            <div className="absolute top-full left-0 right-0 mt-1.5 z-50 bg-white rounded-xl shadow-xl border border-gray-100 py-1.5 max-h-72 overflow-y-auto divide-y divide-gray-50 animate-in fade-in slide-in-from-top-2 duration-150">
+                                                <button
+                                                    type="button"
+                                                    onClick={() => {
+                                                        setSelectedCategory('all');
+                                                        setSelectedSubcategory(null);
+                                                        setIsCategoryDropdownOpen(false);
+                                                    }}
+                                                    className={`w-full flex items-center justify-between px-4 py-2.5 text-xs font-bold transition-colors ${!selectedSubcategory && selectedCategory === 'all'
+                                                        ? 'bg-orange-50 text-orange-600'
+                                                        : 'text-gray-700 hover:bg-gray-50'
+                                                        }`}
+                                                >
+                                                    <span className="flex items-center gap-2">
+                                                        <span>🍽️</span>
+                                                        <span>All Items</span>
+                                                    </span>
+                                                    {!selectedSubcategory && selectedCategory === 'all' && <FaCheck className="text-orange-600 text-xs" />}
+                                                </button>
+                                                {subcategories.map((subcategory) => (
                                                     <button
+                                                        key={subcategory.id}
                                                         type="button"
                                                         onClick={() => {
+                                                            setSelectedSubcategory(subcategory);
                                                             setSelectedCategory('all');
-                                                            setSelectedSubcategory(null);
                                                             setIsCategoryDropdownOpen(false);
                                                         }}
-                                                        className={`w-full flex items-center justify-between px-4 py-2.5 text-xs font-bold transition-colors ${
-                                                            !selectedSubcategory && selectedCategory === 'all'
-                                                                ? 'bg-orange-50 text-orange-600'
-                                                                : 'text-gray-700 hover:bg-gray-50'
-                                                        }`}
+                                                        className={`w-full flex items-center justify-between px-4 py-2.5 text-xs font-bold transition-colors ${selectedSubcategory?.id === subcategory.id
+                                                            ? 'bg-orange-50 text-orange-600'
+                                                            : 'text-gray-700 hover:bg-gray-50'
+                                                            }`}
                                                     >
                                                         <span className="flex items-center gap-2">
-                                                            <span>🍽️</span>
-                                                            <span>All Items</span>
+                                                            {subcategory.emoji && <span>{subcategory.emoji}</span>}
+                                                            <span>{subcategory.name}</span>
                                                         </span>
-                                                        {!selectedSubcategory && selectedCategory === 'all' && <FaCheck className="text-orange-600 text-xs" />}
+                                                        {selectedSubcategory?.id === subcategory.id && <FaCheck className="text-orange-600 text-xs" />}
                                                     </button>
-                                                    {subcategories.map((subcategory) => (
-                                                        <button
-                                                            key={subcategory.id}
-                                                            type="button"
-                                                            onClick={() => {
-                                                                setSelectedSubcategory(subcategory);
-                                                                setSelectedCategory('all');
-                                                                setIsCategoryDropdownOpen(false);
-                                                            }}
-                                                            className={`w-full flex items-center justify-between px-4 py-2.5 text-xs font-bold transition-colors ${
-                                                                selectedSubcategory?.id === subcategory.id
-                                                                    ? 'bg-orange-50 text-orange-600'
-                                                                    : 'text-gray-700 hover:bg-gray-50'
-                                                            }`}
-                                                        >
-                                                            <span className="flex items-center gap-2">
-                                                                {subcategory.emoji && <span>{subcategory.emoji}</span>}
-                                                                <span>{subcategory.name}</span>
-                                                            </span>
-                                                            {selectedSubcategory?.id === subcategory.id && <FaCheck className="text-orange-600 text-xs" />}
-                                                        </button>
-                                                    ))}
-                                                </div>
-                                            </>
-                                        )}
-                                    </div>
+                                                ))}
+                                            </div>
+                                        </>
+                                    )}
+                                </div>
 
-                                    {/* Desktop Category Bar (>= md) */}
-                                    <div className="hidden md:block bg-white border rounded-lg shadow-sm mb-6 relative group overflow-hidden">
-                                        <div className="px-4 py-4">
-                                            <div className="relative">
-                                                <div className="flex space-x-3 overflow-x-auto pb-2 scroll-smooth">
+                                {/* Desktop Category Bar (>= md) */}
+                                <div className="hidden md:block bg-white border rounded-lg shadow-sm mb-6 relative group overflow-hidden">
+                                    <div className="px-4 py-4">
+                                        <div className="relative">
+                                            <div className="flex space-x-3 overflow-x-auto pb-2 scroll-smooth">
+                                                <button
+                                                    onClick={() => { setSelectedCategory('all'); setSelectedSubcategory(null); }}
+                                                    className={`flex-shrink-0 px-4 py-2 rounded-lg border font-medium transition-colors whitespace-nowrap ${!selectedSubcategory && selectedCategory === 'all'
+                                                        ? 'bg-orange-600 text-white border-orange-600 shadow-sm'
+                                                        : 'bg-white text-gray-700 border-gray-300 hover:border-orange-300 hover:text-orange-600'
+                                                        }`}
+                                                >
+                                                    All Items
+                                                </button>
+                                                {subcategories.map((subcategory) => (
                                                     <button
-                                                        onClick={() => { setSelectedCategory('all'); setSelectedSubcategory(null); }}
-                                                        className={`flex-shrink-0 px-4 py-2 rounded-lg border font-medium transition-colors whitespace-nowrap ${!selectedSubcategory && selectedCategory === 'all'
+                                                        key={subcategory.id}
+                                                        onClick={() => { setSelectedSubcategory(subcategory); setSelectedCategory('all'); }}
+                                                        className={`flex-shrink-0 px-4 py-2 rounded-lg border font-medium transition-colors whitespace-nowrap flex items-center gap-2 ${selectedSubcategory?.id === subcategory.id
                                                             ? 'bg-orange-600 text-white border-orange-600 shadow-sm'
                                                             : 'bg-white text-gray-700 border-gray-300 hover:border-orange-300 hover:text-orange-600'
-                                                        }`}
-                                                    >
-                                                        All Items
-                                                    </button>
-                                                    {subcategories.map((subcategory) => (
-                                                        <button
-                                                            key={subcategory.id}
-                                                            onClick={() => { setSelectedSubcategory(subcategory); setSelectedCategory('all'); }}
-                                                            className={`flex-shrink-0 px-4 py-2 rounded-lg border font-medium transition-colors whitespace-nowrap flex items-center gap-2 ${selectedSubcategory?.id === subcategory.id
-                                                                ? 'bg-orange-600 text-white border-orange-600 shadow-sm'
-                                                                : 'bg-white text-gray-700 border-gray-300 hover:border-orange-300 hover:text-orange-600'
                                                             }`}
-                                                        >
-                                                            {subcategory.emoji && <span>{subcategory.emoji}</span>}
-                                                            {subcategory.name}
-                                                        </button>
-                                                    ))}
-                                                </div>
+                                                    >
+                                                        {subcategory.emoji && <span>{subcategory.emoji}</span>}
+                                                        {subcategory.name}
+                                                    </button>
+                                                ))}
                                             </div>
                                         </div>
                                     </div>
+                                </div>
 
-                                    {/* Items Display */}
-                                    {sortedItems.length > 0 ? (
-                                        <div className="space-y-8">
-                                            {/* Dual section when 'all' is chosen and both types exist */}
-                                            {prepFilter === 'all' && readyItems.length > 0 && madeToOrderItems.length > 0 ? (
-                                                <>
-                                                    {/* Section 1: Ready to Eat */}
-                                                    <div className="bg-white md:rounded-3xl border border-gray-100 p-3 md:p-5">
-                                                        <div className="flex items-center justify-between mb-4 pb-2 border-b border-gray-100">
-                                                            <div className="flex items-center gap-2.5">
-                                                                <span className="flex items-center justify-center w-8 h-8 rounded-xl bg-emerald-500 text-white font-black text-sm shadow-sm">⚡</span>
-                                                                <div>
-                                                                    <div className="flex items-center gap-2 flex-wrap">
-                                                                        <h2 className="text-base sm:text-lg font-black text-gray-900 tracking-tight">Ready to Eat</h2>
-                                                                        <span className="text-[10px] sm:text-xs font-bold text-emerald-700 bg-emerald-100 px-2.5 py-0.5 rounded-full border border-emerald-200 whitespace-nowrap">
-                                                                            ready now ({readyItems.length})
-                                                                        </span>
-                                                                    </div>
-                                                                    <p className="text-xs text-gray-500">Already prepared and packaged — ready for immediate delivery or pickup</p>
-                                                                </div>
-                                                            </div>
-                                                        </div>
-                                                        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3 md:gap-4">
-                                                            {readyItems.map((item) => <FastFoodCard key={item.id} item={item} navigate={navigate} />)}
-                                                        </div>
-                                                    </div>
-
-                                                    {/* Section 2: Prepared on Order */}
-                                                    <div className="bg-white md:rounded-3xl border border-gray-100 p-3 md:p-5">
-                                                        <div className="flex items-center justify-between mb-4 pb-2 border-b border-gray-100">
-                                                            <div className="flex items-center gap-2.5">
-                                                                <span className="flex items-center justify-center w-8 h-8 rounded-xl bg-orange-500 text-white font-black text-sm shadow-sm">👨‍🍳</span>
-                                                                <div>
-                                                                    <div className="flex items-center gap-2 flex-wrap">
-                                                                        <h2 className="text-base sm:text-lg font-black text-gray-900 tracking-tight">Prepared on Order</h2>
-                                                                        <span className="text-[10px] sm:text-xs font-bold text-orange-700 bg-orange-100 px-2.5 py-0.5 rounded-full border border-orange-200 whitespace-nowrap">
-                                                                            fresh kitchen ({madeToOrderItems.length})
-                                                                        </span>
-                                                                    </div>
-                                                                    <p className="text-xs text-gray-500">Prepared fresh when you order — check prep time on each meal</p>
-                                                                </div>
-                                                            </div>
-                                                        </div>
-                                                        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3 md:gap-4">
-                                                            {madeToOrderItems.map((item) => <FastFoodCard key={item.id} item={item} navigate={navigate} />)}
-                                                        </div>
-                                                    </div>
-                                                </>
-                                            ) : (
-                                                /* Single filtered grid view */
+                                {/* Items Display */}
+                                {sortedItems.length > 0 ? (
+                                    <div className="space-y-8">
+                                        {/* Dual section when 'all' is chosen and both types exist */}
+                                        {prepFilter === 'all' && readyItems.length > 0 && madeToOrderItems.length > 0 ? (
+                                            <>
+                                                {/* Section 1: Ready to Eat */}
                                                 <div className="bg-white md:rounded-3xl border border-gray-100 p-3 md:p-5">
-                                                    {prepFilter !== 'all' && (
-                                                        <div className="flex items-center gap-2 mb-4 pb-2 border-b border-gray-100">
-                                                            <span className={`flex items-center justify-center w-7 h-7 rounded-lg text-white font-bold text-xs ${prepFilter === 'ready' ? 'bg-emerald-500' : 'bg-orange-500'}`}>
-                                                                {prepFilter === 'ready' ? '⚡' : '👨‍🍳'}
-                                                            </span>
-                                                            <h2 className="text-base font-bold text-gray-900">
-                                                                {prepFilter === 'ready' ? 'Ready to Eat (Instant)' : 'Prepared on Order (Fresh Kitchen)'}
-                                                            </h2>
-                                                            <span className="text-xs text-gray-400 ml-auto">
-                                                                {(prepFilter === 'ready' ? readyItems : madeToOrderItems).length} items
-                                                            </span>
+                                                    <div className="flex items-center justify-between mb-4 pb-2 border-b border-gray-100">
+                                                        <div className="flex items-center gap-2.5">
+                                                            <span className="flex items-center justify-center w-8 h-8 rounded-xl bg-emerald-500 text-white font-black text-sm shadow-sm">⚡</span>
+                                                            <div>
+                                                                <div className="flex items-center gap-2 flex-wrap">
+                                                                    <h2 className="text-base sm:text-lg font-black text-gray-900 tracking-tight">Ready to Eat</h2>
+                                                                    <span className="text-[10px] sm:text-xs font-bold text-emerald-700 bg-emerald-100 px-2.5 py-0.5 rounded-full border border-emerald-200 whitespace-nowrap">
+                                                                        ready now ({counts?.ready ?? readyItems.length})
+                                                                    </span>
+                                                                </div>
+                                                                <p className="text-xs text-gray-500">Already prepared and packaged — ready for immediate delivery or pickup</p>
+                                                            </div>
                                                         </div>
-                                                    )}
+                                                    </div>
                                                     <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3 md:gap-4">
-                                                        {(prepFilter === 'ready'
-                                                            ? readyItems
-                                                            : prepFilter === 'made_to_order'
-                                                            ? madeToOrderItems
-                                                            : sortedItems
-                                                        ).map((item) => (
-                                                            <FastFoodCard key={item.id} item={item} navigate={navigate} />
-                                                        ))}
+                                                        {readyItems.map((item) => <FastFoodCard key={item.id} item={item} navigate={navigate} preparationChoice="ready" />)}
                                                     </div>
                                                 </div>
-                                            )}
-                                        </div>
-                                    ) : (
-                                        <div className="text-center py-20 bg-white rounded-3xl border border-gray-100 border-dashed">
-                                            <div className="text-6xl mb-4">🍔</div>
-                                            <h3 className="text-xl font-bold text-gray-700 mb-2">No items found</h3>
-                                        </div>
-                                    )}
 
-                                    {loadingMore && (
-                                        <div className="flex justify-center py-8">
-                                            <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-orange-600"></div>
-                                        </div>
-                                    )}
-                                    <div ref={observerTarget} className="h-10"></div>
-                                    {!hasMore && items.length > 0 && (
-                                        <div className="text-center py-12 text-gray-400">
-                                            <p className="font-medium">You've reached the end! 🎉</p>
-                                        </div>
-                                    )}
-                                </div>
-                            )}
-                        </div>
-                        <Footer />
+                                                {/* Section 2: Prepared on Order */}
+                                                <div className="bg-white md:rounded-3xl border border-gray-100 p-3 md:p-5">
+                                                    <div className="flex items-center justify-between mb-4 pb-2 border-b border-gray-100">
+                                                        <div className="flex items-center gap-2.5">
+                                                            <span className="flex items-center justify-center w-8 h-8 rounded-xl bg-orange-500 text-white font-black text-sm shadow-sm">👨‍🍳</span>
+                                                            <div>
+                                                                <div className="flex items-center gap-2 flex-wrap">
+                                                                    <h2 className="text-base sm:text-lg font-black text-gray-900 tracking-tight">Prepared on Order</h2>
+                                                                    <span className="text-[10px] sm:text-xs font-bold text-orange-700 bg-orange-100 px-2.5 py-0.5 rounded-full border border-orange-200 whitespace-nowrap">
+                                                                        fresh kitchen ({counts?.madeToOrder ?? madeToOrderItems.length})
+                                                                    </span>
+                                                                </div>
+                                                                <p className="text-xs text-gray-500">Prepared fresh when you order — check prep time on each meal</p>
+                                                            </div>
+                                                        </div>
+                                                    </div>
+                                                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3 md:gap-4">
+                                                        {madeToOrderItems.map((item) => <FastFoodCard key={item.id} item={item} navigate={navigate} preparationChoice="made_to_order" />)}
+                                                    </div>
+                                                </div>
+                                            </>
+                                        ) : (
+                                            /* Single filtered grid view */
+                                            <div className="bg-white md:rounded-3xl border border-gray-100 p-3 md:p-5">
+                                                {prepFilter !== 'all' && (
+                                                    <div className="flex items-center gap-2 mb-4 pb-2 border-b border-gray-100">
+                                                        <span className={`flex items-center justify-center w-7 h-7 rounded-lg text-white font-bold text-xs ${prepFilter === 'ready' ? 'bg-emerald-500' : 'bg-orange-500'}`}>
+                                                            {prepFilter === 'ready' ? '⚡' : '👨‍🍳'}
+                                                        </span>
+                                                        <h2 className="text-base font-bold text-gray-900">
+                                                            {prepFilter === 'ready' ? 'Ready to Eat (Instant)' : 'Prepared on Order (Fresh Kitchen)'}
+                                                        </h2>
+                                                        <span className="text-xs text-gray-400 ml-auto">
+                                                            {(prepFilter === 'ready' ? readyItems : madeToOrderItems).length} items
+                                                        </span>
+                                                    </div>
+                                                )}
+                                                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3 md:gap-4">
+                                                    {(prepFilter === 'ready'
+                                                        ? readyItems
+                                                        : prepFilter === 'made_to_order'
+                                                            ? madeToOrderItems
+                                                            : sortedItems
+                                                    ).map((item) => (
+                                                        <FastFoodCard key={item.id} item={item} navigate={navigate} />
+                                                    ))}
+                                                </div>
+                                            </div>
+                                        )}
+                                    </div>
+                                ) : (
+                                    <div className="text-center py-20 bg-white rounded-3xl border border-gray-100 border-dashed">
+                                        <div className="text-6xl mb-4">🍔</div>
+                                        <h3 className="text-xl font-bold text-gray-700 mb-2">No items found</h3>
+                                    </div>
+                                )}
+
+                                {loadingMore && (
+                                    <div className="flex justify-center py-8">
+                                        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-orange-600"></div>
+                                    </div>
+                                )}
+                                <div ref={observerTarget} className="h-10"></div>
+                                {!hasMore && items.length > 0 && (
+                                    <div className="text-center py-12 text-gray-400">
+                                        <p className="font-medium">You've reached the end! 🎉</p>
+                                    </div>
+                                )}
+                            </div>
+                        )}
                     </div>
+                    <Footer />
+                </div>
             </div>
         </div>
     );

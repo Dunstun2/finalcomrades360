@@ -11,25 +11,53 @@ export default function Seller() {
   const [isSidebarOpen, setIsSidebarOpen] = useState(false)
   const [marketingOpen, setMarketingOpen] = useState(false)
 
+  // Get user's selling preferences
+  const sellsProducts = user?.sellsProducts || false;
+  const sellsFastFood = user?.sellsFastFood || false;
+  const offersServices = user?.offersServices || false;
+
   const sellerBottomNavItems = [
     { icon: '🏠', label: 'Home', path: '/seller', end: true },
-    { icon: '📦', label: 'Products', path: '/seller/products' },
-    { icon: '➕', label: 'Add', path: '/seller/products/add' },
+    ...(sellsProducts ? [
+      { icon: '📦', label: 'Products', path: '/seller/products' },
+      { icon: '➕', label: 'Add', path: '/seller/products/add' },
+    ] : []),
+    ...(sellsFastFood ? [
+      { icon: '🍔', label: 'Meals', path: '/seller/fast-food' },
+    ] : []),
     { icon: '🛒', label: 'Orders', path: '/seller/orders' },
   ];
 
   const logout = () => { localStorage.removeItem('token'); window.location.href = '/login' }
 
+  // Build dynamic menu based on seller preferences
   const menuItems = [
+    { to: "/seller/profile", label: "Seller Profile", icon: "👤" },
     { to: "/seller", label: "Overview", icon: "🏠" },
-    { to: "/seller/products/add", label: "Add Product", icon: "➕" },
-    { to: "/seller/fast-food/new", label: "ADD MEALS", icon: "🔥", color: "orange" },
-    { to: "/seller/products", label: "Products", icon: "📦" },
-    { to: "/seller/inventory", label: "Inventory", icon: "📋" },
-    { to: "/seller/fast-food", label: "My Meals", icon: "🍲", color: "orange" },
+
+    // Products section - only if selling products
+    ...(sellsProducts ? [
+      { to: "/seller/products/add", label: "Add Product", icon: "➕" },
+      { to: "/seller/products", label: "Products", icon: "📦" },
+      { to: "/seller/inventory", label: "Inventory", icon: "📋" },
+    ] : []),
+
+    // Fast Food section - only if selling fast food
+    ...(sellsFastFood ? [
+      { to: "/seller/fast-food/new", label: "ADD MEALS", icon: "🔥", color: "orange" },
+      { to: "/seller/fast-food", label: "My Meals", icon: "🍲", color: "orange" },
+      { to: "/seller/workers", label: "Workers", icon: "👨‍🍳", color: "orange" },
+    ] : []),
+
+    // Services section - only if offering services
+    ...(offersServices ? [
+      { to: "/seller/services", label: "My Services", icon: "🛠️" },
+      { to: "/seller/services/add", label: "Add Service", icon: "➕" },
+    ] : []),
+
+    // Common sections - always shown
     { to: "/seller/orders", label: "Orders", icon: "🛒" },
     { to: "/seller/direct-orders", label: "Direct Orders", icon: "📝" },
-    { to: "/seller/business-location", label: "Location", icon: "📍" },
     { to: "/seller/wallet", label: "Wallet", icon: "💰" },
     { to: "/seller/subscriptions", label: "Subscriptions", icon: "💳" },
     { to: "/seller/reports", label: "Reports", icon: "📊" },
@@ -40,10 +68,14 @@ export default function Seller() {
     { to: "/seller/help", label: "Help", icon: "❓" },
   ];
 
-  // Marketing & Promotions dropdown items
+  // Marketing & Promotions dropdown items - dynamic based on preferences
   const marketingItems = [
-    { to: "/seller/promotions", label: "Hero Promotions", icon: "⭐" },
-    { to: "/seller/fastfood-promotions", label: "FastFood Promotions", icon: "🍔", color: "orange" },
+    ...(sellsProducts ? [
+      { to: "/seller/promotions", label: "Hero Promotions", icon: "⭐" },
+    ] : []),
+    ...(sellsFastFood ? [
+      { to: "/seller/fastfood-promotions", label: "FastFood Promotions", icon: "🍔", color: "orange" },
+    ] : []),
     { to: "/marketing", label: "Marketing Hub", icon: "📢" },
   ];
 
@@ -93,44 +125,46 @@ export default function Seller() {
               </li>
             ))}
 
-            {/* Marketing & Promotions — collapsible dropdown */}
-            <li>
-              <button
-                onClick={() => setMarketingOpen(prev => !prev)}
-                className={`w-full flex items-center gap-2 px-4 py-2 lg:py-2.5 rounded-xl transition-all duration-200 text-[9px] lg:text-[15px] font-bold uppercase tracking-tight ${isMarketingActive
-                  ? 'bg-purple-600 text-white shadow-lg shadow-purple-100'
-                  : 'text-gray-500 hover:bg-gray-100 hover:text-purple-600'
-                  }`}
-              >
-                <span className="text-sm lg:text-base opacity-90">📣</span>
-                <span className="flex-1 text-left">Marketing</span>
-                <FaChevronDown
-                  size={10}
-                  className={`transition-transform duration-200 ${marketingOpen ? 'rotate-180' : ''}`}
-                />
-              </button>
+            {/* Marketing & Promotions — collapsible dropdown - only show if user has marketing items */}
+            {marketingItems.length > 0 && (
+              <li>
+                <button
+                  onClick={() => setMarketingOpen(prev => !prev)}
+                  className={`w-full flex items-center gap-2 px-4 py-2 lg:py-2.5 rounded-xl transition-all duration-200 text-[9px] lg:text-[15px] font-bold uppercase tracking-tight ${isMarketingActive
+                    ? 'bg-purple-600 text-white shadow-lg shadow-purple-100'
+                    : 'text-gray-500 hover:bg-gray-100 hover:text-purple-600'
+                    }`}
+                >
+                  <span className="text-sm lg:text-base opacity-90">📣</span>
+                  <span className="flex-1 text-left">Marketing</span>
+                  <FaChevronDown
+                    size={10}
+                    className={`transition-transform duration-200 ${marketingOpen ? 'rotate-180' : ''}`}
+                  />
+                </button>
 
-              {/* Sub-items */}
-              {marketingOpen && (
-                <ul className="ml-5 mt-1 border-l-2 border-purple-100 pl-2 space-y-1">
-                  {marketingItems.map(item => (
-                    <li key={item.to}>
-                      <NavLink
-                        to={item.to}
-                        onClick={() => setIsSidebarOpen(false)}
-                        className={({ isActive }) => `flex items-center gap-2 px-3 py-1.5 rounded-lg transition-all text-[9px] lg:text-xs font-semibold uppercase tracking-tight ${isActive
-                          ? 'bg-purple-50 text-purple-800 font-bold'
-                          : 'text-gray-500 hover:bg-gray-50 hover:text-gray-900'
-                          }`}
-                      >
-                        <span className="opacity-80">{item.icon}</span>
-                        <span>{item.label}</span>
-                      </NavLink>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </li>
+                {/* Sub-items */}
+                {marketingOpen && (
+                  <ul className="ml-5 mt-1 border-l-2 border-purple-100 pl-2 space-y-1">
+                    {marketingItems.map(item => (
+                      <li key={item.to}>
+                        <NavLink
+                          to={item.to}
+                          onClick={() => setIsSidebarOpen(false)}
+                          className={({ isActive }) => `flex items-center gap-2 px-3 py-1.5 rounded-lg transition-all text-[9px] lg:text-xs font-semibold uppercase tracking-tight ${isActive
+                            ? 'bg-purple-50 text-purple-800 font-bold'
+                            : 'text-gray-500 hover:bg-gray-50 hover:text-gray-900'
+                            }`}
+                        >
+                          <span className="opacity-80">{item.icon}</span>
+                          <span>{item.label}</span>
+                        </NavLink>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </li>
+            )}
           </ul>
         </nav>
 
@@ -164,17 +198,17 @@ export default function Seller() {
                   <span className="text-sm font-bold">🛠️</span>
                 </div>
                 <div>
-                  <h3 className="text-xs lg:text-sm font-black uppercase tracking-widest leading-none">Admin Bypass Mode Active</h3>
-                  <p className="text-[10px] text-white/70 font-medium mt-0.5">Bypassing standard seller restrictions & maintenance gates.</p>
+                  <h3 className="text-xs lg:text-sm font-black uppercase tracking-widest leading-none">Admin View Mode</h3>
+                  <p className="text-[10px] text-white/70 font-medium mt-0.5">Viewing your seller dashboard with admin privileges.</p>
                 </div>
               </div>
               <div className="flex items-center gap-2">
-                <span className="hidden sm:inline-block text-[10px] bg-white/20 px-2 py-1 rounded font-bold uppercase tracking-tighter border border-white/20">Privileged Session</span>
+                <span className="hidden sm:inline-block text-[10px] bg-white/20 px-2 py-1 rounded font-bold uppercase tracking-tighter border border-white/20">Admin Session</span>
                 <button
-                  onClick={() => navigate('/dashboard/other-dashboards')}
+                  onClick={() => navigate('/dashboard')}
                   className="text-[10px] lg:text-xs font-black bg-white text-blue-900 px-3 py-1.5 rounded-lg hover:bg-gray-100 transition-all uppercase shadow-sm"
                 >
-                  Exit Bypass
+                  Back to Admin
                 </button>
               </div>
             </div>

@@ -6,18 +6,47 @@ import { useCategories } from '@/contexts/CategoriesContext';
 import api from '@/shared/services/api';
 import { isFastFoodOpen } from '@/utils/availabilityUtils';
 
-export default function FastFoodSection({ initialData = null, initialTotal = 0 }) {
+export default function FastFoodSection({ initialData = null, initialTotal = 0, initialCounts = null }) {
     const [items, setItems] = useState(initialData || []);
     const [loading, setLoading] = useState(!initialData);
     const [loadingMore, setLoadingMore] = useState(false);
     const [page, setPage] = useState(1);
     const [hasMore, setHasMore] = useState(initialTotal > (initialData?.length || 0) || (initialData?.length || 0) >= 12);
+    const [counts, setCounts] = useState(initialCounts || {
+        total: initialTotal || (initialData?.length || 0),
+        ready: null,
+        madeToOrder: null
+    });
     const [selectedCategory, setSelectedCategory] = useState('all');
     const [isCategoryDropdownOpen, setIsCategoryDropdownOpen] = useState(false);
     const [prepFilter, setPrepFilter] = useState('all'); // 'all', 'ready', 'made_to_order'
     const navigate = useNavigate();
     const { categories } = useCategories();
     const [currentTime, setCurrentTime] = useState(new Date());
+
+    useEffect(() => {
+        if (initialCounts && typeof initialCounts.total === 'number') {
+            setCounts(initialCounts);
+        }
+    }, [initialCounts]);
+
+    // Fetch true DB counts when not supplied by the batch (or counts are incomplete)
+    useEffect(() => {
+        if (counts.ready !== null && counts.madeToOrder !== null) return; // already have real counts
+        api.get('/fastfood/counts')
+            .then(res => {
+                const data = res.data?.counts || res.data;
+                if (data && typeof data.ready === 'number') {
+                    setCounts(prev => ({
+                        total: data.total ?? prev.total,
+                        ready: data.ready,
+                        madeToOrder: data.madeToOrder ?? data.made_to_order ?? 0
+                    }));
+                }
+            })
+            .catch(() => { /* silent – pills fall back to visible-item count */ });
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
 
     useEffect(() => {
         const timer = setInterval(() => setCurrentTime(new Date()), 60000);
@@ -35,11 +64,20 @@ export default function FastFoodSection({ initialData = null, initialTotal = 0 }
     }, [items, currentTime]);
 
     const readyItems = React.useMemo(() => {
-        return sortedItems.filter(item => item.preparationType === 'ready');
+        // Include: 1) 'ready' items, 2) BOTH mode items (made_to_order with readyQuantity > 0)
+        return sortedItems.filter(item => {
+            const isReady = item.preparationType === 'ready';
+            const isBoth = item.preparationType === 'made_to_order' && item.readyQuantity > 0;
+            return isReady || isBoth;
+        });
     }, [sortedItems]);
 
     const madeToOrderItems = React.useMemo(() => {
-        return sortedItems.filter(item => item.preparationType !== 'ready');
+        // Include: 1) 'made_to_order' items without ready stock, 2) BOTH mode items (made_to_order with readyQuantity > 0)
+        return sortedItems.filter(item => {
+            const isMadeToOrder = item.preparationType === 'made_to_order';
+            return isMadeToOrder; // This includes both "prepare only" and "BOTH" items
+        });
     }, [sortedItems]);
 
     const displayItems = React.useMemo(() => {
@@ -124,6 +162,12 @@ export default function FastFoodSection({ initialData = null, initialTotal = 0 }
                 const nextItems = isLoadMore ? [...items, ...fetchedItems] : fetchedItems;
                 setItems(nextItems);
 
+                if (response.data.counts) {
+                    setCounts(response.data.counts);
+                } else if (response.data.totalCount !== undefined) {
+                    setCounts(prev => ({ ...prev, total: response.data.totalCount }));
+                }
+
                 // Check if we have more to load
                 const total = response.data.pagination?.totalItems || response.data.pagination?.totalFastFood || response.data.totalCount || initialTotal || 0;
                 const updatedCount = nextItems.length;
@@ -140,6 +184,27 @@ export default function FastFoodSection({ initialData = null, initialTotal = 0 }
         }
     };
 
+    const fetchCounts = async (cat = selectedCategory) => {
+        try {
+            const params = new URLSearchParams({
+                browseAll: 'true',
+                view: 'public'
+            });
+            if (cat !== 'all') {
+                params.append('category', cat);
+            }
+            if (isMarketingMode) {
+                params.append('marketing', 'true');
+            }
+            const res = await api.get(`/fastfood/counts?${params.toString()}`);
+            if (res.data?.success && res.data?.counts) {
+                setCounts(res.data.counts);
+            }
+        } catch (e) {
+            console.warn('Could not fetch fast food counts:', e);
+        }
+    };
+
     useEffect(() => {
         // Sync items with initialData if provided and we haven't modified selectedCategory
         if (selectedCategory === 'all' && initialData && initialData.length > 0 && items.length === 0) {
@@ -151,6 +216,7 @@ export default function FastFoodSection({ initialData = null, initialTotal = 0 }
 
     useEffect(() => {
         setPage(1);
+        fetchCounts(selectedCategory);
         if (hasBootstrappedFromInitial && selectedCategory === 'all' && items.length === 0) {
             setHasMore(initialTotal > (initialData?.length || 0));
             // Use initial chunk immediately (3 rows), wait for user to click Load More
@@ -240,11 +306,10 @@ export default function FastFoodSection({ initialData = null, initialTotal = 0 }
                                     setSelectedCategory('all');
                                     setIsCategoryDropdownOpen(false);
                                 }}
-                                className={`w-full flex items-center justify-between px-4 py-2.5 text-xs font-bold transition-colors ${
-                                    selectedCategory === 'all'
-                                        ? 'bg-orange-50 text-orange-600'
-                                        : 'text-gray-700 hover:bg-gray-50'
-                                }`}
+                                className={`w-full flex items-center justify-between px-4 py-2.5 text-xs font-bold transition-colors ${selectedCategory === 'all'
+                                    ? 'bg-orange-50 text-orange-600'
+                                    : 'text-gray-700 hover:bg-gray-50'
+                                    }`}
                             >
                                 <span className="flex items-center gap-2">
                                     <span>🍽️</span>
@@ -260,11 +325,10 @@ export default function FastFoodSection({ initialData = null, initialTotal = 0 }
                                         setSelectedCategory(subcategory.name);
                                         setIsCategoryDropdownOpen(false);
                                     }}
-                                    className={`w-full flex items-center justify-between px-4 py-2.5 text-xs font-bold transition-colors ${
-                                        selectedCategory === subcategory.name
-                                            ? 'bg-orange-50 text-orange-600'
-                                            : 'text-gray-700 hover:bg-gray-50'
-                                    }`}
+                                    className={`w-full flex items-center justify-between px-4 py-2.5 text-xs font-bold transition-colors ${selectedCategory === subcategory.name
+                                        ? 'bg-orange-50 text-orange-600'
+                                        : 'text-gray-700 hover:bg-gray-50'
+                                        }`}
                                 >
                                     <span className="flex items-center gap-2">
                                         {subcategory.emoji && <span>{subcategory.emoji}</span>}
@@ -316,43 +380,40 @@ export default function FastFoodSection({ initialData = null, initialTotal = 0 }
                 <button
                     type="button"
                     onClick={() => setPrepFilter('all')}
-                    className={`hidden sm:flex w-full py-2 px-2 rounded-xl text-xs sm:text-sm font-bold transition-all shadow-sm items-center justify-center text-center ${
-                        prepFilter === 'all'
-                            ? 'bg-gray-900 text-white shadow-md'
-                            : 'bg-white text-gray-700 hover:bg-gray-100 border border-gray-200'
-                    }`}
+                    className={`hidden sm:flex w-full py-2 px-2 rounded-xl text-xs sm:text-sm font-bold transition-all shadow-sm items-center justify-center text-center ${prepFilter === 'all'
+                        ? 'bg-gray-900 text-white shadow-md'
+                        : 'bg-white text-gray-700 hover:bg-gray-100 border border-gray-200'
+                        }`}
                 >
-                    <span>All Meals ({sortedItems.length})</span>
+                    <span>All Meals ({counts?.total ?? sortedItems.length})</span>
                 </button>
 
                 {/* Ready to Eat - Full words */}
                 <button
                     type="button"
                     onClick={() => setPrepFilter(prepFilter === 'ready' ? 'all' : 'ready')}
-                    className={`w-full py-2 px-1.5 sm:px-2 rounded-xl text-[11px] sm:text-xs font-bold transition-all shadow-sm flex items-center justify-center gap-1 text-center ${
-                        prepFilter === 'ready'
-                            ? 'bg-emerald-600 text-white shadow-md shadow-emerald-200'
-                            : 'bg-emerald-50 text-emerald-800 hover:bg-emerald-100 border border-emerald-200/80'
-                    }`}
+                    className={`w-full py-2 px-1.5 sm:px-2 rounded-xl text-[11px] sm:text-xs font-bold transition-all shadow-sm flex items-center justify-center gap-1 text-center ${prepFilter === 'ready'
+                        ? 'bg-emerald-600 text-white shadow-md shadow-emerald-200'
+                        : 'bg-emerald-50 text-emerald-800 hover:bg-emerald-100 border border-emerald-200/80'
+                        }`}
                     title={prepFilter === 'ready' ? 'Click to show all meals' : 'Filter by Ready to Eat'}
                 >
                     <span className="shrink-0 text-xs sm:text-sm">⚡</span>
-                    <span className="whitespace-nowrap">Ready to Eat ({readyItems.length})</span>
+                    <span className="whitespace-nowrap">Ready to Eat ({counts?.ready ?? readyItems.length})</span>
                 </button>
 
                 {/* Prepared on Order - Full words */}
                 <button
                     type="button"
                     onClick={() => setPrepFilter(prepFilter === 'made_to_order' ? 'all' : 'made_to_order')}
-                    className={`w-full py-2 px-1.5 sm:px-2 rounded-xl text-[11px] sm:text-xs font-bold transition-all shadow-sm flex items-center justify-center gap-1 text-center ${
-                        prepFilter === 'made_to_order'
-                            ? 'bg-orange-600 text-white shadow-md shadow-orange-200'
-                            : 'bg-orange-50 text-orange-800 hover:bg-orange-100 border border-orange-200/80'
-                    }`}
+                    className={`w-full py-2 px-1.5 sm:px-2 rounded-xl text-[11px] sm:text-xs font-bold transition-all shadow-sm flex items-center justify-center gap-1 text-center ${prepFilter === 'made_to_order'
+                        ? 'bg-orange-600 text-white shadow-md shadow-orange-200'
+                        : 'bg-orange-50 text-orange-800 hover:bg-orange-100 border border-orange-200/80'
+                        }`}
                     title={prepFilter === 'made_to_order' ? 'Click to show all meals' : 'Filter by Prepared on Order'}
                 >
                     <span className="shrink-0 text-xs sm:text-sm">👨‍🍳</span>
-                    <span className="whitespace-nowrap">Prepared on Order ({madeToOrderItems.length})</span>
+                    <span className="whitespace-nowrap">Prepared on Order ({counts?.madeToOrder ?? madeToOrderItems.length})</span>
                 </button>
             </div>
 
@@ -364,7 +425,7 @@ export default function FastFoodSection({ initialData = null, initialTotal = 0 }
                         onClick={() => setPrepFilter('all')}
                         className="text-[11px] font-bold text-gray-600 hover:text-gray-900 bg-white hover:bg-gray-100 px-3 py-1 rounded-full flex items-center gap-1 transition-all shadow-sm border border-gray-200"
                     >
-                        <span>✕ Show all meals ({sortedItems.length})</span>
+                        <span>✕ Show all meals ({counts?.total ?? sortedItems.length})</span>
                     </button>
                 </div>
             )}
@@ -382,7 +443,7 @@ export default function FastFoodSection({ initialData = null, initialTotal = 0 }
                                             <div className="flex items-center gap-2 flex-wrap">
                                                 <h3 className="text-base sm:text-lg font-bold text-gray-900">Ready to Eat</h3>
                                                 <span className="text-[10px] sm:text-xs font-bold text-emerald-700 bg-emerald-100 px-2.5 py-0.5 rounded-full border border-emerald-200 whitespace-nowrap">
-                                                    ready now ({readyItems.length})
+                                                    ready now ({counts?.ready ?? readyItems.length})
                                                 </span>
                                             </div>
                                             <p className="text-[11px] text-gray-500">Pre-cooked and packaged meals ready for instant pickup or delivery</p>
@@ -396,6 +457,7 @@ export default function FastFoodSection({ initialData = null, initialTotal = 0 }
                                             item={item}
                                             navigate={navigate}
                                             className="w-full"
+                                            preparationChoice="ready"
                                         />
                                     ))}
                                 </div>
@@ -410,7 +472,7 @@ export default function FastFoodSection({ initialData = null, initialTotal = 0 }
                                             <div className="flex items-center gap-2 flex-wrap">
                                                 <h3 className="text-base sm:text-lg font-bold text-gray-900">Prepared on Order</h3>
                                                 <span className="text-[10px] sm:text-xs font-bold text-orange-700 bg-orange-100 px-2.5 py-0.5 rounded-full border border-orange-200 whitespace-nowrap">
-                                                    fresh kitchen ({madeToOrderItems.length})
+                                                    fresh kitchen ({counts?.madeToOrder ?? madeToOrderItems.length})
                                                 </span>
                                             </div>
                                             <p className="text-[11px] text-gray-500">Prepared fresh once you order with estimated cooking time</p>
@@ -424,6 +486,7 @@ export default function FastFoodSection({ initialData = null, initialTotal = 0 }
                                             item={item}
                                             navigate={navigate}
                                             className="w-full"
+                                            preparationChoice="made_to_order"
                                         />
                                     ))}
                                 </div>

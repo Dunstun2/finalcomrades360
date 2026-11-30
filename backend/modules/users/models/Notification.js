@@ -1,5 +1,5 @@
 const { DataTypes } = require('sequelize');
-const { emitRealtimeUpdate } = require('../../../utils/realtimeEmitter');
+const { emitRealtimeUpdate, emitToUser } = require('../../../utils/realtimeEmitter');
 
 module.exports = (sequelize, DataTypes) => {
 
@@ -16,7 +16,23 @@ module.exports = (sequelize, DataTypes) => {
   });
 
   Notification.afterCreate(async (notification) => {
-    emitRealtimeUpdate('notifications', { userId: notification.userId });
+    try {
+      const payload = {
+        id: notification.id,
+        userId: notification.userId,
+        title: notification.title,
+        message: notification.message,
+        type: notification.type || 'info',
+        read: notification.read,
+        createdAt: notification.createdAt
+      };
+      // Immediately notify the specific user room with the full notification payload
+      emitToUser(notification.userId, 'notification:new', payload);
+      // Trigger background cache invalidation for the notifications scope
+      emitRealtimeUpdate('notifications', { userId: notification.userId, notificationId: notification.id });
+    } catch (err) {
+      console.warn('[Notification.afterCreate] Realtime emit error:', err.message);
+    }
   });
 
   Notification.associate = function (models) {

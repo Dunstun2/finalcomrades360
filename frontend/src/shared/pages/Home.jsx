@@ -634,8 +634,8 @@ function Home({ isMarketingMode: propMarketingMode }) {
   // Determine API base URL (env or relative)
 const batchUrl = isMarketingMode ? '/ultra-fast/batch?marketing=true' : '/ultra-fast/batch';
   const { data: homeBatchData, loading: hookLoading, error: hookError, refresh: refreshHomeData } = usePersistentFetch(
-    // FORCE CACHE BUST FROM V15 -> V16
-    `home_data_v19_critical_refresh_${isMarketingMode ? 'marketing' : 'personal'}`,
+    // FORCE CACHE BUST FROM V19 -> V20
+    `home_data_v20_critical_refresh_${isMarketingMode ? 'marketing' : 'personal'}`,
     batchUrl,
     {
       staleTime: 5 * 60 * 1000, // 5 minutes stale time
@@ -1080,6 +1080,7 @@ const batchUrl = isMarketingMode ? '/ultra-fast/batch?marketing=true' : '/ultra-
           <FastFoodSection
             initialData={sortedFastFoodData}
             initialTotal={homeBatchData?.pagination?.totalFastFood || 0}
+            initialCounts={homeBatchData?.pagination?.fastFoodCounts}
           />
         )}
         {isSectionVisible('products') && (

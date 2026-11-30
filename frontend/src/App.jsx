@@ -44,6 +44,8 @@ const Login = lazy(() => import('./modules/auth/pages/Login'));
 
 
 const DashboardLogin = lazy(() => import('./modules/auth/pages/DashboardLogin'));
+const StationLogin = lazy(() => import('./modules/auth/pages/StationLogin'));
+const VerifyAccountPage = lazy(() => import('./modules/auth/pages/VerifyAccountPage'));
 const Register = lazy(() => import('./modules/auth/pages/Register'));
 const ForgotPassword = lazy(() => import('./modules/auth/pages/ForgotPassword'));
 const AuthModal = lazy(() => import('./modules/auth/components/AuthModal'));
@@ -67,11 +69,6 @@ const AppContentManager = lazy(() => import('./shared/pages/AppContentManager'))
 
 // Marketing components
 const MarketingDashboard = lazy(() => import('./modules/dashboard/pages/MarketerDashboard'));
-const MarketingOverview = lazy(() => import('./modules/marketing/pages/MarketingOverview'));
-const MarketingPerformance = lazy(() => import('./modules/marketing/pages/MarketingPerformance'));
-const ShareProducts = lazy(() => import('./modules/products/pages/ShareProducts'));
-const SharedLinks = lazy(() => import('./shared/pages/SharedLinks'));
-const Affiliates = lazy(() => import('./shared/pages/Affiliates'));
 const Commissions = lazy(() => import('./shared/pages/Commissions'));
 const MarketerWallet = lazy(() => import('./modules/finance/pages/MarketerWallet'));
 // Lazy load account related components
@@ -98,6 +95,8 @@ const SellerAnalytics = lazy(() => import('./modules/seller/pages/SellerAnalytic
 const SellerWallet = lazy(() => import('./modules/finance/pages/SellerWallet'));
 const SellerReports = lazy(() => import('./modules/seller/pages/SellerReports'));
 const SellerHelp = lazy(() => import('./modules/seller/pages/SellerHelp'));
+const Workers = lazy(() => import('./modules/seller/pages/Workers'));
+const WorkerDashboard = lazy(() => import('./modules/fastfood/pages/WorkerDashboard'));
 const SellerHeroPromotions = lazy(() => import('./modules/seller/pages/SellerHeroPromotions'));
 const SellerFastFoodPromotions = lazy(() => import('./modules/fastfood/pages/SellerFastFoodPromotions'));
 const SellerProductView = lazy(() => import('./modules/products/pages/SellerProductView'));
@@ -113,6 +112,12 @@ const AdminCreateVideoBanner = lazy(() => import('./modules/admin/pages/AdminCre
 const AdminOnBehalfCreation = lazy(() => import('./modules/admin/pages/AdminOnBehalfCreation'));
 const AdminTools = lazy(() => import('./modules/admin/pages/AdminTools'));
 const AdminSubscriptions = lazy(() => import('./modules/admin/pages/AdminSubscriptions'));
+const AdminVoucherManagement = lazy(() => import('./modules/admin/pages/AdminVoucherManagement'));
+const AdminPaymentMethods = lazy(() => import('./modules/admin/pages/AdminPaymentMethods'));
+const VoucherMarketplace = lazy(() => import('./modules/vouchers/pages/VoucherMarketplace'));
+const VoucherRedeemPage = lazy(() => import('./modules/vouchers/pages/VoucherRedeemPage'));
+const GuestVoucherLookup = lazy(() => import('./modules/vouchers/pages/GuestVoucherLookup'));
+const CustomerVouchers = lazy(() => import('./modules/vouchers/pages/CustomerVouchers'));
 const PromoCodes = lazy(() => import('./modules/marketing/pages/PromoCodes'));
 const MarketingNotifications = lazy(() => import('./modules/marketing/pages/MarketingNotifications'));
 const DirectOrders = lazy(() => import('./modules/orders/pages/DirectOrders'));
@@ -140,7 +145,6 @@ const ProductManagement = lazy(() => import('./modules/products/pages/ProductMan
 const ProductHub = lazy(() => import('./modules/products/pages/ProductManagement')); // Product Hub for /dashboard/products (fallback to ProductManagement)
 const ProductHubFull = lazy(() => import('./modules/products/pages/ProductHubFull')); // Full Product Hub with all action cards
 const StationManagerDashboard = lazy(() => import('./modules/delivery/pages/StationManagerDashboard'));
-const StationLogin = lazy(() => import('./modules/auth/pages/StationLogin'));
 const ProductList = lazy(() => import('./modules/products/pages/ProductList'));
 const ComradesProducts = lazy(() => import('./modules/products/pages/ComradesProducts'));
 const ComradesProductList = lazy(() => import('./modules/products/pages/ComradesProductList'));
@@ -151,10 +155,12 @@ const ProductAnalytics = lazy(() => import('./modules/products/pages/ProductAnal
 const ProductIDDemo = lazy(() => import('./modules/products/pages/ProductIDDemo'));
 const SellerSubscriptions = lazy(() => import('./modules/seller/pages/SellerSubscriptions'));
 const CustomerMealPlans = lazy(() => import('./modules/users/pages/CustomerMealPlans'));
+const CustomerBenefitPackages = lazy(() => import('./modules/users/pages/CustomerBenefitPackages'));
 const CreatePersonalMealPlan = lazy(() => import('./modules/users/pages/CreatePersonalMealPlan'));
 const EditPersonalMealPlan = lazy(() => import('./modules/users/pages/EditPersonalMealPlan'));
 const CustomerSubscriptions = lazy(() => import('./modules/users/pages/CustomerSubscriptions'));
 const SubscriptionBenefits = lazy(() => import('./modules/users/pages/SubscriptionBenefits'));
+const GuestSubscriptionManager = lazy(() => import('./shared/pages/GuestSubscriptionManager'));
 const FastFoodFormTest = lazy(() => import('./modules/fastfood/pages/FastFoodFormTest'));
 const LogisticsInvoices = lazy(() => import('./modules/delivery/pages/LogisticsInvoices'));
 const StationWallet = lazy(() => import('./modules/delivery/pages/StationWallet'));
@@ -162,6 +168,7 @@ const AdminConfig = lazy(() => import('./modules/admin/pages/AdminConfig'));
 const PricingPromotions = lazy(() => import('./modules/marketing/pages/PricingPromotions'));
 const LearningResources = lazy(() => import('./modules/finance/pages/LearningResources'));
 const CustomerWallet = lazy(() => import('./modules/finance/pages/CustomerWallet'));
+const AdminDepositRequests = lazy(() => import('./modules/finance/pages/AdminDepositRequests'));
 import ScrollToTop from './shared/components/ScrollToTop';
 
 const Customer = lazy(() => import('./modules/users/pages/Customer'));
@@ -225,6 +232,7 @@ const CustomerManagement = lazy(() => import('./modules/users/pages/CustomerMana
 const WarehouseManagement = lazy(() => import('./shared/pages/WarehouseManagement'));
 const PickupStationManagement = lazy(() => import('./modules/delivery/pages/PickupStationManagement'));
 const SellerBusinessLocation = lazy(() => import('./modules/seller/pages/SellerBusinessLocation'));
+const SellerProfile = lazy(() => import('./modules/seller/pages/SellerProfile'));
 const ProductDeletionRequests = lazy(() => import('./modules/products/pages/ProductDeletionRequests'));
 const SystemRevenue = lazy(() => import('./shared/pages/SystemRevenue'));
 const PendingPayouts = lazy(() => import('./modules/finance/pages/PendingPayouts'));
@@ -485,6 +493,7 @@ const AppContent = () => {
                 {/* Authentication Routes */}
                 {/* Authentication Routes - Now handled via Modals over Home */}
                 <Route path="/login" element={!user ? <><Home /><AuthModal /></> : <Navigate to="/" />} />
+                <Route path="/verify-account" element={<VerifyAccountPage />} />
                 <Route path="/account" element={!user ? <Navigate to="/login" replace /> : <Navigate to="/customer" />} />
                 <Route path="/register" element={!user ? <><Home /><AuthModal /></> : <Navigate to="/" />} />
                 <Route path="/forgot-password" element={<><Home /><AuthModal /></>} />
@@ -495,6 +504,22 @@ const AppContent = () => {
                 <Route path="/checkout" element={<Checkout />} />
                 <Route path="/notifications" element={<NotificationsPage />} />
                 <Route path="/dashboard-login" element={<DashboardLogin />} />
+
+                {/* Meal Plans — public, no login required (guests can browse & subscribe) */}
+                <Route path="/meal-plans" element={<CustomerMealPlans />} />
+
+                {/* Stored-Value Voucher System */}
+                <Route path="/vouchers" element={<VoucherMarketplace />} />
+                <Route path="/vouchers/redeem" element={<VoucherRedeemPage />} />
+                <Route path="/vouchers/lookup" element={<GuestVoucherLookup />} />
+                <Route path="/customer/vouchers" element={
+                  <ProtectedRoute>
+                    <CustomerVouchers />
+                  </ProtectedRoute>
+                } />
+
+                {/* Guest subscription management — token-based, no login required */}
+                <Route path="/guest/subscriptions/:token" element={<GuestSubscriptionManager />} />
 
                 {/* Protected Dashboard Route */}
                 <Route path="/dashboard/*" element={
@@ -579,6 +604,7 @@ const AppContent = () => {
                   <Route path="finance/reports" element={<AdvancedReports />} />
                   <Route path="finance/revenue" element={<SystemRevenue />} />
                   <Route path="finance/payouts" element={<PendingPayouts />} />
+                  <Route path="finance/deposit-requests" element={<AdminDepositRequests />} />
                   <Route path="finance/learning" element={<LearningResources />} />
                   <Route path="marketing/hero-promotions" element={<AdminHeroPromotions />} />
                   <Route path="marketing/hero-promotions/create" element={<AdminCreateHeroPromotion />} />
@@ -598,6 +624,9 @@ const AppContent = () => {
                   <Route path="admin-tools" element={<AdminTools />} />
                   <Route path="admin/config" element={<AdminConfig />} />
                   <Route path="subscriptions" element={<AdminSubscriptions />} />
+                  <Route path="vouchers" element={<AdminVoucherManagement />} />
+                  <Route path="payment-methods" element={<AdminPaymentMethods />} />
+                  <Route path="finance/payment-methods" element={<AdminPaymentMethods />} />
                   <Route path="test/dynamic-forms" element={<TestDynamicForms />} />
                   <Route path="settings/platform" element={<SystemSettings />} />
                   <Route path="settings/app-content" element={<AppContentManager />} />
@@ -630,15 +659,7 @@ const AppContent = () => {
                       <MarketingDashboard />
                     </DashboardGuard>
                   </ProtectedRoute>
-                }>
-                  <Route index element={<MarketingOverview />} />
-                  <Route path="performance" element={<MarketingPerformance />} />
-                  <Route path="share" element={<ShareProducts />} />
-                  <Route path="links" element={<SharedLinks />} />
-                  <Route path="affiliates" element={<Affiliates />} />
-                  <Route path="commissions" element={<Commissions />} />
-                  <Route path="wallet" element={<MarketerWallet />} />
-                </Route>
+                } />
 
                 {/* Seller Dashboard */}
                 <Route path="/seller/*" element={
@@ -661,7 +682,8 @@ const AppContent = () => {
                   <Route path="recycle-bin" element={<RecycleBin />} />
                   <Route path="promotions" element={<SellerHeroPromotions />} />
                   <Route path="fastfood-promotions" element={<SellerFastFoodPromotions />} />
-                  <Route path="business-location" element={<SellerBusinessLocation />} />
+                  <Route path="profile" element={<SellerProfile />} />
+                  <Route path="business-location" element={<Navigate to="/seller/profile" replace />} />
                   <Route path="inventory" element={<InventoryManagement onBack={() => window.history.back()} />} />
                   <Route path="subscriptions" element={<SellerSubscriptions />} />
                   <Route path="help" element={<SellerHelp />} />
@@ -672,6 +694,7 @@ const AppContent = () => {
                   <Route path="fast-food/new" element={<FastFoodForm isSellerContext={true} />} />
                   <Route path="fast-food/edit/:id" element={<FastFoodForm mode="edit" isSellerContext={true} />} />
                   <Route path="fast-food/view/:id" element={<SellerFastFoodView />} />
+                  <Route path="workers" element={<Workers />} />
                 </Route>
 
                 {/* Operations Dashboard */}
@@ -720,9 +743,14 @@ const AppContent = () => {
                   <Route path="wishlist" element={<Wishlist />} />
                   <Route path="wallet" element={<CustomerWallet />} />
                   <Route path="meal-plans" element={<CustomerMealPlans />} />
+                  <Route path="benefit-packages" element={<CustomerBenefitPackages />} />
                   <Route path="meal-plans/create" element={<CreatePersonalMealPlan />} />
                   <Route path="meal-plans/edit/:id" element={<EditPersonalMealPlan />} />
+                  <Route path="meal-plans/:id/edit" element={<EditPersonalMealPlan />} />
                   <Route path="subscriptions" element={<CustomerSubscriptions />} />
+                  <Route path="vouchers" element={<CustomerVouchers />} />
+                  <Route path="my-subscription" element={<CustomerSubscriptions />} />
+                  <Route path="my-plans" element={<CustomerSubscriptions />} />
                   <Route path="subscription-benefits" element={<SubscriptionBenefits />} />
                   <Route path="address" element={<CustomerAddresses />} />
                   <Route path="settings" element={<AccountSettings />} />
@@ -765,6 +793,13 @@ const AppContent = () => {
                   <Route path="map" element={<DeliveryLiveMap />} />
                 </Route>
 
+                {/* FastFood Worker Dashboard */}
+                <Route path="/worker/dashboard" element={
+                  <ProtectedRoute requiredRole={['fastfood_worker', 'admin', 'superadmin', 'super_admin']}>
+                    <WorkerDashboard />
+                  </ProtectedRoute>
+                } />
+
                 {/* Service Provider Dashboard - Standalone route outside main dashboard */}
                 <Route
                   path="/dashboard/service-provider/*"
@@ -772,8 +807,7 @@ const AppContent = () => {
                     <ProtectedRoute requiredRole={['service_provider', 'admin', 'superadmin', 'super_admin']}>
                       <DashboardGuard>
                         <div className="min-h-screen bg-gray-50">
-                          {!hideNavbar && <Navbar />}
-                          <main className="pt-16">
+                          <main className="pt-4">
                             <ServiceProviderDashboard />
                           </main>
                         </div>

@@ -178,64 +178,70 @@ const addSocialMediaAccount = async (req, res) => {
       });
     }
     
-    // Validate platform
-    if (!PLATFORM_VALIDATION[platform]) {
+    // Validate platform case-insensitively
+    const matchedPlatform = Object.keys(PLATFORM_VALIDATION).find(
+      p => p.toLowerCase() === String(platform).trim().toLowerCase()
+    );
+
+    if (!matchedPlatform) {
       return res.status(400).json({
         success: false,
         message: `Unsupported platform: ${platform}`
       });
     }
-    
+
+    const validPlatform = matchedPlatform;
+
     // Validate the handle
-    const validation = validateSocialMediaAccount(platform, handle);
+    const validation = validateSocialMediaAccount(validPlatform, handle);
     if (!validation.valid) {
       return res.status(400).json({
         success: false,
         message: validation.message
       });
     }
-    
+
     const cleanHandle = validation.cleanHandle;
-    
+
     // Check for duplicate
     const existingAccount = await SocialMediaAccount.findOne({
       where: {
         userReferralCode: user.referralCode,
-        platform,
+        platform: validPlatform,
         handle: cleanHandle
       }
     });
-    
+
     if (existingAccount) {
       return res.status(400).json({
         success: false,
-        message: `You already have a ${platform} account with handle ${cleanHandle}`
+        message: `You already have a ${validPlatform} account with handle ${cleanHandle}`
       });
     }
-    
+
     // Check if user already has an account on this platform
     const platformAccount = await SocialMediaAccount.findOne({
       where: {
         userReferralCode: user.referralCode,
-        platform,
+        platform: validPlatform,
         isActive: true
       }
     });
-    
+
     if (platformAccount) {
       return res.status(400).json({
         success: false,
-        message: `You already have an active ${platform} account. Please remove the existing one first.`
+        message: `You already have an active ${validPlatform} account. Please remove the existing one first.`
       });
     }
-    
+
     // Generate profile URL
-    const profileUrl = generateProfileUrl(platform, cleanHandle);
-    
+    const profileUrl = generateProfileUrl(validPlatform, cleanHandle);
+
     // Create the account
     const newAccount = await SocialMediaAccount.create({
       userReferralCode: user.referralCode,
-      platform,
+      platform: validPlatform,
       handle: cleanHandle,
       profileUrl,
       verificationStatus: 'verified', // For demo purposes, auto-verify
@@ -247,10 +253,10 @@ const addSocialMediaAccount = async (req, res) => {
         verificationMethod: 'format_validation'
       }
     });
-    
+
     res.status(201).json({
       success: true,
-      message: `${platform} account added successfully`,
+      message: `${validPlatform} account added successfully`,
       data: newAccount
     });
     

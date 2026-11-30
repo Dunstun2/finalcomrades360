@@ -42,10 +42,10 @@ export default function SellerOverview() {
       });
     }
   };
-  
+
   // Secondary check for profile completeness
   if (user && !isSellerProfileComplete(user)) {
-    return <Navigate to="/seller/business-location" state={{ from: location, incompleteProfile: true }} replace />;
+    return <Navigate to="/seller/profile" state={{ from: location, incompleteProfile: true }} replace />;
   }
   const [products, setProducts] = useState([])
   const [fastFoods, setFastFoods] = useState([])
@@ -258,18 +258,18 @@ export default function SellerOverview() {
           </Link>
         </div>
       </div>
-      
+
 
       <div className="relative group/kpi">
         {/* Mobile Scroll Arrows */}
-        <button 
+        <button
           onClick={() => scroll('left')}
           className="absolute left-0 top-1/2 -translate-y-1/2 z-20 bg-white/90 shadow-md rounded-full p-2 text-blue-600 md:hidden opacity-0 group-hover/kpi:opacity-100 transition-opacity"
           aria-label="Scroll Left"
         >
           <FaChevronLeft size={14} />
         </button>
-        <button 
+        <button
           onClick={() => scroll('right')}
           className="absolute right-0 top-1/2 -translate-y-1/2 z-20 bg-white/90 shadow-md rounded-full p-2 text-blue-600 md:hidden opacity-100 md:opacity-0 group-hover/kpi:opacity-100 transition-opacity"
           aria-label="Scroll Right"
@@ -278,52 +278,52 @@ export default function SellerOverview() {
         </button>
 
         <div className="absolute right-0 top-0 bottom-4 w-12 bg-gradient-to-l from-[#F8FAFC] to-transparent pointer-events-none z-10 md:hidden" />
-        
-        <div 
+
+        <div
           ref={scrollRef}
           className="flex flex-nowrap overflow-x-auto gap-3 pb-4 mb-2 no-scrollbar snap-x md:grid md:grid-cols-6 md:gap-4 md:mb-6 md:pb-0 scroll-smooth"
         >
-        <button className={`card text-left transition-all min-w-[140px] flex-shrink-0 snap-start ${kpisLoading ? 'opacity-50 grayscale' : ''} ${activeFilter === 'today' ? 'ring-2 ring-blue-500' : ''}`} onClick={() => setActiveFilter(activeFilter === 'today' ? '' : 'today')}>
-          <div className="text-sm text-gray-500">Today Earnings (Base)</div>
-          <div className="text-xl font-bold">
-            {kpisLoading ? <span className="text-gray-400 animate-pulse">...</span> : `KES ${formatKES(displayKpis.todaySales)}`}
-          </div>
-        </button>
+          <button className={`card text-left transition-all min-w-[140px] flex-shrink-0 snap-start ${kpisLoading ? 'opacity-50 grayscale' : ''} ${activeFilter === 'today' ? 'ring-2 ring-blue-500' : ''}`} onClick={() => setActiveFilter(activeFilter === 'today' ? '' : 'today')}>
+            <div className="text-sm text-gray-500">Today Earnings (Base)</div>
+            <div className="text-xl font-bold">
+              {kpisLoading ? <span className="text-gray-400 animate-pulse">...</span> : `KES ${formatKES(displayKpis.todaySales)}`}
+            </div>
+          </button>
 
-        <button className={`card text-left transition-all min-w-[140px] flex-shrink-0 snap-start ${kpisLoading ? 'opacity-50 grayscale' : ''} ${activeFilter === 'pendingOrders' ? 'ring-2 ring-blue-500' : ''}`} onClick={() => setActiveFilter(activeFilter === 'pendingOrders' ? '' : 'pendingOrders')}>
-          <div className="text-sm text-gray-500">Pending Orders</div>
-          <div className="text-xl font-bold">
-            {kpisLoading ? <span className="text-gray-400 animate-pulse">...</span> : displayKpis.pendingOrders}
-          </div>
-        </button>
+          <button className={`card text-left transition-all min-w-[140px] flex-shrink-0 snap-start ${kpisLoading ? 'opacity-50 grayscale' : ''} ${activeFilter === 'pendingOrders' ? 'ring-2 ring-blue-500' : ''}`} onClick={() => setActiveFilter(activeFilter === 'pendingOrders' ? '' : 'pendingOrders')}>
+            <div className="text-sm text-gray-500">Pending Orders</div>
+            <div className="text-xl font-bold">
+              {kpisLoading ? <span className="text-gray-400 animate-pulse">...</span> : displayKpis.pendingOrders}
+            </div>
+          </button>
 
-        <button className={`card text-left transition-all min-w-[140px] flex-shrink-0 snap-start ${kpisLoading ? 'opacity-50 grayscale' : ''} ${activeFilter === 'lowStock' ? 'ring-2 ring-blue-500' : ''}`} onClick={() => setActiveFilter(activeFilter === 'lowStock' ? '' : 'lowStock')}>
-          <div className="text-sm text-gray-500">Low Stock</div>
-          <div className="text-xl font-bold">
-            {kpisLoading ? <span className="text-gray-400 animate-pulse">...</span> : displayKpis.lowStock}
-          </div>
-        </button>
+          <button className={`card text-left transition-all min-w-[140px] flex-shrink-0 snap-start ${kpisLoading ? 'opacity-50 grayscale' : ''} ${activeFilter === 'lowStock' ? 'ring-2 ring-blue-500' : ''}`} onClick={() => setActiveFilter(activeFilter === 'lowStock' ? '' : 'lowStock')}>
+            <div className="text-sm text-gray-500">Low Stock</div>
+            <div className="text-xl font-bold">
+              {kpisLoading ? <span className="text-gray-400 animate-pulse">...</span> : displayKpis.lowStock}
+            </div>
+          </button>
 
-        <button className={`card text-left transition-all min-w-[140px] flex-shrink-0 snap-start ${kpisLoading ? 'opacity-50 grayscale' : ''} ${activeFilter === 'rejected' ? 'ring-2 ring-blue-500' : ''}`} onClick={() => setActiveFilter(activeFilter === 'rejected' ? '' : 'rejected')}>
-          <div className="text-sm text-gray-500">Total Rejected</div>
-          <div className="text-xl font-bold">
-            {kpisLoading ? <span className="text-gray-400 animate-pulse">...</span> : displayKpis.rejected}
-          </div>
-        </button>
+          <button className={`card text-left transition-all min-w-[140px] flex-shrink-0 snap-start ${kpisLoading ? 'opacity-50 grayscale' : ''} ${activeFilter === 'rejected' ? 'ring-2 ring-blue-500' : ''}`} onClick={() => setActiveFilter(activeFilter === 'rejected' ? '' : 'rejected')}>
+            <div className="text-sm text-gray-500">Total Rejected</div>
+            <div className="text-xl font-bold">
+              {kpisLoading ? <span className="text-gray-400 animate-pulse">...</span> : displayKpis.rejected}
+            </div>
+          </button>
 
-        <button className={`card text-left transition-all min-w-[140px] flex-shrink-0 snap-start ${kpisLoading ? 'opacity-50 grayscale' : ''} ${activeFilter === 'awaiting' ? 'ring-2 ring-blue-500' : ''}`} onClick={() => setActiveFilter(activeFilter === 'awaiting' ? '' : 'awaiting')}>
-          <div className="text-sm text-gray-500">Awaiting Approval</div>
-          <div className="text-xl font-bold">
-            {kpisLoading ? <span className="text-gray-400 animate-pulse">...</span> : displayKpis.awaitingApproval}
-          </div>
-        </button>
+          <button className={`card text-left transition-all min-w-[140px] flex-shrink-0 snap-start ${kpisLoading ? 'opacity-50 grayscale' : ''} ${activeFilter === 'awaiting' ? 'ring-2 ring-blue-500' : ''}`} onClick={() => setActiveFilter(activeFilter === 'awaiting' ? '' : 'awaiting')}>
+            <div className="text-sm text-gray-500">Awaiting Approval</div>
+            <div className="text-xl font-bold">
+              {kpisLoading ? <span className="text-gray-400 animate-pulse">...</span> : displayKpis.awaitingApproval}
+            </div>
+          </button>
+        </div>
       </div>
-    </div>
 
       {/* Filtered details panel */}
       {activeFilter && (
         <div className="card p-4 mb-6 relative">
-          <button 
+          <button
             onClick={() => setActiveFilter('')}
             className="absolute top-2 right-2 p-2 text-gray-400 hover:text-gray-600 rounded-full hover:bg-gray-100 transition-colors z-10"
             title="Close Details"
@@ -498,7 +498,7 @@ export default function SellerOverview() {
                               if (window.confirm(`Are you sure you want to delete pending item "${f.name}"?`)) {
                                 api.delete(`/fastfood/${f.id}`).then(() => {
                                   setFastFoods(prev => prev.filter(item => item.id !== f.id));
-                                }).catch(err => alert('Failed to delete item'));
+                                }).catch(err => showAlert('Failed to delete item', 'error'));
                               }
                             }}
                             className="p-1.5 text-red-500 hover:bg-red-50 rounded transition-colors"
@@ -682,7 +682,7 @@ export default function SellerOverview() {
                         if (window.confirm(`Are you sure you want to delete "${f.name}"?`)) {
                           api.delete(`/fastfood/${f.id}`).then(() => {
                             setFastFoods(prev => prev.filter(item => item.id !== f.id));
-                          }).catch(err => alert('Failed to delete item'));
+                          }).catch(err => showAlert('Failed to delete item', 'error'));
                         }
                       }}
                       className="p-1.5 text-red-500 hover:bg-red-50 rounded transition-colors"

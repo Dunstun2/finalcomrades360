@@ -166,16 +166,43 @@ const renderFastFoodTable = (items, {
               {/* Prep & Limit */}
               <td className="px-4 py-4 text-center">
                 <div className="inline-flex flex-col items-center text-xs text-gray-500 font-medium">
-                  {item.preparationType === 'ready' ? (
-                    <span className="inline-flex items-center gap-1 text-[10px] font-black bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-full border border-emerald-300">
-                      ⚡ Ready Food
-                      {item.readyQuantity > 0 && ` (${item.readyQuantity})`}
-                    </span>
-                  ) : (
-                    <span className="inline-flex items-center gap-1 text-[10px] font-black bg-orange-100 text-orange-800 px-2 py-0.5 rounded-full border border-orange-200">
-                      👨‍🍳 Cook on Order
-                    </span>
-                  )}
+                  <div className="relative inline-block" title="Click to change Food Preparation Mode">
+                    <select
+                      className="absolute inset-0 opacity-0 cursor-pointer w-full h-full z-10"
+                      value={item.preparationType || 'made_to_order'}
+                      onChange={(e) => {
+                        const nextType = e.target.value;
+                        const defaultPrepTime = nextType === 'ready' ? 5 : (item.preparationTimeMinutes && item.preparationTimeMinutes !== 5 ? item.preparationTimeMinutes : 20);
+                        optimisticUpdate(
+                          item.id,
+                          {
+                            preparationType: nextType,
+                            preparationTimeMinutes: defaultPrepTime
+                          },
+                          `"${item.name}" is now set to ${nextType === 'ready' ? 'Ready Food' : 'Cook on Order'}.`,
+                          'Failed to update preparation mode.',
+                          `Prep Mode: ${nextType === 'ready' ? 'Ready Food' : 'Cook on Order'}`
+                        );
+                      }}
+                    >
+                      <option value="ready">⚡ Ready Food (Instant Dispatch)</option>
+                      <option value="made_to_order">👨‍🍳 Cook on Order (Fresh Prep)</option>
+                    </select>
+
+                    {item.preparationType === 'ready' ? (
+                      <span className="inline-flex items-center gap-1 text-[10px] font-black bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-full border border-emerald-300 hover:bg-emerald-200 transition-colors cursor-pointer shadow-sm">
+                        ⚡ Ready Food
+                        {item.readyQuantity > 0 && ` (${item.readyQuantity})`}
+                        <ChevronDown size={10} className="ml-0.5 opacity-60" />
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 text-[10px] font-black bg-orange-100 text-orange-800 px-2 py-0.5 rounded-full border border-orange-200 hover:bg-orange-200 transition-colors cursor-pointer shadow-sm">
+                        👨‍🍳 Cook on Order
+                        <ChevronDown size={10} className="ml-0.5 opacity-60" />
+                      </span>
+                    )}
+                  </div>
+
                   <div className="flex items-center text-orange-600 font-bold mt-1">
                     <Clock size={12} className="mr-1" />
                     {item.preparationTimeMinutes || (item.preparationType === 'ready' ? 5 : 15)}m
@@ -817,6 +844,8 @@ const FastFoodManagement = () => {
       actionDesc = `Show "${itemName}"`;
     } else if (updates.availabilityMode) {
       actionDesc = `Set "${itemName}" to ${updates.availabilityMode} mode`;
+    } else if (updates.preparationType) {
+      actionDesc = `Set "${itemName}" to ${updates.preparationType === 'ready' ? 'Ready Food' : 'Cook on Order'}`;
     } else {
       actionDesc = `Update "${itemName}"`;
     }
@@ -872,6 +901,7 @@ const FastFoodManagement = () => {
 
   const [bulkLoading, setBulkLoading] = useState(false);
   const [bulkAvailabilityMode, setBulkAvailabilityMode] = useState('OPEN');
+  const [bulkPrepMode, setBulkPrepMode] = useState('ready');
 
   const location = useLocation();
   const listRef = useRef(null);
@@ -1274,6 +1304,63 @@ const FastFoodManagement = () => {
     if (mode === 'OPEN') return { availabilityMode: 'OPEN', isAvailable: true };
     if (mode === 'CLOSED') return { availabilityMode: 'CLOSED', isAvailable: false };
     return { availabilityMode: 'AUTO', isAvailable: true };
+  };
+
+  const handleBulkPrepMode = async (mode = bulkPrepMode) => {
+    if (selectedIds.length === 0) return;
+    if (!mode) return;
+
+    const validIds = selectedIds.filter(id => id != null);
+    if (validIds.length === 0) {
+      toast({
+        title: "No Valid Items",
+        description: "Please select valid items to update.",
+        variant: 'destructive'
+      });
+      return;
+    }
+
+    const label = mode === 'ready' ? 'Ready Food' : 'Cook on Order';
+    try {
+      await requirePassword(`Set ${validIds.length} item(s) to ${label}`);
+    } catch {
+      return; // User cancelled
+    }
+
+    setBulkLoading(true);
+    const previousFoods = [...fastFoods];
+    const payload = {
+      preparationType: mode,
+      preparationTimeMinutes: mode === 'ready' ? 5 : 20
+    };
+
+    try {
+      // 1. Optimistic update
+      setFastFoods(prev => prev.map(f =>
+        validIds.includes(f.id) ? { ...f, ...payload } : f
+      ));
+
+      // 2. Background update
+      const promises = validIds.map(id => fastFoodService.updateFastFood(id, payload));
+      await Promise.all(promises);
+
+      toast({
+        title: "Bulk Prep Mode Updated",
+        description: `Successfully set ${validIds.length} items to ${label}.`
+      });
+
+      setSelectedIds([]);
+    } catch (error) {
+      console.error('Bulk prep mode error:', error);
+      setFastFoods(previousFoods);
+      toast({
+        title: "Operation Failed",
+        description: error.message || "Failed to update bulk preparation mode.",
+        variant: 'destructive'
+      });
+    } finally {
+      setBulkLoading(false);
+    }
   };
 
   const handleBulkAvailabilityMode = async (mode = bulkAvailabilityMode) => {
@@ -1891,6 +1978,22 @@ const FastFoodManagement = () => {
                       className="flex items-center px-3 py-1.5 bg-white/10 hover:bg-white/20 rounded-lg text-[10px] font-bold transition-all border border-white/10"
                     >
                       Apply Mode
+                    </button>
+                    <div className="w-[1px] h-4 bg-white/20 mx-1" />
+                    <select
+                      value={bulkPrepMode}
+                      onChange={(e) => setBulkPrepMode(e.target.value)}
+                      className="px-2 py-1.5 bg-white/10 border border-white/20 rounded-lg text-[10px] font-bold text-white outline-none"
+                      title="Select preparation mode to apply to selected items"
+                    >
+                      <option value="ready" className="text-gray-900">⚡ Ready Food</option>
+                      <option value="made_to_order" className="text-gray-900">👨‍🍳 Cook on Order</option>
+                    </select>
+                    <button
+                      onClick={() => handleBulkPrepMode()}
+                      className="flex items-center px-3 py-1.5 bg-white/10 hover:bg-white/20 rounded-lg text-[10px] font-bold transition-all border border-white/10"
+                    >
+                      Apply Prep
                     </button>
                     <div className="w-[1px] h-4 bg-white/20 mx-1" />
                     <button

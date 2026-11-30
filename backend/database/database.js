@@ -242,18 +242,20 @@ const testConnection = async () => {
       await sequelize.sync({ force: false, alter: false });
     }
 
-    // Self-healing: Ensure blog interaction tables exist in production
-    try {
-      const { BlogPost, BlogComment, BlogLike, BlogRating } = require('./models.registry');
-      if (BlogPost && BlogComment && BlogLike && BlogRating) {
-        await BlogPost.sync({ alter: false });
-        await BlogComment.sync({ alter: false });
-        await BlogLike.sync({ alter: false });
-        await BlogRating.sync({ alter: false });
-        console.error('✅ Blog interaction tables verified/synced.');
+    // Self-healing: Ensure blog interaction tables exist — only when DB_SYNC is enabled
+    if (process.env.DB_SYNC === 'true') {
+      try {
+        const { BlogPost, BlogComment, BlogLike, BlogRating } = require('./models.registry');
+        if (BlogPost && BlogComment && BlogLike && BlogRating) {
+          await BlogPost.sync({ alter: false });
+          await BlogComment.sync({ alter: false });
+          await BlogLike.sync({ alter: false });
+          await BlogRating.sync({ alter: false });
+          console.log('✅ Blog interaction tables verified/synced.');
+        }
+      } catch (blogSyncErr) {
+        console.warn('⚠️ Warning: Blog tables self-healing check:', blogSyncErr.message);
       }
-    } catch (blogSyncErr) {
-      console.warn('⚠️ Warning: Blog tables self-healing check:', blogSyncErr.message);
     }
 
     // Self-healing: Enforce default roles
@@ -316,9 +318,16 @@ const testConnection = async () => {
       }
 
       if (!existingFastFoodCols.has('preparationtype')) {
-        const colDef = isSqlite ? "VARCHAR(50) DEFAULT 'made_to_order'" : "ENUM('ready', 'made_to_order') DEFAULT 'made_to_order'";
+        const colDef = "VARCHAR(50) DEFAULT 'made_to_order'";
         await sequelize.query(`ALTER TABLE \`FastFoods\` ADD COLUMN \`preparationType\` ${colDef};`);
         console.error("✅ [Self-Healing] Added missing column 'preparationType' to FastFoods table.");
+      } else if (!isSqlite) {
+        // Ensure MySQL column is VARCHAR(50) to prevent strict ENUM truncation/mismatch errors
+        try {
+          await sequelize.query(`ALTER TABLE \`FastFoods\` MODIFY COLUMN \`preparationType\` VARCHAR(50) DEFAULT 'made_to_order';`);
+        } catch (mErr) {
+          // Safe to ignore if already compatible
+        }
       }
       if (!existingFastFoodCols.has('readyquantity')) {
         await sequelize.query(`ALTER TABLE \`FastFoods\` ADD COLUMN \`readyQuantity\` INT NULL DEFAULT NULL;`);
@@ -330,6 +339,21 @@ const testConnection = async () => {
       }
     }
 
+    // Self-healing: Ensure subscription benefit and package schema columns exist
+    try {
+      const { addSubscriptionBenefitColumns } = require('./migrations/add-subscription-benefit-columns');
+      await addSubscriptionBenefitColumns(sequelize.getQueryInterface());
+    } catch (subColErr) {
+      console.warn('⚠️ Warning: Subscription benefit self-healing check:', subColErr.message);
+    }
+
+    // Self-healing: Ensure standard subscription features exist in database
+    try {
+      const { seedStandardFeatures } = require('./seeds/seed-standard-features');
+      await seedStandardFeatures();
+    } catch (featErr) {
+      console.warn('⚠️ Warning: Standard features seed check:', featErr.message);
+    }
 
     // Self-healing: Enforce default platform configs
     try {
@@ -398,13 +422,24 @@ const testConnection = async () => {
               orderThankYou: `Hello {name}, thank you for shopping with Comrades360! 🌟\n\nYour order #{orderNumber} has been delivered.{suffix}\n\nWe look forward to serving you again!`,
               sellerOrderPlaced: `🛍️ New Order Received!\n\nHello {name}, you have a new order #{orderNumber}.\n\nItems: {itemsList}\nTotal Earning: KES {amount}\n\nConfirm and prepare here:\n{dashboardUrl}\n\nThank you for selling with Comrades360!`,
               marketerOrderPlaced: `Success! 🚀 You placed order #{orderNumber} for {customerName}.\n\nTotal: KES {total}\nYour Commission: KES {commission}`,
-              WELCOME_MARKETER_CREATED: `HELLO {name}, Your Comrades360 Account has been created by {marketerName}.\n\nTemporary password: {tempPassword}\n\nLogin and change your password: {loginUrl}\n\nWelcome to Comrades360! 🎉`,
+              WELCOME_MARKETER_CREATED: `Hello {name}, your Comrades360 account has been created by {marketerName}! 🎉\n\n✨ WELCOME TO COMRADES360 ✨\nYour premier marketplace for products, fast food, and services - all in one place!\n\n⚠️ IMPORTANT: VERIFY YOUR ACCOUNT WITHIN 30 DAYS\nClick here to verify: {verificationUrl}\n\n🔐 Your temporary password: {tempPassword}\n📱 Login here: {loginUrl}\n\n💡 What you can do on Comrades360:\n✅ Shop from verified sellers\n✅ Order delicious fast food\n✅ Book professional services\n✅ Track orders in real-time\n✅ Earn loyalty points\n\n⚠️ Note: Unverified accounts will be automatically deleted after 30 days.\n\nWelcome to the Comrades360 family! 🛍️`,
               phoneVerification: 'Your Comrades360 verification OTP is {otp}. It expires in 10 minutes.\n\n@comrades360.shop #{otp}',
               registrationOtp: 'Your Comrades360 registration code is: {otp}. It expires in {minutes} minutes.\n\n@comrades360.shop #{otp}',
               guestCheckoutOtp: 'Your Comrades360 guest checkout code is: {otp}. Valid for 10 minutes.\n\n@comrades360.shop #{otp}',
               passwordReset: 'Your Comrades360 password reset code is {otp}. It expires in {minutes} minutes.\n\n@comrades360.shop #{otp}',
               securityChangeOtp: 'Your Comrades360 security change OTP is {otp}. It expires in 10 minutes.\n\n@comrades360.shop #{otp}',
-              withdrawalStatus: 'Your withdrawal of KES {amount} has been processed successfully! 💰'
+              withdrawalStatus: 'Your withdrawal of KES {amount} has been processed successfully! 💰',
+              subscriptionCreated: `Hello {name}, your "{planName}" subscription is now ACTIVE! 🎉\n\n✅ Your meals are being scheduled and you're all set.\n\n📋 Subscription ID: #{subscriptionId}\n💰 Amount: KES {amount}\n\n📱 Manage your subscription:\n{manageUrl}\n\nWelcome to Comrades360 meal plans! 🍽️`,
+              subscriptionPaymentPending: `Hello {name}, your "{planName}" subscription has been received! ⏳\n\nWe've received your payment proof and our team will verify it shortly (usually within a few hours). You'll be notified once your subscription is activated.\n\n📋 Subscription ID: #{subscriptionId}\n💰 Amount: KES {amount}\n\n🔗 Track your subscription:\n{manageUrl}\n\nThank you for choosing Comrades360!`,
+              subscriptionPaymentApproved: `Hello {name}, great news! 🎉\n\nYour payment for the "{planName}" subscription plan has been verified and approved!\n\nYour subscription is now ACTIVE and you can start enjoying all the benefits immediately.\n\nThank you for choosing Comrades360!`,
+              subscriptionPaymentRejected: `Hello {name}, we regret to inform you that your payment for the "{planName}" subscription plan could not be verified. ❌\n\nReason: {reason}\n\nPlease re-submit a valid payment proof or try a different payment method. If you believe this is an error, contact our support team.\n\n— Comrades360 Team`,
+              mealScheduledTomorrow: `Hello {name}, your {mealType} delivery has been scheduled! 🍽️\n\n📅 Date: {date}\n⏰ Time: {time}\n📍 Address: {address}\n\nNeed to change something?\n🔄 Reschedule: {rescheduleUrl}\n⏭️ Skip this meal: {skipUrl}\n\nYou can make changes up to 40 minutes before delivery.`,
+              mealDeliveryReminderSoon: `Hello {name}, your {mealType} delivery is arriving in about 4 hours! 🚚\n\n⏰ Scheduled for: {time}\n📍 Address: {address}\n\nNeed to change something?\n🔄 Reschedule: {rescheduleUrl}\n⏭️ Skip this meal: {skipUrl}\n\n⚠️ Changes must be made at least 40 minutes before delivery.`,
+              mealSkipped: `Hello {name}, your meal delivery has been skipped. ✅\n\nKES {refundAmount} has been credited back to your wallet.\n\nYou won't receive a delivery for that slot.`,
+              mealRescheduled: `Hello {name}, your meal delivery has been rescheduled. 🔄\n\n📅 New Date: {newDate}\n⏰ New Time: {newTime}\n\nWe'll send you a reminder before delivery.`,
+              subscriptionRenewed: `Hello {name}, your "{planName}" subscription has been automatically renewed! ✅\n\nKES {amount} has been deducted from your wallet.\n\nYour subscription is active and your meal deliveries continue as scheduled.`,
+              subscriptionExpired: `Hello {name}, your meal plan subscription has expired. ⚠️\n\nReason: {reason}\n\nTo continue receiving meal deliveries, please renew or subscribe to a new plan on Comrades360.`,
+              subscriptionExpiryWarning: `Hello {name}, your "{planName}" subscription is expiring on {expiryDate}. ⏳\n\nRenew now to continue enjoying uninterrupted meal deliveries.\n\n📱 Manage here:\n{manageUrl}`
             },
             channels: {
               passwordReset: { whatsapp: false, sms: true, email: true, in_app: false }
@@ -532,6 +567,14 @@ const testConnection = async () => {
       await ensureHeroPromotionsSchema(sequelize);
     } catch (hpErr) {
       console.warn('⚠️ Warning: HeroPromotions column self-healing check:', hpErr.message);
+    }
+
+    // Self-healing: verify User verification columns and Campaign table exist
+    try {
+      const ensureUserAndCampaignSchema = require('../scripts/ensure_user_and_campaign_schema');
+      await ensureUserAndCampaignSchema();
+    } catch (uErr) {
+      console.warn('⚠️ Warning: User/Campaign schema self-healing check:', uErr.message);
     }
 
   } catch (error) {

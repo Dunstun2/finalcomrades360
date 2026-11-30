@@ -1,6 +1,6 @@
 const express = require('express');
 const { Op } = require('sequelize');
-const { User, Order, Subscription, Plan, SubscriptionInvoice } = require('../../../database/models.registry');
+const { User, Order, Subscription, Plan, SubscriptionInvoice, SubscriptionEvent } = require('../../../database/models.registry');
 const { createNotification, sendCustomerNotificationAcrossChannels } = require('../../../utils/notificationHelpers');
 const {
   getAllUsers,
@@ -70,9 +70,9 @@ const {
 } = require('../controllers/controller');
 
 const { auth, adminOnly, adminOrLogistics, adminOrLogisticsOrSeller, adminOrFinance } = require('../../../middleware/auth');
-const { 
-  adminListDeliveryAgents, 
-  getAvailableAgentsForOrder, 
+const {
+  adminListDeliveryAgents,
+  getAvailableAgentsForOrder,
   adminGetGlobalMapData,
   adminApproveRequest,
   adminRejectRequest,
@@ -210,17 +210,31 @@ router.post('/verify-password', adminOnly, verifyAdminPassword);
 // PAYMENT VERIFICATION ROUTES
 // ============================================
 
-// Get pending payment verifications
-router.get('/payments/pending-verification', adminOnly, async (req, res) => {
+// Get payment verifications (supports filtering by status: pending, rejected, approved, all)
+router.get(['/payments/pending-verification', '/payments/pending'], adminOnly, async (req, res) => {
   try {
+    const { status: filterStatus } = req.query;
+
+    const whereClause = {
+      paymentType: 'prepay',
+      needsPaymentVerification: true
+    };
+
+    if (filterStatus === 'rejected') {
+      whereClause.paymentVerificationStatus = 'rejected';
+    } else if (filterStatus === 'approved') {
+      whereClause.paymentVerificationStatus = 'approved';
+    } else if (filterStatus === 'all') {
+      // return all statuses
+    } else {
+      // Default: pending verification
+      whereClause.paymentVerificationStatus = {
+        [Op.or]: [null, 'pending']
+      };
+    }
+
     const pendingOrders = await Order.findAll({
-      where: {
-        paymentType: 'prepay',
-        needsPaymentVerification: true,
-        paymentVerificationStatus: {
-          [Op.or]: [null, 'pending']
-        }
-      },
+      where: whereClause,
       include: [
         {
           model: User,
@@ -235,11 +249,17 @@ router.get('/payments/pending-verification', adminOnly, async (req, res) => {
               model: Plan,
               as: 'plan',
               attributes: ['id', 'name', 'description']
+            },
+            {
+              model: SubscriptionEvent,
+              as: 'events',
+              separate: true,
+              order: [['createdAt', 'DESC']]
             }
           ]
         }
       ],
-      order: [['createdAt', 'ASC']]
+      order: [['updatedAt', 'DESC']]
     });
 
     const formattedOrders = pendingOrders.map(order => {
@@ -261,6 +281,11 @@ router.get('/payments/pending-verification', adminOnly, async (req, res) => {
         };
       }
 
+      const isResubmitted = !!(order.paymentRejectionReason && (order.paymentVerificationStatus === 'pending' || order.paymentVerificationStatus === null));
+      const allEvents = order.subscription?.events || [];
+      const customerMessages = allEvents.filter(e => ['AppealSubmitted', 'AdminMessage'].includes(e.eventType));
+      const latestMessage = customerMessages[0] || null;
+
       return {
         orderId: order.id,
         orderNumber: order.orderNumber,
@@ -269,14 +294,62 @@ router.get('/payments/pending-verification', adminOnly, async (req, res) => {
         paymentSubType: order.paymentSubType,
         paymentProofUrl: order.paymentProofUrl,
         createdAt: order.createdAt,
+        updatedAt: order.updatedAt,
+        paymentVerificationStatus: order.paymentVerificationStatus || 'pending',
+        paymentRejectionReason: order.paymentRejectionReason,
+        paymentVerifiedAt: order.paymentVerifiedAt,
+        isResubmitted,
         customerInfo: customerInfo,
-        user: order.user, // Keep for backward compatibility
+        user: order.user,
         planName: order.subscription?.plan?.name || 'Unknown Plan',
-        planDescription: order.subscription?.plan?.description || ''
+        planDescription: order.subscription?.plan?.description || '',
+        subscriptionStatus: order.subscription?.status,
+        customerMessages,
+        latestMessage
       };
     });
 
-    res.json(formattedOrders);
+    // Also surface guest Pending subscriptions that don't have a payment Order yet
+    // (guests who subscribed but haven't uploaded proof — admin can contact them)
+    const coveredSubIds = new Set(pendingOrders.map(o => o.subscriptionId).filter(Boolean));
+    const guestPendingSubs = await Subscription.findAll({
+      where: {
+        status: 'Pending',
+        userId: null, // guest only
+        ...(coveredSubIds.size > 0 ? { id: { [Op.notIn]: Array.from(coveredSubIds) } } : {})
+      },
+      include: [
+        { model: Plan, as: 'plan', required: false },
+        { model: User, as: 'user', required: false }
+      ],
+      order: [['createdAt', 'DESC']]
+    });
+
+    const guestSubItems = guestPendingSubs.map(sub => ({
+      orderId: `sub-${sub.id}`,         // virtual ID so the frontend can distinguish
+      orderNumber: `GSUB-${sub.id}`,
+      subscriptionId: sub.id,
+      amount: sub.costProjectionSnapshot?.totals?.finalTotal
+        ? Math.round(sub.costProjectionSnapshot.totals.finalTotal)
+        : (sub.customPrice || sub.plan?.price || 0),
+      paymentSubType: 'Guest Subscription — Awaiting Payment Proof',
+      paymentProofUrl: null,
+      createdAt: sub.createdAt,
+      updatedAt: sub.updatedAt,
+      paymentVerificationStatus: 'pending',
+      paymentRejectionReason: null,
+      paymentVerifiedAt: null,
+      isResubmitted: false,
+      customerInfo: { name: sub.guestName, email: sub.guestEmail, phone: sub.guestPhone },
+      user: null,
+      planName: sub.plan?.name || 'Custom Meal Plan',
+      planDescription: sub.plan?.description || '',
+      subscriptionStatus: sub.status,
+      customerMessages: [],
+      latestMessage: null
+    }));
+
+    res.json([...formattedOrders, ...guestSubItems]);
   } catch (error) {
     console.error('Error fetching pending payments:', error);
     res.status(500).json({ error: 'Failed to fetch pending payments' });
@@ -286,13 +359,53 @@ router.get('/payments/pending-verification', adminOnly, async (req, res) => {
 // Approve payment
 router.post('/payments/approve', adminOnly, async (req, res) => {
   try {
-    const { orderId, subscriptionId } = req.body;
+    const { subscriptionId } = req.body;
+    let { orderId } = req.body;
 
-    // Update order status
+    if (!subscriptionId) {
+      return res.status(400).json({ error: 'subscriptionId is required' });
+    }
+
+    let targetOrder = null;
+
+    if (orderId) {
+      targetOrder = await Order.findByPk(orderId);
+      if (!targetOrder) {
+        return res.status(404).json({ error: 'Payment order not found' });
+      }
+      if (targetOrder.subscriptionId && Number(targetOrder.subscriptionId) !== Number(subscriptionId)) {
+        return res.status(400).json({ error: 'Payment order does not belong to this subscription' });
+      }
+      if (targetOrder.paymentVerificationStatus === 'approved') {
+        return res.status(400).json({ error: 'This payment has already been approved' });
+      }
+    } else {
+      // Find the active pending payment order for this subscription
+      targetOrder = await Order.findOne({
+        where: {
+          subscriptionId,
+          needsPaymentVerification: true,
+          paymentVerificationStatus: { [Op.or]: [null, 'pending'] }
+        },
+        order: [['createdAt', 'DESC']]
+      });
+
+      if (!targetOrder) {
+        return res.status(400).json({
+          error: 'No pending payment verification found for this subscription. Payment proof must be submitted and approved before the subscription can be activated.'
+        });
+      }
+      orderId = targetOrder.id;
+    }
+
+    // Update order payment verification status
     await Order.update({
       paymentVerificationStatus: 'approved',
       paymentVerifiedAt: new Date(),
-      paymentVerifiedBy: req.user.id
+      paymentVerifiedBy: req.user.id,
+      paymentConfirmed: true,
+      paymentRejectionReason: null,
+      status: targetOrder.status === 'order_placed' ? 'processing' : targetOrder.status
     }, {
       where: { id: orderId }
     });
@@ -402,8 +515,8 @@ router.post('/payments/approve', adminOnly, async (req, res) => {
       console.error('Error triggering same-day meal generation:', mealErr);
     }
 
-    res.json({ 
-      success: true, 
+    res.json({
+      success: true,
       message: 'Payment approved and subscription activated',
       subscription: {
         id: subscription.id,
@@ -420,7 +533,8 @@ router.post('/payments/approve', adminOnly, async (req, res) => {
 // Reject payment
 router.post('/payments/reject', adminOnly, async (req, res) => {
   try {
-    const { orderId, subscriptionId, reason } = req.body;
+    const { subscriptionId, reason } = req.body;
+    let { orderId } = req.body;
 
     if (!reason || !reason.trim()) {
       return res.status(400).json({ error: 'A rejection reason is required.' });
@@ -428,20 +542,42 @@ router.post('/payments/reject', adminOnly, async (req, res) => {
 
     const now = new Date();
 
-    // Update order status
-    await Order.update({
-      paymentVerificationStatus: 'rejected',
-      paymentRejectionReason: reason,
-      paymentVerifiedAt: now,
-      paymentVerifiedBy: req.user.id
-    }, {
-      where: { id: orderId }
-    });
+    // If orderId not provided, resolve from the subscription
+    if (!orderId) {
+      const pendingOrder = await Order.findOne({
+        where: {
+          subscriptionId,
+          needsPaymentVerification: true,
+          paymentVerificationStatus: { [Op.or]: [null, 'pending'] }
+        },
+        order: [['createdAt', 'DESC']]
+      });
+      if (pendingOrder) {
+        orderId = pendingOrder.id;
+      } else {
+        // No pending payment exists — still allow rejection (cancel the subscription)
+        // but log that there was no payment order to mark as rejected
+        console.warn(`[ADMIN_AUDIT] Rejecting subscription ${subscriptionId} with no pending payment order (admin override)`);
+      }
+    }
 
-    // Cancel subscription
+    // Update order payment status if we have an order to update
+    if (orderId) {
+      await Order.update({
+        paymentVerificationStatus: 'rejected',
+        paymentRejectionReason: reason,
+        paymentVerifiedAt: now,
+        paymentVerifiedBy: req.user.id
+      }, {
+        where: { id: orderId }
+      });
+    }
+
+    // Cancel subscription and record admin attribution
     await Subscription.update({
       status: 'Cancelled',
       cancelledAt: now,
+      cancelledBy: 'admin',
       cancellationReason: `Payment rejected: ${reason}`
     }, {
       where: { id: subscriptionId }
@@ -493,8 +629,8 @@ router.post('/payments/reject', adminOnly, async (req, res) => {
       console.error('Failed to send rejection notification:', notificationError);
     }
 
-    res.json({ 
-      success: true, 
+    res.json({
+      success: true,
       message: 'Payment rejected and user notified',
       reason
     });

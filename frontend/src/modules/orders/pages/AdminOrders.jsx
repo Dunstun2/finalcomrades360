@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useRef } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { FaBox, FaTruck, FaCheckCircle, FaClock, FaMapMarkerAlt, FaCreditCard, FaLock, FaUserPlus, FaEye, FaTimes, FaEdit, FaSearch, FaFilter, FaDownload, FaUser, FaCalendarAlt, FaMoneyBillWave, FaComments, FaPlus, FaMinus, FaInbox, FaWarehouse, FaStore, FaRoute, FaUndo, FaUserMinus, FaUtensils, FaFileAlt, FaChevronRight, FaLayerGroup, FaCopy } from 'react-icons/fa';
 import api from '@/shared/services/api';
 import { resolveImageUrl, FALLBACK_IMAGE } from '@/utils/imageUtils';
@@ -23,8 +23,10 @@ export default function AdminOrders() {
   const [loading, setLoading] = useState(true);
   const [selectedOrders, setSelectedOrders] = useState([]);
   const [filter, setFilter] = useState('all');
-  const [searchTerm, setSearchTerm] = useState('');
-  const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [searchParams] = useSearchParams();
+  const initialSearch = searchParams.get('search') || '';
+  const [searchTerm, setSearchTerm] = useState(initialSearch);
+  const [debouncedSearch, setDebouncedSearch] = useState(initialSearch);
   const [statusFilter, setStatusFilter] = useState('all');
   const [dateFilter, setDateFilter] = useState('all');
   const [selectedOrder, setSelectedOrder] = useState(null);
@@ -234,7 +236,8 @@ export default function AdminOrders() {
     // For now, the user wants the seller to receive their base price as it is (no delivery fee or commission deductions from the items' subtotal).
     // The items' subtotal is effectively order.total - order.deliveryFee.
     if (order?.total && order?.deliveryFee !== undefined) {
-      return Number(order.total || 0) - Number(order.deliveryFee || 0);
+      const grossTotal = Number(order.total || 0) + Number(order.voucherAmount || 0);
+      return grossTotal - Number(order.deliveryFee || 0);
     }
     
     const items = Array.isArray(order?.OrderItems) ? order.OrderItems : [];
@@ -1944,17 +1947,32 @@ export default function AdminOrders() {
                       <td className="px-6 py-4">
                         <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase ${order.paymentConfirmed ? 'bg-green-100 text-green-800' : 'bg-yellow-100 text-yellow-800'
                           }`}>
-                          {order.paymentConfirmed ? 'Paid' : 'Pending'}
+                          {order.paymentConfirmed ? (order.voucherCode ? 'Paid (Voucher + Prepaid)' : 'Paid') : (order.voucherCode ? 'Partially Paid (Voucher)' : 'Pending')}
                         </span>
                       </td>
                       <td className={`px-6 py-4 text-sm font-bold ${isParentRow ? 'text-orange-900' : 'text-gray-900'}`}>
-                        {formatPrice(order.total)}
+                        <div>{formatPrice(order.total)}</div>
+                        {order.voucherCode && Number(order.voucherAmount) > 0 && (
+                          <div className="text-[10px] text-emerald-600 font-semibold flex items-center gap-1 mt-0.5 whitespace-nowrap">
+                            <span>🎟️ -{formatPrice(order.voucherAmount)}</span>
+                            <span className="text-[9px] text-gray-400">({order.voucherCode})</span>
+                          </div>
+                        )}
                       </td>
                       <td className="px-6 py-4 text-sm font-medium text-blue-600">
                         {isParentRow ? 'N/A' : formatPrice(getOrderSellerPayout(order))}
                       </td>
                       <td className="px-6 py-4 text-xs text-gray-500">
-                        {formatDate(order.createdAt)}
+                        {order.estimatedDelivery ? (
+                          <div>
+                            <span className="font-bold text-blue-700 block">
+                              📅 {new Date(order.estimatedDelivery).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })}
+                            </span>
+                            <span className="text-[10px] text-gray-400">Placed: {formatDate(order.createdAt)}</span>
+                          </div>
+                        ) : (
+                          formatDate(order.createdAt)
+                        )}
                       </td>
                       <td className="px-6 py-4">
                         {!isParentRow ? (
@@ -2251,7 +2269,26 @@ export default function AdminOrders() {
                     <p><strong>Status:</strong> {getStatusInfo(selectedOrder.status).label}</p>
                     <p><strong>Payment:</strong> {selectedOrder.paymentConfirmed ? 'Paid' : 'Pending'}</p>
                     <p><strong>Method:</strong> {selectedOrder.paymentMethod} {selectedOrder.paymentSubType ? `(${selectedOrder.paymentSubType})` : ''}</p>
-                    <p><strong>Total:</strong> {formatPrice(selectedOrder.total)}</p>
+                    {selectedOrder.voucherCode && Number(selectedOrder.voucherAmount) > 0 ? (
+                      <div className="mt-2 p-3 bg-emerald-50 rounded-lg border border-emerald-200 text-xs space-y-1">
+                        <div className="flex justify-between font-bold text-emerald-900">
+                          <span>🎟️ Voucher Paid ({selectedOrder.voucherCode}):</span>
+                          <span className="text-emerald-700 font-mono">-{formatPrice(selectedOrder.voucherAmount)}</span>
+                        </div>
+                        <div className="flex justify-between text-gray-600">
+                          <span>Original Order Value:</span>
+                          <span className="font-mono">{formatPrice(Number(selectedOrder.total || 0) + Number(selectedOrder.voucherAmount || 0))}</span>
+                        </div>
+                        <div className="flex justify-between font-extrabold text-blue-900 pt-1 border-t border-emerald-200">
+                          <span>{selectedOrder.paymentConfirmed ? 'Remaining Paid by Customer:' : 'Remaining Due on Delivery:'}</span>
+                          <span className={`font-mono ${selectedOrder.paymentConfirmed ? 'text-emerald-700' : 'text-orange-600'}`}>
+                            {formatPrice(selectedOrder.total)} {selectedOrder.paymentConfirmed ? '(Paid)' : '(Collect on Delivery)'}
+                          </span>
+                        </div>
+                      </div>
+                    ) : (
+                      <p><strong>Total:</strong> {formatPrice(selectedOrder.total)}</p>
+                    )}
                     {/* Always show delivery destination — critical for direct orders */}
                     {(selectedOrder.deliveryAddress || selectedOrder.PickupStation?.name) && (
                       <p>

@@ -619,12 +619,34 @@ export default function OrderTracking() {
               </div>
             )}
 
-            {/* Order Total */}
+            {/* Order Total & Payment Breakdown */}
             {order && (
-              <div className="bg-blue-50 rounded-lg p-6">
-                <h3 className="text-lg font-semibold text-blue-900 mb-2">Order Total</h3>
-                <p className="text-2xl font-bold text-blue-600">{order.total?.toFixed(2)} KES</p>
-                <p className="text-sm text-blue-700 mt-1">Payment: {order.paymentMethod}</p>
+              <div className="bg-blue-50 rounded-lg p-6 space-y-2">
+                <h3 className="text-lg font-semibold text-blue-900">Payment Summary</h3>
+                {order.voucherCode && Number(order.voucherAmount) > 0 ? (
+                  <div className="space-y-1.5 text-sm">
+                    <div className="flex justify-between text-gray-700">
+                      <span>Original Order Value:</span>
+                      <span className="font-semibold">{((order.total || 0) + (Number(order.voucherAmount) || 0)).toFixed(2)} KES</span>
+                    </div>
+                    <div className="flex justify-between text-emerald-700 font-bold bg-emerald-100/60 p-2 rounded">
+                      <span>🎟️ Voucher Paid ({order.voucherCode}):</span>
+                      <span>-{Number(order.voucherAmount).toFixed(2)} KES</span>
+                    </div>
+                    <div className="flex justify-between text-blue-900 font-extrabold text-base pt-1 border-t border-blue-200">
+                      <span>{order.paymentConfirmed ? 'Total Paid:' : 'Due on Delivery:'}</span>
+                      <span>{order.total?.toFixed(2)} KES</span>
+                    </div>
+                    <p className="text-xs text-blue-700 pt-1">
+                      Payment Method: <strong>{order.paymentMethod}</strong> ({order.paymentConfirmed ? 'Settled' : 'Pay to Rider'})
+                    </p>
+                  </div>
+                ) : (
+                  <>
+                    <p className="text-2xl font-bold text-blue-600">{order.total?.toFixed(2)} KES</p>
+                    <p className="text-sm text-blue-700 mt-1">Payment: {order.paymentMethod}</p>
+                  </>
+                )}
               </div>
             )}
           </div>

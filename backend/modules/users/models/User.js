@@ -52,6 +52,11 @@ module.exports = (sequelize, DataTypes) => {
       defaultValue: [],
       comment: 'Array of all approved elevated roles for this user (customer is implied and not listed)'
     },
+    activeRole: {
+      type: DataTypes.STRING,
+      allowNull: true,
+      comment: 'Current role context for superadmin role-switching - when set, used instead of primary role for dashboard access'
+    },
     referralCode: {
       type: DataTypes.STRING,
       unique: true
@@ -65,6 +70,27 @@ module.exports = (sequelize, DataTypes) => {
       type: DataTypes.BOOLEAN,
       defaultValue: false,
       comment: 'General account verification status - used for role applicants (set true when application approved)'
+    },
+    // Customer verification fields (for marketer-created accounts)
+    customerVerificationStatus: {
+      type: DataTypes.ENUM('pending', 'verified', 'expired', 'none'),
+      defaultValue: 'none',
+      comment: 'Verification status for marketer-created customer accounts'
+    },
+    customerVerificationToken: {
+      type: DataTypes.STRING,
+      allowNull: true,
+      comment: 'Token sent to customer for account verification'
+    },
+    customerVerificationExpiry: {
+      type: DataTypes.DATE,
+      allowNull: true,
+      comment: 'Expiry date for customer verification (30 days from creation)'
+    },
+    createdByMarketerId: {
+      type: DataTypes.INTEGER,
+      allowNull: true,
+      comment: 'ID of the marketer who created this customer account'
     },
 
     applicationStatus: {
@@ -172,7 +198,7 @@ module.exports = (sequelize, DataTypes) => {
     businessName: {
       type: DataTypes.STRING,
       allowNull: true,
-      comment: 'Seller business/store name'
+      comment: 'Business identity: Kitchen Name (fastfood), Store/Business Name (products), Service Provider Name (services)'
     },
     businessAddress: {
       type: DataTypes.TEXT,
@@ -223,6 +249,25 @@ module.exports = (sequelize, DataTypes) => {
       type: DataTypes.STRING,
       allowNull: true,
       comment: 'Default shipping type for auto-confirmed product orders (collected_from_seller or seller_to_warehouse)'
+    },
+    // Seller preferences - what they sell
+    sellsProducts: {
+      type: DataTypes.BOOLEAN,
+      defaultValue: false,
+      allowNull: false,
+      comment: 'Whether seller sells physical products'
+    },
+    sellsFastFood: {
+      type: DataTypes.BOOLEAN,
+      defaultValue: false,
+      allowNull: false,
+      comment: 'Whether seller sells fast food/meals'
+    },
+    offersServices: {
+      type: DataTypes.BOOLEAN,
+      defaultValue: false,
+      allowNull: false,
+      comment: 'Whether seller offers services'
     },
     // Personal information fields
     gender: {
@@ -365,14 +410,120 @@ module.exports = (sequelize, DataTypes) => {
   };
 
   /**
+   * Returns the effective role for the user - activeRole if set (for superadmin switching), otherwise primary role
+   */
+  User.getEffectiveRole = function (user) {
+    if (!user) return 'customer';
+    return user.activeRole || user.role || 'customer';
+  };
+
+  /**
+   * Get business name for a specific context from the businessNames JSON field
+   * @param {Object} user - User instance
+   * @param {string} context - Context: 'fastfood', 'product', 'service', or 'kitchen'/'store'/'service' (direct keys)
+   * @returns {string} Business name or fallback
+   */
+  User.getBusinessName = function (user, context = null) {
+    if (!user) return 'Unknown Business';
+
+    // Auto-detect context if not provided
+    if (!context) {
+      if (user.sellsFastFood) context = 'fastfood';
+      else if (user.sellsProducts) context = 'product';
+      else if (user.offersServices) context = 'service';
+      else context = 'default';
+    }
+
+    // Map context to JSON key
+    const contextMap = {
+      fastfood: 'kitchen',
+      product: 'store',
+      service: 'service',
+      default: null
+    };
+
+    const key = contextMap[context] || context;
+    const names = user.businessNames || {};
+
+    // Try to get the specific name for this context
+    if (key && names[key] && names[key].trim()) {
+      return names[key].trim();
+    }
+
+    // Fallback to any available name in businessNames
+    const availableNames = Object.values(names).filter(n => n && n.trim());
+    if (availableNames.length > 0) {
+      return availableNames[0].trim();
+    }
+
+    // Fallback to old businessName field for backward compatibility
+    if (user.businessName && user.businessName.trim()) {
+      return user.businessName.trim();
+    }
+
+    // Final fallback to user name
+    return user.name || 'Unnamed Business';
+  };
+
+  /**
+   * Check if business name exists for a specific context
+   * @param {Object} user - User instance
+   * @param {string} context - Context: 'fastfood', 'product', 'service'
+   * @returns {boolean}
+   */
+  User.hasBusinessName = function (user, context) {
+    if (!user || !user.businessNames) return false;
+
+    const contextMap = {
+      fastfood: 'kitchen',
+      product: 'store',
+      service: 'service'
+    };
+
+    const key = contextMap[context] || context;
+    const name = user.businessNames[key];
+
+    return !!(name && name.trim());
+  };
+
+  /**
+   * Get all business names as an object
+   * @param {Object} user - User instance
+   * @returns {Object} { kitchen, store, service }
+   */
+  User.getAllBusinessNames = function (user) {
+    if (!user || !user.businessNames) return { kitchen: null, store: null, service: null };
+
+    return {
+      kitchen: user.businessNames.kitchen || null,
+      store: user.businessNames.store || null,
+      service: user.businessNames.service || null
+    };
+  };
+
+  /**
+   * Returns true if user is superadmin (checks both role and roles array)
+   */
+  User.isSuperAdmin = function (user) {
+    if (!user) return false;
+    const normalize = (r) => String(r || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+    const userRole = normalize(user.role);
+    const userRoles = Array.isArray(user.roles) ? user.roles.map(normalize) : [userRole];
+    return userRole === 'superadmin' || userRoles.includes('superadmin') || userRoles.includes('super_admin');
+  };
+
+  /**
    * Returns true if a seller has provided all required business location fields.
    * Required fields: businessAddress, businessCounty, businessTown, businessLandmark, businessPhone, businessLat, businessLng
+   * Also checks that businessNames has appropriate entries based on seller preferences
    */
   User.isSellerProfileComplete = function (user) {
     if (!user) return false;
-    
+
+    // Superadmins always bypass profile completeness checks
+    if (User.isSuperAdmin(user)) return true;
+
     const requiredFields = [
-      'businessName',
       'businessAddress',
       'businessCounty',
       'businessTown',
@@ -382,12 +533,32 @@ module.exports = (sequelize, DataTypes) => {
       'businessLng'
     ];
 
-    return requiredFields.every(field => {
+    // Check required location fields
+    const locationComplete = requiredFields.every(field => {
       const val = user[field];
       if (val === undefined || val === null) return false;
       if (typeof val === 'string') return val.trim().length > 0;
       return true; // Numbers like Lat/Lng are already checked for null/undefined
     });
+
+    if (!locationComplete) return false;
+
+    // Check that businessNames has entries for enabled categories
+    const names = user.businessNames || {};
+
+    if (user.sellsFastFood && (!names.kitchen || !names.kitchen.trim())) {
+      return false;
+    }
+
+    if (user.sellsProducts && (!names.store || !names.store.trim())) {
+      return false;
+    }
+
+    if (user.offersServices && (!names.service || !names.service.trim())) {
+      return false;
+    }
+
+    return true;
   };
 
   // Instance method to recalculate and save isVerified status

@@ -5,24 +5,36 @@ import api from '@/shared/services/api';
 import { toast } from 'react-toastify';
 import LoadingSpinner from '@/shared/components/LoadingSpinner';
 import MealPlanBuilder from '@/shared/components/MealPlanBuilder';
+import SubscriptionConfirmation from '@/shared/components/SubscriptionConfirmation';
 
 export default function EditPersonalMealPlan() {
   const navigate = useNavigate();
-  const { planId } = useParams();
+  // Routes expose `id` (not `planId`) — e.g. meal-plans/edit/:id or meal-plans/:id/edit
+  const { id, planId: _unused } = useParams();
+  const planId = id; // normalise
 
   // ── Data ──────────────────────────────────────────────
   const [fastFoodItems,     setFastFoodItems]     = useState([]);
   const [availablePackages, setAvailablePackages] = useState([]);
   const [loading,           setLoading]           = useState(true);
   const [existingPlan,      setExistingPlan]      = useState(null);
+  const [pendingSub,        setPendingSub]        = useState(null); // pending sub using this plan
 
   // ── Builder lift-state ────────────────────────────────
-  const [planName,         setPlanName]         = useState('');
-  const [billingCycle,     setBillingCycle]     = useState('weekly');
+  const [planName,          setPlanName]          = useState('');
+  // Meal plans are one-time payments — billingCycle is always null
+  const billingCycle = null;
+  const setBillingCycle = () => {}; // no-op, kept for prop compatibility
   const [selectedPackageId, setSelectedPackageId] = useState(null);
-  const [isSubmitting,     setIsSubmitting]     = useState(false);
+  const [currentSlots,      setCurrentSlots]      = useState([]);
+  const [displayPrice,      setDisplayPrice]      = useState(0);
+  const [isSubmitting,      setIsSubmitting]      = useState(false);
 
-  useEffect(() => { fetchData(); }, [planId]);
+  // ── Subscription Confirmation Modal State ─────────────
+  const [showConfirmation,      setShowConfirmation]      = useState(false);
+  const [selectedPlanForModal,  setSelectedPlanForModal]  = useState(null);
+
+  useEffect(() => { fetchData(); }, [id]);
 
   const fetchData = async () => {
     try {
@@ -33,8 +45,10 @@ export default function EditPersonalMealPlan() {
         subscriptionService.getPlans('meal'),
       ]);
       
-      setFastFoodItems(foodRes.data?.data || (Array.isArray(foodRes.data) ? foodRes.data : []));
-      setAvailablePackages(packagesRes || []);
+      const foods = foodRes.data?.data || (Array.isArray(foodRes.data) ? foodRes.data : []);
+      const packages = packagesRes || [];
+      setFastFoodItems(foods);
+      setAvailablePackages(packages);
       
       // Find the specific plan
       const allPlans = plansRes || [];
@@ -42,16 +56,6 @@ export default function EditPersonalMealPlan() {
       
       if (!plan) {
         toast.error('Meal plan not found');
-        navigate('/customer/meal-plans');
-        return;
-      }
-      
-      // Fetch user's active subscriptions to see if this plan is currently active
-      const mySubs = await subscriptionService.getMySubscriptions('meal');
-      const hasActiveSub = (mySubs || []).some(sub => sub.planId === plan.id && sub.status === 'Active');
-      
-      if (hasActiveSub) {
-        toast.error('This plan cannot be edited because you have an active subscription to it.');
         navigate('/customer/meal-plans');
         return;
       }
@@ -63,19 +67,49 @@ export default function EditPersonalMealPlan() {
         return;
       }
       
-      setExistingPlan(plan);
+      // Fetch subscriptions: block if Active, but allow if Pending (user can still edit then activate)
+      const mySubs = await subscriptionService.getMySubscriptions('meal');
+      const hasActiveSub = (mySubs || []).some(sub => sub.planId === plan.id && sub.status === 'Active');
+      const pendingSubForPlan = (mySubs || []).find(sub => sub.planId === plan.id && sub.status === 'Pending');
       
-      console.log('📋 Loaded plan for editing:', plan);
-      console.log('📋 Template schedule:', plan.templateSchedule);
-      console.log('📋 Benefit package ID:', plan.benefitPackageId);
+      if (hasActiveSub) {
+        toast.error('This plan cannot be edited because you have an active subscription to it.');
+        navigate('/customer/meal-plans');
+        return;
+      }
+
+      // Save the pending subscription so the UI can activate it directly
+      if (pendingSubForPlan) {
+        setPendingSub(pendingSubForPlan);
+      }
+      
+      setExistingPlan(plan);
       
       // Clean up display name (remove date pattern)
       let displayName = plan.name;
       displayName = displayName.replace(/[–-]\s*\d{1,2}\/\d{1,2}\/\d{4}/, '').trim();
       
       setPlanName(displayName);
-      setBillingCycle(plan.billingCycle || 'weekly');
+      // billingCycle not applicable for meal plans (one-time payment)
       setSelectedPackageId(plan.benefitPackageId || null);
+
+      // Initialize current slots from plan schedule
+      if (plan.templateSchedule && Array.isArray(plan.templateSchedule)) {
+        const initialSlots = plan.templateSchedule.map(s => {
+          if (s.fastFoodItemQtys && Object.keys(s.fastFoodItemQtys).length) {
+            return { ...s, _id: s._id || Math.random().toString(36).slice(2) };
+          }
+          const ids = s.fastFoodItemIds?.length
+            ? s.fastFoodItemIds
+            : s.fastFoodItemId ? [s.fastFoodItemId] : [];
+          const qtys = ids.reduce((acc, fId) => {
+            acc[fId] = (acc[fId] || 0) + 1;
+            return acc;
+          }, {});
+          return { ...s, _id: s._id || Math.random().toString(36).slice(2), fastFoodItemQtys: qtys };
+        });
+        setCurrentSlots(initialSlots);
+      }
       
     } catch (err) {
       toast.error('Failed to load data');
@@ -85,18 +119,143 @@ export default function EditPersonalMealPlan() {
     }
   };
 
-  const handleSubmit = async (payload) => {
+  const buildPayload = (status = 'Published') => {
+    return {
+      name: planName?.trim() || existingPlan?.name || 'My Personal Plan',
+      description: existingPlan?.description || '',
+      billingCycle,
+      status,
+      templateSchedule: currentSlots.map(({ _id, fastFoodItemId: _l, fastFoodItemIds: _li, fastFoodItemQtys, ...rest }) => ({
+        ...rest,
+        fastFoodItemIds: Object.entries(fastFoodItemQtys || {}).flatMap(([dishId, qty]) =>
+          Array(qty).fill(Number(dishId))
+        ),
+      })),
+      benefitPackageId: selectedPackageId || null,
+    };
+  };
+
+  const validateSlots = () => {
+    if (currentSlots.length === 0) {
+      toast.error('Please add at least one meal slot');
+      return false;
+    }
+    if (currentSlots.some(s => !Object.keys(s.fastFoodItemQtys || {}).length)) {
+      toast.error('Every slot must have at least one dish assigned');
+      return false;
+    }
+    return true;
+  };
+
+  const handleSaveDraft = async () => {
+    if (!validateSlots()) return;
+
     setIsSubmitting(true);
     try {
-      if (!payload.name) payload.name = 'My Meal Plan';
-      if (!payload.description) payload.description = '';
-      
-      // Call customer-facing update endpoint
+      const payload = buildPayload('Draft');
       const res = await api.put(`/subscriptions/my/plans/${planId}`, payload);
-      toast.success(res.data?.message || 'Your meal plan has been updated!');
-      navigate('/customer/meal-plans');
+      toast.success(res.data?.message || 'Your meal plan has been saved as draft!');
+
+      if (pendingSub) {
+        navigate('/customer/subscriptions');
+      } else {
+        navigate('/customer/meal-plans');
+      }
     } catch (err) {
       toast.error(err.response?.data?.error || err.message || 'Failed to update meal plan');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleSubscribeClick = async () => {
+    if (!validateSlots()) return;
+
+    setIsSubmitting(true);
+    try {
+      // Step 1: Save any edits to the plan before subscribing
+      const payload = buildPayload('Published');
+      const res = await api.put(`/subscriptions/my/plans/${planId}`, payload);
+      const updatedPlan = res.data?.plan || { ...existingPlan, ...payload, id: parseInt(planId) };
+
+      // Step 2: Hydrate schedule items with food details for the confirmation modal
+      const foodMap = Object.fromEntries(fastFoodItems.map(f => [f.id, f]));
+      const hydratedSchedule = (payload.templateSchedule || []).map(entry => ({
+        ...entry,
+        fastFoodItems: (entry.fastFoodItemIds || []).map(fId => foodMap[fId]).filter(Boolean),
+      }));
+      const selectedPkg = availablePackages.find(p => p.id === selectedPackageId);
+
+      const planForCheckout = {
+        ...updatedPlan,
+        id: updatedPlan.id || parseInt(planId),
+        name: updatedPlan.name || planName || 'My Personal Plan',
+        price: displayPrice || updatedPlan.price,
+        finalPrice: displayPrice || updatedPlan.price,
+        templateSchedule: hydratedSchedule,
+        benefitPackage: selectedPkg || updatedPlan.benefitPackage,
+        benefits: selectedPkg?.benefits || updatedPlan.benefits || [],
+        subscriptionId: pendingSub?.id || null,
+      };
+
+      setSelectedPlanForModal(planForCheckout);
+      setShowConfirmation(true);
+    } catch (err) {
+      toast.error(err.response?.data?.error || err.message || 'Failed to prepare plan for subscription');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleConfirmSubscription = async (plan, paymentData) => {
+    setIsSubmitting(true);
+    try {
+      if (plan.subscriptionId) {
+        // Activate/pay for existing pending subscription
+        const res = await subscriptionService.confirmSubscriptionPayment(plan.subscriptionId, {
+          subscriptionId: plan.subscriptionId,
+          paymentProofUrl: paymentData.paymentProofUrl,
+          paymentMethod: `Prepay - ${paymentData.paymentSubMethod.replace('_', ' ').replace(/\b\w/g, l => l.toUpperCase())}`,
+          paymentSubType: paymentData.paymentSubMethod === 'mpesa' ? 'mpesa_prepay' : (paymentData.paymentSubMethod === 'airtel_money' ? 'airtel_money_prepay' : (paymentData.paymentSubMethod === 'bank_transfer' ? 'bank_transfer_prepay' : paymentData.paymentSubMethod)),
+        });
+
+        if (res?.status === 'pending_verification') {
+          toast.success('Subscription created! Your payment is being verified. You will be notified once approved.', { duration: 6000 });
+        } else {
+          toast.success('🎉 Subscription has been activated successfully!', { duration: 4000 });
+        }
+      } else {
+        // Create new subscription with payment verification
+        const subscriptionPayload = {
+          planId: plan.id,
+          customSchedule: plan.templateSchedule,
+          paymentProofUrl: paymentData.paymentProofUrl,
+          paymentMethod: `Prepay - ${paymentData.paymentSubMethod.replace('_', ' ').replace(/\b\w/g, l => l.toUpperCase())}`,
+          paymentSubType: paymentData.paymentSubMethod === 'mpesa' ? 'mpesa_prepay' : (paymentData.paymentSubMethod === 'airtel_money' ? 'airtel_money_prepay' : (paymentData.paymentSubMethod === 'bank_transfer' ? 'bank_transfer_prepay' : paymentData.paymentSubMethod)),
+        };
+
+        if (paymentData.guestData) {
+          subscriptionPayload.guestName = paymentData.guestData.name;
+          subscriptionPayload.guestEmail = paymentData.guestData.email;
+          subscriptionPayload.guestPhone = paymentData.guestData.phone;
+          subscriptionPayload.guestDeliveryAddress = paymentData.guestData.deliveryAddress;
+        }
+
+        const subscriptionResponse = await api.post('/subscriptions/subscribe', subscriptionPayload);
+        const { paymentStatus } = subscriptionResponse.data;
+
+        if (paymentStatus === 'pending_verification') {
+          toast.success('Subscription created! Your payment is being verified. You will be notified once approved.', { duration: 6000 });
+        } else {
+          toast.success('🎉 Subscription activated successfully!', { duration: 4000 });
+        }
+      }
+
+      setShowConfirmation(false);
+      setSelectedPlanForModal(null);
+      navigate('/customer/orders');
+    } catch (err) {
+      toast.error(err.response?.data?.error || err.message || 'Subscription failed');
     } finally {
       setIsSubmitting(false);
     }
@@ -111,21 +270,31 @@ export default function EditPersonalMealPlan() {
   }
 
   return (
-    <div className="p-3 sm:p-4 lg:p-6">
+    <div className="p-3 sm:p-4 lg:p-6 pb-24">
       {/* Back Button */}
       <button
-        onClick={() => navigate('/customer/meal-plans')}
+        onClick={() => pendingSub ? navigate('/customer/subscriptions') : navigate('/customer/meal-plans')}
         className="mb-4 flex items-center gap-2 text-gray-600 hover:text-gray-900 font-medium text-sm transition-colors"
       >
         <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 19l-7-7m0 0l7-7m-7 7h18" />
         </svg>
-        Back to Meal Plans
+        {pendingSub ? 'Back to My Subscriptions' : 'Back to Meal Plans'}
       </button>
 
       <div className="mb-4 sm:mb-6">
         <h2 className="text-xl sm:text-2xl font-bold text-gray-900">Edit Your Personal Meal Plan</h2>
-        <p className="text-sm sm:text-base text-gray-500 mt-1">Modify your custom meal plan before subscribing</p>
+        <p className="text-sm sm:text-base text-gray-500 mt-1">
+          {pendingSub
+            ? 'Update your plan schedule and subscribe when you are ready.'
+            : 'Modify your custom meal plan before subscribing.'}
+        </p>
+        {pendingSub && (
+          <div className="mt-3 flex items-center gap-2 bg-amber-50 border border-amber-200 rounded-lg px-4 py-2.5 text-sm text-amber-800">
+            <span className="text-lg">⏳</span>
+            <span>You have a <strong>Pending</strong> subscription for this plan (#{pendingSub.id}). Review your meal choices below and subscribe to complete payment.</span>
+          </div>
+        )}
       </div>
 
       <MealPlanBuilder
@@ -138,11 +307,70 @@ export default function EditPersonalMealPlan() {
         selectedPackageId={selectedPackageId}
         onPackageChange={setSelectedPackageId}
         fastFoodItems={fastFoodItems}
-        onSubmit={handleSubmit}
+        onScheduleChange={setCurrentSlots}
+        onPriceChange={setDisplayPrice}
+        onSubmit={() => {}}
         isSubmitting={isSubmitting}
-        submitLabel="Update My Meal Plan →"
+        submitLabel="" // Hide default single button so custom footer with Subscribe button is used below
         initialSchedule={existingPlan?.templateSchedule || []}
       />
+
+      {/* Action Bar below MealPlanBuilder with Subscribing Button */}
+      <div className="bg-gradient-to-r from-blue-600 to-blue-700 rounded-xl p-5 sm:p-6 flex flex-col lg:flex-row items-center justify-between gap-4 mt-6 shadow-lg">
+        <div>
+          <div className="flex items-baseline gap-2">
+            <span className="text-white text-2xl sm:text-3xl font-extrabold">KES {Math.round(displayPrice || existingPlan?.price || 0)}</span>
+            <span className="text-blue-200 text-xs sm:text-sm font-medium">One-Time</span>
+          </div>
+          <p className="text-blue-100 text-xs sm:text-sm mt-0.5">Final price with benefits applied</p>
+          {currentSlots.filter(s => !Object.keys(s.fastFoodItemQtys || {}).length).length > 0 && (
+            <p className="text-amber-300 text-xs sm:text-sm mt-1">
+              <span>({currentSlots.filter(s => !Object.keys(s.fastFoodItemQtys || {}).length).length} slot{currentSlots.filter(s => !Object.keys(s.fastFoodItemQtys || {}).length).length !== 1 ? 's' : ''} without a dish)</span>
+            </p>
+          )}
+        </div>
+        <div className="flex flex-col sm:flex-row gap-3 w-full sm:w-auto">
+          <button
+            type="button"
+            onClick={handleSaveDraft}
+            disabled={isSubmitting || currentSlots.length === 0 || currentSlots.some(s => !Object.keys(s.fastFoodItemQtys || {}).length)}
+            className="bg-white/20 hover:bg-white/30 text-white font-bold px-6 py-3 rounded-lg border border-white/30 transition-all text-sm shadow-md disabled:opacity-50 flex-1 sm:flex-none whitespace-nowrap text-center"
+          >
+            {isSubmitting ? 'Saving...' : '💾 Save Changes'}
+          </button>
+          <button
+            type="button"
+            onClick={handleSubscribeClick}
+            disabled={isSubmitting || currentSlots.length === 0 || currentSlots.some(s => !Object.keys(s.fastFoodItemQtys || {}).length)}
+            className="bg-white text-blue-700 hover:bg-blue-50 font-bold px-8 py-3 rounded-lg shadow-xl transition-all text-sm disabled:opacity-50 flex-1 sm:flex-none whitespace-nowrap flex items-center justify-center gap-2"
+          >
+            {isSubmitting ? (
+              <>
+                <span className="animate-spin inline-block w-4 h-4 border-2 border-blue-700/40 border-t-blue-700 rounded-full" />
+                <span>Processing...</span>
+              </>
+            ) : (
+              <>
+                <span>⚡</span>
+                <span>Subscribe Now</span>
+              </>
+            )}
+          </button>
+        </div>
+      </div>
+
+      {/* Subscription Confirmation & Payment Modal */}
+      {showConfirmation && selectedPlanForModal && (
+        <SubscriptionConfirmation
+          plan={selectedPlanForModal}
+          onConfirm={handleConfirmSubscription}
+          onCancel={() => {
+            setShowConfirmation(false);
+            setSelectedPlanForModal(null);
+          }}
+          isLoading={isSubmitting}
+        />
+      )}
     </div>
   );
 }

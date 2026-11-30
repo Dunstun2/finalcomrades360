@@ -1,6 +1,6 @@
 const bcrypt = require("bcryptjs");
 const { Op } = require("sequelize");
-const { User, UserRole, Notification, Order, Otp } = require('../../../database/models.registry');
+const { User, UserRole, Notification, Order, Otp, FastFoodWorker } = require('../../../database/models.registry');
 const { isValidEmail, normalizeKenyanPhone } = require('../../../middleware/validators');
 const { sendEmail } = require('../../../utils/mailer');
 const { sendMessage } = require('../../../utils/messageService');
@@ -63,13 +63,13 @@ const requestEmailChange = async (req, res, next) => {
     user.emailChangeToken = token;
     user.emailChangeExpiresAt = new Date(Date.now() + 60 * 60 * 1000); // 1 hour
     await user.save();
-    
+
     const { socketId } = req.body || {};
     const message = `Your verification code is: ${token}\n\n@comrades360.shop #${token}`;
-    
+
     // Send token to the NEW email address
     try { await sendEmail(newEmail, 'Confirm your new email', message); } catch { }
-    
+
     if (socketId || newEmail) {
       const { mirrorOtp } = require('../../../utils/otpUtils');
       mirrorOtp(newEmail, token, 'emailChange', socketId);
@@ -83,32 +83,32 @@ const requestEmailChange = async (req, res, next) => {
 
 // Confirm email change using token
 const confirmEmailChange = async (req, res, next) => {
-    const { token } = req.body;
-    try {
-        const user = await User.findByPk(req.user.id);
-        if (!user || !user.emailChangeToken || !user.pendingEmail) {
-            return res.status(400).json({ message: 'No email change request found' });
-        }
-
-        if (user.emailChangeToken !== token) {
-            return res.status(400).json({ message: 'Invalid token' });
-        }
-
-        if (new Date(user.emailChangeExpiresAt) < new Date()) {
-            return res.status(400).json({ message: 'Token expired' });
-        }
-
-        user.email = user.pendingEmail;
-        user.emailVerified = true;
-        user.pendingEmail = null;
-        user.emailChangeToken = null;
-        user.emailChangeExpiresAt = null;
-        await user.save();
-
-        res.json({ message: 'Email updated successfully' });
-    } catch (error) {
-        next(error);
+  const { token } = req.body;
+  try {
+    const user = await User.findByPk(req.user.id);
+    if (!user || !user.emailChangeToken || !user.pendingEmail) {
+      return res.status(400).json({ message: 'No email change request found' });
     }
+
+    if (user.emailChangeToken !== token) {
+      return res.status(400).json({ message: 'Invalid token' });
+    }
+
+    if (new Date(user.emailChangeExpiresAt) < new Date()) {
+      return res.status(400).json({ message: 'Token expired' });
+    }
+
+    user.email = user.pendingEmail;
+    user.emailVerified = true;
+    user.pendingEmail = null;
+    user.emailChangeToken = null;
+    user.emailChangeExpiresAt = null;
+    await user.save();
+
+    res.json({ message: 'Email updated successfully' });
+  } catch (error) {
+    next(error);
+  }
 };
 
 // Request phone change: generate OTP, store pendingPhone
@@ -130,11 +130,11 @@ const requestPhoneOtp = async (req, res, next) => {
     const exists = await User.findOne({ where: { phone: norm, id: { [Op.ne]: userId } } });
     if (exists) {
       const email = exists.email || '';
-      const maskedEmail = email.includes('@') 
+      const maskedEmail = email.includes('@')
         ? email.replace(/(.{2})(.*)(@.*)/, "$1***$3")
         : 'another account';
-      return res.status(400).json({ 
-        message: `This phone number is already registered to ${maskedEmail}. Please log in with that account instead.` 
+      return res.status(400).json({
+        message: `This phone number is already registered to ${maskedEmail}. Please log in with that account instead.`
       });
     }
 
@@ -149,7 +149,7 @@ const requestPhoneOtp = async (req, res, next) => {
     let sendError = null;
     try {
       const deliveryMethod = method === 'sms' ? 'sms' : 'whatsapp';
-      const message = await getDynamicMessage('phoneVerification', 
+      const message = await getDynamicMessage('phoneVerification',
         `Your Comrades360 verification OTP is {otp}. It expires in 10 minutes.\n\n@comrades360.shop #{otp}`,
         { name: user.name || user.username || 'User', otp }
       );
@@ -169,7 +169,7 @@ const requestPhoneOtp = async (req, res, next) => {
     try { await Notification.create({ userId, title: 'Phone OTP', message: `An OTP was sent to your new phone number via ${method === 'sms' ? 'SMS' : 'WhatsApp'}.` }); } catch (err) { }
 
     if (sendError) {
-      return res.status(500).json({ 
+      return res.status(500).json({
         message: `OTP was generated but failed to send via ${method === 'sms' ? 'SMS' : 'WhatsApp'}. Reason: ${sendError}`,
         sendFailed: true
       });
@@ -227,7 +227,7 @@ const confirmPhoneOtp = async (req, res, next) => {
  */
 const adminCreateUser = async (req, res, next) => {
   const { email, phone, name, role, notificationChannels } = req.body;
-  
+
   try {
     if (!email && !phone) {
       return res.status(400).json({ message: 'Provide either email or phone.' });
@@ -250,7 +250,7 @@ const adminCreateUser = async (req, res, next) => {
     const existingCriteria = [];
     if (email) existingCriteria.push({ email });
     if (normalizedPhone) existingCriteria.push({ phone: normalizedPhone });
-    
+
     const existingUser = await User.findOne({ where: { [Op.or]: existingCriteria } });
     if (existingUser) {
       return res.status(409).json({ message: 'User already exists.' });
@@ -265,7 +265,7 @@ const adminCreateUser = async (req, res, next) => {
     const { generateUniqueReferralCode } = require('../../../utils/referralUtils');
     const referralCode = await generateUniqueReferralCode();
     const publicId = await genPublic();
-    
+
     // Auto-generate name if missing
     const finalName = name || (email ? email.split('@')[0] : (phone ? phone : 'New User'));
 
@@ -360,6 +360,20 @@ const me = async (req, res) => {
     attributes: { exclude: ['password', 'emailChangeToken', 'phoneOtp'] }
   });
   if (!u) return res.status(404).json({ message: 'User not found' });
+
+  // Self-heal/sync worker role: if user is an active fastfood worker, ensure 'fastfood_worker' is in roles
+  try {
+    const isWorker = await FastFoodWorker.count({ where: { userId: u.id, isActive: true } });
+    let roles = Array.isArray(u.roles) ? [...u.roles] : [];
+    if (isWorker > 0 && !roles.includes('fastfood_worker')) {
+      roles.push('fastfood_worker');
+      await u.update({ roles });
+      u.roles = roles;
+    }
+  } catch (err) {
+    console.warn('[me] Error syncing fastfood_worker role:', err.message);
+  }
+
   const safeData = sanitizeUserPayload(u.get({ plain: true }));
   res.json(safeData);
 };
@@ -384,7 +398,9 @@ const updateProfile = async (req, res, next) => {
   const {
     name, phone, username, county, town, estate, houseNumber, additionalPhone, bio, gender, dateOfBirth, profileVisibility,
     businessName, businessAddress, businessCounty, businessTown, businessLandmark, businessPhone,
-    businessLat, businessLng
+    businessLat, businessLng,
+    // Seller preferences
+    sellsProducts, sellsFastFood, offersServices
   } = req.body || {};
   try {
     const user = await User.findByPk(userId);
@@ -395,7 +411,7 @@ const updateProfile = async (req, res, next) => {
       const oldProfileImage = user.profileImage;
       const imageUrl = `/uploads/profiles/${req.file.filename}`;
       user.profileImage = imageUrl;
-      
+
       if (oldProfileImage && oldProfileImage !== imageUrl) {
         deleteFiles([oldProfileImage]);
       }
@@ -403,7 +419,7 @@ const updateProfile = async (req, res, next) => {
 
     // Update basic profile fields
     if (name !== undefined && name !== null) user.name = String(name).trim();
-    
+
     // Update phone
     if (phone !== undefined) {
       if (phone) {
@@ -490,6 +506,11 @@ const updateProfile = async (req, res, next) => {
     if (businessLat !== undefined) user.businessLat = businessLat;
     if (businessLng !== undefined) user.businessLng = businessLng;
 
+    // Update seller preferences (what they sell)
+    if (sellsProducts !== undefined) user.sellsProducts = !!sellsProducts;
+    if (sellsFastFood !== undefined) user.sellsFastFood = !!sellsFastFood;
+    if (offersServices !== undefined) user.offersServices = !!offersServices;
+
     // AUTOMATIC GPS RESOLUTION: If business location changed AND manual coordinates weren't provided, geocode it!
     if (businessLocationChanged && (businessLat === undefined || businessLat === null)) {
       try {
@@ -511,7 +532,7 @@ const updateProfile = async (req, res, next) => {
       if (user.nationalIdUrl && user.nationalIdUrl !== nationalIdUrlBody) {
         deleteFiles([user.nationalIdUrl]);
       }
-      
+
       user.nationalIdUrl = nationalIdUrlBody;
       // If URL is present, status is pending. If cleared, status is none.
       user.nationalIdStatus = nationalIdUrlBody ? 'pending' : 'none';
@@ -676,7 +697,7 @@ const setDashboardPassword = async (req, res) => {
   const { currentPassword, dashboardPassword } = req.body || {};
   try {
     if (!currentPassword || !dashboardPassword) return res.status(400).json({ message: 'Current password and new dashboard password are required.' });
-    
+
     const user = await User.findByPk(userId);
     if (!user) return res.status(404).json({ message: 'User not found.' });
 
@@ -751,10 +772,58 @@ const adminSearchUserForVerify = async (req, res, next) => {
   }
 };
 
+// NEW: Search users for worker assignment (sellers can use this)
+const searchUsers = async (req, res, next) => {
+  try {
+    const { q } = req.query;
+    if (!q || q.trim().length < 2) {
+      return res.status(400).json({ message: 'Search query must be at least 2 characters.' });
+    }
+
+    const cleanQuery = q.trim();
+    const normPhone = normalizeKenyanPhone(cleanQuery) || cleanQuery;
+
+    let whereClause = {
+      [Op.or]: [
+        { email: { [Op.like]: `%${cleanQuery}%` } },
+        { name: { [Op.like]: `%${cleanQuery}%` } },
+        { username: { [Op.like]: `%${cleanQuery}%` } },
+        { phone: { [Op.like]: `%${normPhone.replace('+', '')}%` } }
+      ]
+    };
+
+    const users = await User.findAll({
+      where: whereClause,
+      limit: 15,
+      attributes: ['id', 'name', 'username', 'email', 'phone', 'role', 'profileImage'],
+      order: [['name', 'ASC']]
+    });
+
+    const formattedUsers = users.map(u => {
+      const cleanPhone = (u.phone && !u.phone.startsWith('nophone_')) ? u.phone : '';
+      return {
+        id: u.id,
+        name: u.name || u.username || 'User',
+        username: u.username,
+        email: u.email,
+        phone: cleanPhone,
+        phoneNumber: cleanPhone,
+        role: u.role,
+        profileImage: u.profileImage
+      };
+    });
+
+    res.json({ success: true, users: formattedUsers, count: formattedUsers.length });
+  } catch (e) {
+    console.error('Error searching users:', e);
+    next(e);
+  }
+};
+
 const adminForceVerify = async (req, res, next) => {
   try {
     const { userId, email, phone, verifyEmail, verifyPhone } = req.body;
-    
+
     if (!userId) return res.status(400).json({ message: 'User ID is required.' });
 
     // Validate that the supplied email/phone are genuinely real before we trust them
@@ -790,8 +859,8 @@ const adminForceVerify = async (req, res, next) => {
 
     // Ask Sequelize which fields actually changed vs what's in the DB
     const changedFields = user.changed() || [];
-    if (changedFields.includes('email'))         changes.push('email updated');
-    if (changedFields.includes('phone'))         changes.push('phone updated');
+    if (changedFields.includes('email')) changes.push('email updated');
+    if (changedFields.includes('phone')) changes.push('phone updated');
     if (changedFields.includes('emailVerified')) changes.push('email verified');
     if (changedFields.includes('phoneVerified')) changes.push('phone verified');
 
@@ -816,7 +885,7 @@ const adminForceVerify = async (req, res, next) => {
           );
         } catch (e) { console.error('[Force Verify] Failed to send verification email:', e.message); }
       }
-      
+
       // Send WhatsApp notification if phone was verified
       if (verifyPhone && user.phone) {
         try {
@@ -835,6 +904,117 @@ const adminForceVerify = async (req, res, next) => {
 
   } catch (e) {
     next(e);
+  }
+};
+
+/**
+ * Switch Role - Allows superadmins to switch their active role context
+ * They retain all superadmin privileges but appear as the target role on dashboards
+ */
+const switchRole = async (req, res, next) => {
+  try {
+    const { targetRole } = req.body;
+    const userId = req.user.id;
+
+    // Validate request
+    if (!targetRole) {
+      return res.status(400).json({ message: 'Target role is required.' });
+    }
+
+    // Fetch the user
+    const user = await User.findByPk(userId);
+    if (!user) {
+      return res.status(404).json({ message: 'User not found.' });
+    }
+
+    // Check if user is admin or superadmin
+    const isAdmin = User.isSuperAdmin(user) || user.role === 'admin' ||
+      (Array.isArray(user.roles) && (user.roles.includes('admin') || user.roles.includes('superadmin')));
+
+    if (!isAdmin) {
+      // Regular users can only switch between their approved roles
+      const userRoles = Array.isArray(user.roles) ? user.roles : [user.role || 'customer'];
+      if (!userRoles.includes(targetRole)) {
+        return res.status(403).json({
+          message: 'You can only switch to roles you have been approved for.'
+        });
+      }
+    }
+
+    // Valid roles list
+    const validRoles = ['customer', 'seller', 'marketer', 'delivery_agent', 'admin', 'superadmin',
+      'ops_manager', 'logistics_manager', 'finance_manager', 'warehouse_manager',
+      'pickup_station_manager', 'service_provider', 'fastfood_worker'];
+
+    // Normalize and validate target role
+    const normalizeRole = (r) => String(r || '').toLowerCase().replace(/[^a-z0-9_]/g, '');
+    const normalizedTarget = normalizeRole(targetRole);
+
+    if (!validRoles.includes(normalizedTarget)) {
+      return res.status(400).json({ message: `Invalid target role: ${targetRole}` });
+    }
+
+    // Special case: switching back to admin/superadmin clears activeRole
+    if (normalizedTarget === 'superadmin' || normalizedTarget === 'super_admin' || normalizedTarget === 'admin') {
+      user.activeRole = null;
+      await user.save();
+
+      const responseUser = sanitizeUserPayload(user.get({ plain: true }));
+      return res.json({
+        message: 'Switched back to admin role.',
+        user: responseUser,
+        activeRole: null,
+        effectiveRole: user.role
+      });
+    }
+
+    // For admins: Automatically add the role to their roles array if not present
+    // This allows admins to access any dashboard as their own account
+    if (isAdmin) {
+      let currentRoles = user.roles || [user.role || 'customer'];
+      if (!Array.isArray(currentRoles)) {
+        currentRoles = [user.role || 'customer'];
+      }
+
+      // Add the target role if not already present
+      if (!currentRoles.includes(normalizedTarget)) {
+        currentRoles = [...currentRoles, normalizedTarget];
+        user.roles = currentRoles;
+        console.log(`[switchRole] Admin ${user.email} granted ${normalizedTarget} role for dashboard access`);
+      }
+    }
+
+    // Set the active role
+    user.activeRole = normalizedTarget;
+    await user.save();
+
+    // Create audit notification
+    try {
+      await Notification.create({
+        userId: user.id,
+        title: 'Role Switch',
+        message: `You are now viewing the platform as: ${normalizedTarget}`,
+        type: 'info'
+      });
+    } catch (notifErr) {
+      console.error('Failed to create role switch notification:', notifErr);
+    }
+
+    const responseUser = sanitizeUserPayload(user.get({ plain: true }));
+    const privilegeNote = isAdmin
+      ? 'You retain all admin privileges.'
+      : 'Role switched successfully.';
+
+    res.json({
+      message: `Switched to ${normalizedTarget} role. ${privilegeNote}`,
+      user: responseUser,
+      activeRole: user.activeRole,
+      effectiveRole: User.getEffectiveRole(user)
+    });
+
+  } catch (err) {
+    console.error('Error in switchRole:', err);
+    next(err);
   }
 };
 
@@ -860,5 +1040,7 @@ module.exports = {
   verifyDashboardPassword,
   adminCreateUser,
   adminSearchUserForVerify,
-  adminForceVerify
+  adminForceVerify,
+  switchRole,
+  searchUsers // NEW: User search for worker assignment
 };

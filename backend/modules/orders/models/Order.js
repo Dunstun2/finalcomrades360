@@ -104,6 +104,8 @@ module.exports = (sequelize, DataTypes) => {
     cancelRequested: { type: DataTypes.BOOLEAN, defaultValue: false, comment: 'Whether a marketer or customer requested cancellation' },
     promoCode: { type: DataTypes.STRING, allowNull: true, comment: 'Promo code applied to the order' },
     discountAmount: { type: DataTypes.FLOAT, defaultValue: 0, comment: 'Amount discounted via promo code' },
+    voucherCode: { type: DataTypes.STRING, allowNull: true, comment: 'Voucher code redeemed for this order' },
+    voucherAmount: { type: DataTypes.FLOAT, defaultValue: 0, comment: 'Amount of order paid via voucher balance' },
     cashbackProcessed: { type: DataTypes.BOOLEAN, defaultValue: false, comment: 'Whether cashback has been processed for this order' },
     cashbackAmount: { type: DataTypes.FLOAT, defaultValue: 0, comment: 'Amount of cashback credited for this order' },
     // Payment verification fields for manual payment verification system

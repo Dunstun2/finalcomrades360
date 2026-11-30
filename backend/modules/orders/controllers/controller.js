@@ -7,7 +7,7 @@ try {
   cacheService = { delPattern: async () => {}, get: async () => null, set: async () => {}, del: async () => {} };
   console.warn('[orderController] cacheService not found, cache invalidation disabled:', e.message);
 }
-const { Product, User, Wallet, Transaction, Order, OrderItem, Commission, DeliveryAgentProfile, Cart, FastFood, Service, DeliveryTask, DeliveryCharge, Warehouse, PickupStation, FastFoodPickupPoint, PlatformConfig, Notification, HandoverCode, Batch, Payment, Otp } = require('../../../database/models.registry');
+const { Product, User, Wallet, Transaction, Order, OrderItem, Commission, DeliveryAgentProfile, Cart, FastFood, Service, DeliveryTask, DeliveryCharge, Warehouse, PickupStation, FastFoodPickupPoint, PlatformConfig, Notification, HandoverCode, Batch, Payment, Otp, Subscription, Plan } = require('../../../database/models.registry');
 
 const { calculateCommission: createCommissionRecords } = require('../../finance/controllers/commission.controller');
 const { isValidTransition, getValidTransitionsForOrder, autoCreateDeliveryTask } = require('./transition.controller');
@@ -24,6 +24,15 @@ const {
   notifyMarketerOrderPlaced,
   logNotify
 } = require('../../../utils/notificationHelpers');
+
+// FastFood Worker Notifier (notify assigned kitchen workers on new orders)
+let fastfoodWorkerNotifier;
+try {
+  fastfoodWorkerNotifier = require('../../../utils/fastfoodWorkerNotifier');
+} catch (e) {
+  fastfoodWorkerNotifier = { notifyFastFoodWorkersOnNewOrder: async () => {} };
+  console.warn('[orderController] fastfoodWorkerNotifier not found:', e.message);
+}
 const { Op } = require('sequelize');
 const bcrypt = require('bcryptjs');
 const { creditPending, revertPending } = require('../../../utils/walletHelpers');
@@ -401,7 +410,8 @@ const createOrderFromCart = async (req, res) => {
     paymentProofUrl,
     paymentId, // New field to link pre-initiated payment
     deliveryTimePreference, // New optional field
-    promoCode // Promo code logic
+    promoCode, // Promo code logic
+    voucherCode // Voucher credit logic
   } = req.body;
   
   // Safely extract userId - will be null for guest checkouts
@@ -874,6 +884,8 @@ const createOrderFromCart = async (req, res) => {
       deliveryInstructions: deliveryInstructions || req.body.specialInstructions || null,
       deliveryTimePreference: deliveryTimePreference || req.body.deliveryTimePreference || null,
       promoCode: appliedPromoCode, // Add promo code here
+      voucherCode: voucherCode ? String(voucherCode).trim().toUpperCase() : null,
+      voucherAmount: 0,
       batchId: sharedBatchId ? Number(sharedBatchId) : null,
       paymentProofUrl: paymentProofUrl || null
     }, { transaction: t });
@@ -917,7 +929,22 @@ const createOrderFromCart = async (req, res) => {
 
       let itemDeliveryFee = Number(cartItem.deliveryFee);
       if (cartItem.type === 'fastfood') {
-        itemDeliveryFee = Number(product?.deliveryFee || 0);
+        const prepType = String(product?.preparationType || '').toLowerCase();
+        const isReady = prepType === 'ready' || prepType === 'ready_to_order';
+        if (isReady) {
+          let systemRouteFee = 0;
+          try {
+            const routeFeesConfig = await PlatformConfig.findOne({ where: { key: 'delivery_route_fees' }, transaction: t });
+            if (routeFeesConfig) {
+              const routeFees = typeof routeFeesConfig.value === 'string' ? JSON.parse(routeFeesConfig.value) : routeFeesConfig.value;
+              systemRouteFee = Number(routeFees?.seller_to_customer?.fee || 0);
+            }
+          } catch (e) {}
+          itemDeliveryFee = systemRouteFee > 0 ? systemRouteFee : Number(product?.deliveryFee || 0);
+        } else {
+          // Made to order: unique per-item delivery fee set by admin
+          itemDeliveryFee = Number(product?.deliveryFee || 0);
+        }
       } else if (!Number.isFinite(itemDeliveryFee)) {
         const baseFee = Number(product?.deliveryFee || cartItem.deliveryFee || 0);
         itemDeliveryFee = Number(cartItem.quantity || 0) > 0 ? baseFee * Number(cartItem.quantity || 0) : baseFee;
@@ -1153,8 +1180,83 @@ const createOrderFromCart = async (req, res) => {
       }
     }
 
+    // Apply active subscription benefits (Free Delivery, Reduced Delivery Fee, Order/Meal Discounts)
+    let subscriptionDiscountAmount = 0;
+    if (effectiveUserId) {
+      try {
+        const { Subscription } = require('../../../database/models.registry');
+        const BenefitService = require('../../subscriptions/services/BenefitService');
+        const UsageService = require('../../subscriptions/services/UsageService');
+        const activeSub = await Subscription.findOne({
+          where: {
+            userId: effectiveUserId,
+            status: { [Op.in]: ['Active', 'Trial', 'Grace'] }
+          },
+          transaction: t
+        });
+
+        if (activeSub) {
+          // 1. Free Delivery Check
+          const freeDelivBenefit = await BenefitService.getActiveBenefit(activeSub, 'free_delivery');
+          if (freeDelivBenefit && orderDeliveryFee > 0) {
+            const remaining = await UsageService.getRemaining(activeSub.id, 'free_delivery', { transaction: t });
+            if (remaining > 0) {
+              const minSpend = parseFloat(freeDelivBenefit.value?.conditions?.minOrderValue || freeDelivBenefit.value?.minOrderValue || 0);
+              if (orderSubtotal >= minSpend) {
+                console.log(`🎁 Subscription benefit applied: Free Delivery for order #${orderNumber}`);
+                orderDeliveryFee = 0;
+                await UsageService.trackUsage(activeSub.id, 'free_delivery', 1, { transaction: t });
+              }
+            }
+          } else {
+            // 2. Reduced Delivery Fee Check
+            const reducedDelivBenefit = await BenefitService.getActiveBenefit(activeSub, 'reduced_delivery_fee');
+            if (reducedDelivBenefit && orderDeliveryFee > 0) {
+              const remaining = await UsageService.getRemaining(activeSub.id, 'reduced_delivery_fee', { transaction: t });
+              if (remaining > 0) {
+                const discountPct = parseFloat(reducedDelivBenefit.value?.discountPercent || reducedDelivBenefit.value?.percentage || 0);
+                if (discountPct > 0) {
+                  const feeDiscount = (orderDeliveryFee * discountPct) / 100;
+                  orderDeliveryFee = Math.max(0, orderDeliveryFee - feeDiscount);
+                  console.log(`🎁 Subscription benefit applied: ${discountPct}% off delivery fee for order #${orderNumber}`);
+                  await UsageService.trackUsage(activeSub.id, 'reduced_delivery_fee', 1, { transaction: t });
+                }
+              }
+            }
+          }
+
+          // 3. Order / Meal Discount Check (if not already promo-discounted)
+          const discountFeatureCode = isFastFoodOnly ? 'meal_discount' : 'disc';
+          let discountBenefit = await BenefitService.getActiveBenefit(activeSub, discountFeatureCode);
+          if (!discountBenefit && !isFastFoodOnly) {
+            discountBenefit = await BenefitService.getActiveBenefit(activeSub, 'order_discount');
+          }
+
+          if (discountBenefit && !appliedPromoObj) {
+            const remaining = await UsageService.getRemaining(activeSub.id, discountBenefit.featureCode, { transaction: t });
+            if (remaining > 0) {
+              const minSpend = parseFloat(discountBenefit.value?.conditions?.minOrderValue || discountBenefit.value?.minOrderValue || 0);
+              if (orderSubtotal >= minSpend) {
+                const discountPct = parseFloat(discountBenefit.value?.discountPercent || 0);
+                if (discountPct > 0) {
+                  let disc = (orderSubtotal * discountPct) / 100;
+                  const maxDisc = parseFloat(discountBenefit.value?.maxDiscount || 0);
+                  if (maxDisc > 0 && disc > maxDisc) disc = maxDisc;
+                  subscriptionDiscountAmount = disc;
+                  console.log(`🎁 Subscription benefit applied: ${discountPct}% order discount (KES ${disc}) for order #${orderNumber}`);
+                  await UsageService.trackUsage(activeSub.id, discountBenefit.featureCode, 1, { transaction: t });
+                }
+              }
+            }
+          }
+        }
+      } catch (subBenefitErr) {
+        console.warn('Could not apply subscription order benefits:', subBenefitErr.message);
+      }
+    }
+
     const preDiscountTotal = orderSubtotal + orderDeliveryFee;
-    let computedDiscountAmount = 0;
+    let computedDiscountAmount = subscriptionDiscountAmount;
     
     if (appliedPromoObj) {
       if (appliedPromoObj.minOrderValue && preDiscountTotal < appliedPromoObj.minOrderValue) {
@@ -1177,15 +1279,114 @@ const createOrderFromCart = async (req, res) => {
       await appliedPromoObj.save({ transaction: t });
     }
     
-    const orderTotal = preDiscountTotal - computedDiscountAmount;
+    const orderTotal = Math.max(0, preDiscountTotal - computedDiscountAmount);
+
+    // ── Voucher Credit Redemption ─────────────────────────────────────────────
+    let appliedVoucherCode = null;
+    let appliedVoucherAmount = 0;
+    let finalPayableTotal = orderTotal;
+
+    if (voucherCode) {
+      try {
+        const voucherService = require('../../vouchers/services/voucherService');
+        const orderScope = isFastFoodOnly ? 'fastfood' : 'products';
+        const vValidation = await voucherService.validateVoucherForCheckout(
+          voucherCode,
+          orderTotal,
+          orderScope,
+          effectiveUserId,
+          req.body.customerPhone
+        );
+
+        if (!vValidation.isValid) {
+          await t.rollback();
+          return res.status(400).json({ success: false, message: vValidation.error });
+        }
+
+        appliedVoucherCode = vValidation.voucher.code;
+        appliedVoucherAmount = Math.min(Number(vValidation.voucher.currentBalance), orderTotal);
+
+        await voucherService.deductBalance({
+          voucherId: vValidation.voucher.id,
+          amount: appliedVoucherAmount,
+          orderId: order.id,
+          orderNumber: order.orderNumber,
+          performedBy: effectiveUserId ? `User#${effectiveUserId}` : (req.body.customerPhone || 'Guest'),
+          transaction: t
+        });
+
+        finalPayableTotal = Math.max(0, Number((orderTotal - appliedVoucherAmount).toFixed(2)));
+        console.log(`🎟️ Voucher ${appliedVoucherCode} redeemed: -KES ${appliedVoucherAmount}. Remaining payable: KES ${finalPayableTotal}`);
+      } catch (vErr) {
+        await t.rollback();
+        return res.status(400).json({ success: false, message: vErr.message || 'Failed to process voucher.' });
+      }
+    }
+
+    const isFullyCoveredByVoucher = appliedVoucherAmount > 0 && finalPayableTotal === 0;
+
+    // ── Internal Wallet Payment Deduction ─────────────────────────────────────
+    let isWalletPaid = false;
+    if (paymentMethod === 'wallet' && finalPayableTotal > 0) {
+      if (!effectiveUserId) {
+        await t.rollback();
+        return res.status(400).json({
+          success: false,
+          code: 'AUTH_REQUIRED_FOR_WALLET',
+          message: 'Comrades360 Internal Wallet payment requires a logged-in account. Please log in or select another payment option.'
+        });
+      }
+
+      let userWallet = await Wallet.findOne({
+        where: { userId: effectiveUserId },
+        transaction: t,
+        lock: t.LOCK.UPDATE
+      });
+
+      const currentBalance = userWallet ? Number(userWallet.balance || 0) : 0;
+      if (currentBalance < finalPayableTotal) {
+        await t.rollback();
+        return res.status(400).json({
+          success: false,
+          code: 'INSUFFICIENT_WALLET_BALANCE',
+          message: `Insufficient internal wallet balance. Available: KES ${currentBalance.toLocaleString()}, Required: KES ${finalPayableTotal.toLocaleString()}. Please fund your wallet or choose another payment method.`
+        });
+      }
+
+      // Deduct payable amount from wallet
+      await userWallet.decrement({ balance: finalPayableTotal }, { transaction: t });
+
+      // Record completed debit transaction in customer wallet
+      await Transaction.create({
+        userId: effectiveUserId,
+        amount: finalPayableTotal,
+        type: 'debit',
+        status: 'completed',
+        description: `Payment for Order #${orderNumber} via Comrades360 Internal Wallet`,
+        orderId: order.id,
+        walletType: 'customer'
+      }, { transaction: t });
+
+      isWalletPaid = true;
+      console.log(`👛 Internal Wallet debited: -KES ${finalPayableTotal} for user ${effectiveUserId}. New balance: ${currentBalance - finalPayableTotal}`);
+    }
+
+    const isDirectlyPaid = isFullyCoveredByVoucher || isWalletPaid;
 
     await order.update({
-      total: orderTotal,
+      total: finalPayableTotal,
       deliveryFee: orderDeliveryFee,
       items: cartItems.length,
       paymentId: req.body.paymentId || null,
       totalCommission: totalOrderCommission,
-      discountAmount: computedDiscountAmount
+      discountAmount: computedDiscountAmount,
+      voucherCode: appliedVoucherCode,
+      voucherAmount: appliedVoucherAmount,
+      ...(isDirectlyPaid && {
+        paymentConfirmed: true,
+        paymentMethod: isFullyCoveredByVoucher ? 'voucher' : 'wallet',
+        status: isFastFoodOnly ? 'placed' : 'paid'
+      })
     }, { transaction: t });
 
     console.log('🚀 Step 8: Crediting seller pending wallets...');
@@ -1366,6 +1567,22 @@ const createOrderFromCart = async (req, res) => {
           // Pass the order and customer (even if null) to the helper which handles fallbacks
           notifyCustomerOrderPlaced(order, customer, cartItems.length, itemNames).catch(e => console.error('Customer notification failed:', e.message));
           
+          // Notify assigned FastFood kitchen workers (always attempt — notifier filters internally)
+          try {
+            const enrichedOrderItems = await OrderItem.findAll({
+              where: { orderId: order.id },
+              include: [
+                { model: FastFood, as: 'FastFood', required: false }
+              ]
+            });
+            // notifyFastFoodWorkersOnNewOrder bails early if no fastfood items found
+            fastfoodWorkerNotifier.notifyFastFoodWorkersOnNewOrder(order, enrichedOrderItems).catch(e =>
+              console.warn('[Workers Notif] Failed to notify fastfood workers:', e.message)
+            );
+          } catch (wErr) {
+            console.warn('[Workers Notif] Error resolving order items for worker notification:', wErr.message);
+          }
+          
           // NEW: Also notify the MARKETER who placed this order
           if (order.isMarketingOrder && order.marketerId) {
             logNotify(`📢 [Marketer Notif] Notifying marketer ID=${order.marketerId}`);
@@ -1483,7 +1700,7 @@ const myOrders = async (req, res) => {
       // tracked on the /customer/my-subscription page and are not real product orders.
       whereClause = {
         userId,
-        subscriptionId: { [Op.is]: null },
+        orderNumber: { [Op.notLike]: 'SUB-%' },
         [Op.or]: [
           { isMarketingOrder: false },
           { isMarketingOrder: true, marketerId: { [Op.ne]: userId } }
@@ -1505,7 +1722,14 @@ const myOrders = async (req, res) => {
           include: [{ model: User, as: 'deliveryAgent', attributes: ['id', 'name', 'phone', 'businessName'] }]
         },
         { model: Batch, as: 'batch', attributes: ['id', 'name', 'expectedDelivery'], required: false },
-        { model: User, as: 'marketer', attributes: ['id', 'name', 'phone', 'email'], required: false }
+        { model: User, as: 'marketer', attributes: ['id', 'name', 'phone', 'email'], required: false },
+        {
+          model: Subscription,
+          as: 'subscription',
+          attributes: ['id', 'planId'],
+          required: false,
+          include: [{ model: Plan, as: 'plan', attributes: ['id', 'name', 'type'] }]
+        }
       ],
       order: [
         ['createdAt', 'DESC'],
@@ -4560,6 +4784,29 @@ const cancelOrder = async (req, res) => {
         { status: 'cancelled', notes: `Cancelled: ${reason}` },
         { where: { orderId: order.id, status: { [Op.notIn]: ['delivered', 'completed', 'cancelled'] } }, transaction: t }
       );
+
+      // Restore Voucher Balance if order was paid with voucher
+      if (order.voucherCode && Number(order.voucherAmount) > 0) {
+        try {
+          const voucherService = require('../../vouchers/services/voucherService');
+          const { Voucher } = require('../../../database/models.registry');
+          const voucherRecord = await Voucher.findOne({ where: { code: order.voucherCode }, transaction: t });
+          if (voucherRecord) {
+            await voucherService.restoreBalance({
+              voucherId: voucherRecord.id,
+              amount: Number(order.voucherAmount),
+              orderId: order.id,
+              orderNumber: order.orderNumber,
+              notes: `Auto-restoration upon order cancellation: ${reason || 'Cancelled'}`,
+              performedBy: cancelledBy || (req.user?.role || 'system'),
+              transaction: t
+            });
+            console.log(`🎟️ [cancelOrder] Restored KES ${order.voucherAmount} to voucher ${order.voucherCode}`);
+          }
+        } catch (vErr) {
+          console.warn('[cancelOrder] Voucher restoration error:', vErr.message);
+        }
+      }
     }
 
     // Update Payments if any

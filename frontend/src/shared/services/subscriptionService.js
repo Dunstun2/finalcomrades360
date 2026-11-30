@@ -10,15 +10,15 @@ const subscriptionService = {
 
   // Enhanced subscription flow with validation and confirmation
   validateSubscriptionEligibility: async (planId, guestData = null) => {
-    const response = await api.post('/subscriptions/validate-eligibility', { 
-      planId, 
-      guestData 
+    const response = await api.post('/subscriptions/validate-eligibility', {
+      planId,
+      guestData
     });
     return response.data;
   },
 
   createSubscriptionPayment: async (planId, paymentMethod, guestData = null) => {
-    const response = await api.post('/subscriptions/create-payment', { 
+    const response = await api.post('/subscriptions/create-payment', {
       planId,
       paymentMethod,
       guestData
@@ -26,10 +26,12 @@ const subscriptionService = {
     return response.data;
   },
 
-  confirmSubscriptionPayment: async (paymentId, subscriptionData = null) => {
-    const response = await api.post('/subscriptions/confirm-payment', { 
+  confirmSubscriptionPayment: async (orderId, subscriptionData = null) => {
+    const paymentId = subscriptionData?.paymentId || subscriptionData?.paymentProofUrl;
+    const response = await api.post(`/subscriptions/confirm-payment/${orderId}`, {
+      orderId,
       paymentId,
-      subscriptionData
+      ...(subscriptionData || {})
     });
     return response.data;
   },
@@ -71,6 +73,16 @@ const subscriptionService = {
     return response.data;
   },
 
+  skipMealOccurrence: async (occurrenceId) => {
+    const response = await api.post(`/subscriptions/occurrences/${occurrenceId}/skip`);
+    return response.data;
+  },
+
+  rescheduleMealOccurrence: async (occurrenceId, data) => {
+    const response = await api.put(`/subscriptions/occurrences/${occurrenceId}/reschedule`, data);
+    return response.data;
+  },
+
   updateOccurrenceAddress: async (occurrenceId, deliveryAddress, pickupStationId = null) => {
     const payload = { deliveryAddress };
     if (pickupStationId) payload.pickupStationId = pickupStationId;
@@ -96,6 +108,11 @@ const subscriptionService = {
 
   adminManageOccurrence: async (occurrenceId, data) => {
     const response = await api.put(`/subscriptions/admin/occurrences/${occurrenceId}`, data);
+    return response.data;
+  },
+
+  adminGenerateOccurrences: async (data = {}) => {
+    const response = await api.post('/subscriptions/admin/occurrences/generate', data);
     return response.data;
   },
 
@@ -157,6 +174,46 @@ const subscriptionService = {
     return response.data;
   },
 
+  duplicateBenefitPackage: async (packageId, newName) => {
+    const response = await api.post(`/subscriptions/benefit-packages/${packageId}/duplicate`, { newName });
+    return response.data;
+  },
+
+  exportBenefitPackage: async (packageId) => {
+    const response = await api.get(`/subscriptions/benefit-packages/${packageId}/export`, {
+      responseType: 'blob'
+    });
+    return response.data;
+  },
+
+  importBenefitPackage: async (packageData) => {
+    const response = await api.post('/subscriptions/benefit-packages/import', { packageData });
+    return response.data;
+  },
+
+  // Benefit Templates
+  getBenefitTemplates: async (type = null) => {
+    const params = type ? { type } : {};
+    const response = await api.get('/subscriptions/benefit-templates', { params });
+    return response.data;
+  },
+
+  applyBenefitTemplate: async (templateId, customizations = null) => {
+    const response = await api.post('/subscriptions/benefit-templates/apply', {
+      templateId,
+      customizations
+    });
+    return response.data;
+  },
+
+  validateBenefits: async (benefits, type = null) => {
+    const response = await api.post('/subscriptions/benefits/validate', {
+      benefits,
+      type
+    });
+    return response.data;
+  },
+
   // --- CUSTOMER-FACING ENDPOINTS ---
   getAvailablePackages: async () => {
     const response = await api.get('/subscriptions/benefit-packages/available');
@@ -170,6 +227,14 @@ const subscriptionService = {
 
   getSubscriptionBenefits: async (subscriptionId) => {
     const response = await api.get(`/subscriptions/${subscriptionId}/benefits`);
+    // API returns { subscriptionId, planName, status, benefits: [...] }
+    // Extract the benefits array; fall back to empty array if not present
+    const data = response.data;
+    return Array.isArray(data) ? data : (data?.benefits || []);
+  },
+
+  getSubscriptionInvoices: async (subscriptionId) => {
+    const response = await api.get(`/subscriptions/admin/${subscriptionId}/invoices`);
     return response.data;
   }
 };

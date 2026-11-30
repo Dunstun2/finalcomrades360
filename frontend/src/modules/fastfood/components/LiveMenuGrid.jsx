@@ -5,7 +5,7 @@ import FastFoodCard from '@/modules/fastfood/components/FastFoodCard';
 import { useCategories } from '@/contexts/CategoriesContext';
 import { fastFoodService } from '@/modules/fastfood/services/fastFoodService';
 
-const LiveMenuGrid = ({ items = [], searchTerm = "", navigate }) => {
+const LiveMenuGrid = ({ items = [], searchTerm = "", navigate, counts = null }) => {
     const [selectedCategory, setSelectedCategory] = useState('all');
     const [isCategoryDropdownOpen, setIsCategoryDropdownOpen] = useState(false);
     const { categories } = useCategories();
@@ -31,7 +31,7 @@ const LiveMenuGrid = ({ items = [], searchTerm = "", navigate }) => {
             const status = item.status?.toLowerCase();
             const reviewStatus = item.reviewStatus?.toLowerCase();
             const isApproved = item.approved || status === 'approved' || status === 'active' || reviewStatus === 'approved' || reviewStatus === 'active';
-            
+
             if (!item.isActive || !isApproved) return false;
 
             const matchesCategory = selectedCategory === 'all' ||
@@ -68,43 +68,40 @@ const LiveMenuGrid = ({ items = [], searchTerm = "", navigate }) => {
                 <button
                     type="button"
                     onClick={() => setPrepFilter('all')}
-                    className={`hidden sm:flex w-full py-2 px-2 rounded-xl text-xs sm:text-sm font-bold transition-all shadow-sm items-center justify-center text-center ${
-                        prepFilter === 'all'
+                    className={`hidden sm:flex w-full py-2 px-2 rounded-xl text-xs sm:text-sm font-bold transition-all shadow-sm items-center justify-center text-center ${prepFilter === 'all'
                             ? 'bg-gray-900 text-white shadow-md'
                             : 'bg-white text-gray-700 hover:bg-gray-100 border border-gray-200'
-                    }`}
+                        }`}
                 >
-                    <span>All Meals ({filteredItems.length})</span>
+                    <span>All Meals ({counts?.total ?? filteredItems.length})</span>
                 </button>
 
                 {/* Ready to Eat - Full words */}
                 <button
                     type="button"
                     onClick={() => setPrepFilter(prepFilter === 'ready' ? 'all' : 'ready')}
-                    className={`w-full py-2 px-1.5 sm:px-2 rounded-xl text-[11px] sm:text-xs font-bold transition-all shadow-sm flex items-center justify-center gap-1 text-center ${
-                        prepFilter === 'ready'
+                    className={`w-full py-2 px-1.5 sm:px-2 rounded-xl text-[11px] sm:text-xs font-bold transition-all shadow-sm flex items-center justify-center gap-1 text-center ${prepFilter === 'ready'
                             ? 'bg-emerald-600 text-white shadow-md shadow-emerald-200'
                             : 'bg-emerald-50 text-emerald-800 hover:bg-emerald-100 border border-emerald-200/80'
-                    }`}
+                        }`}
                     title={prepFilter === 'ready' ? 'Click to show all meals' : 'Filter by Ready to Eat'}
                 >
                     <span className="shrink-0 text-xs sm:text-sm">⚡</span>
-                    <span className="whitespace-nowrap">Ready to Eat ({readyItems.length})</span>
+                    <span className="whitespace-nowrap">Ready to Eat ({counts?.ready ?? readyItems.length})</span>
                 </button>
 
                 {/* Prepared on Order - Full words */}
                 <button
                     type="button"
                     onClick={() => setPrepFilter(prepFilter === 'made_to_order' ? 'all' : 'made_to_order')}
-                    className={`w-full py-2 px-1.5 sm:px-2 rounded-xl text-[11px] sm:text-xs font-bold transition-all shadow-sm flex items-center justify-center gap-1 text-center ${
-                        prepFilter === 'made_to_order'
+                    className={`w-full py-2 px-1.5 sm:px-2 rounded-xl text-[11px] sm:text-xs font-bold transition-all shadow-sm flex items-center justify-center gap-1 text-center ${prepFilter === 'made_to_order'
                             ? 'bg-orange-600 text-white shadow-md shadow-orange-200'
                             : 'bg-orange-50 text-orange-800 hover:bg-orange-100 border border-orange-200/80'
-                    }`}
+                        }`}
                     title={prepFilter === 'made_to_order' ? 'Click to show all meals' : 'Filter by Prepared on Order'}
                 >
                     <span className="shrink-0 text-xs sm:text-sm">👨‍🍳</span>
-                    <span className="whitespace-nowrap">Prepared on Order ({madeToOrderItems.length})</span>
+                    <span className="whitespace-nowrap">Prepared on Order ({counts?.madeToOrder ?? madeToOrderItems.length})</span>
                 </button>
             </div>
 
@@ -116,7 +113,7 @@ const LiveMenuGrid = ({ items = [], searchTerm = "", navigate }) => {
                         onClick={() => setPrepFilter('all')}
                         className="text-[11px] font-bold text-gray-600 hover:text-gray-900 bg-white hover:bg-gray-100 px-3 py-1 rounded-full flex items-center gap-1 transition-all shadow-sm border border-gray-200"
                     >
-                        <span>✕ Show all meals ({filteredItems.length})</span>
+                        <span>✕ Show all meals ({counts?.total ?? filteredItems.length})</span>
                     </button>
                 </div>
             )}
@@ -154,11 +151,10 @@ const LiveMenuGrid = ({ items = [], searchTerm = "", navigate }) => {
                                     setSelectedCategory('all');
                                     setIsCategoryDropdownOpen(false);
                                 }}
-                                className={`w-full flex items-center justify-between px-4 py-2.5 text-xs font-bold transition-colors ${
-                                    selectedCategory === 'all'
+                                className={`w-full flex items-center justify-between px-4 py-2.5 text-xs font-bold transition-colors ${selectedCategory === 'all'
                                         ? 'bg-orange-50 text-orange-600'
                                         : 'text-gray-700 hover:bg-gray-50'
-                                }`}
+                                    }`}
                             >
                                 <span className="flex items-center gap-2">
                                     <span>🍽️</span>
@@ -174,11 +170,10 @@ const LiveMenuGrid = ({ items = [], searchTerm = "", navigate }) => {
                                         setSelectedCategory(sub.name);
                                         setIsCategoryDropdownOpen(false);
                                     }}
-                                    className={`w-full flex items-center justify-between px-4 py-2.5 text-xs font-bold transition-colors ${
-                                        selectedCategory === sub.name
+                                    className={`w-full flex items-center justify-between px-4 py-2.5 text-xs font-bold transition-colors ${selectedCategory === sub.name
                                             ? 'bg-orange-50 text-orange-600'
                                             : 'text-gray-700 hover:bg-gray-50'
-                                    }`}
+                                        }`}
                                 >
                                     <span className="flex items-center gap-2">
                                         {sub.emoji && <span>{sub.emoji}</span>}
@@ -262,8 +257,12 @@ const LiveMenuGrid = ({ items = [], searchTerm = "", navigate }) => {
                                         <div>
                                             <div className="flex items-center gap-2 flex-wrap">
                                                 <h3 className="text-base sm:text-lg font-bold text-gray-900">Prepared on Order</h3>
-                                                <span className="text-[10px] sm:text-xs font-bold text-orange-700 bg-orange-100 px-2.5 py-0.5 rounded-full border border-orange-200 whitespace-nowrap">
-                                                    fresh kitchen ({madeToOrderItems.length})
+                                                <span className="text-[10px] sm:text-xs font-bold text-orange-700 bg-orange-100 px-2.5 py-0.5 rounded-full border border-orange-200 whitespace-nowrap flex items-center gap-1">
+                                                    <span className="relative flex h-1.5 w-1.5">
+                                                        <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-orange-400 opacity-75"></span>
+                                                        <span className="relative inline-flex rounded-full h-1.5 w-1.5 bg-orange-500"></span>
+                                                    </span>
+                                                    made fresh ({madeToOrderItems.length})
                                                 </span>
                                             </div>
                                             <p className="text-[11px] text-gray-500">Prepared fresh once ordered with estimated cooking time</p>

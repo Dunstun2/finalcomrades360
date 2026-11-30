@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Test SessionStorage</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            max-width: 800px;
+            margin: 50px auto;
+            padding: 20px;
+            background: #f5f5f5;
+        }
+        .container {
+            background: white;
+            padding: 30px;
+            border-radius: 10px;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+        }
+        button {
+            padding: 12px 24px;
+            margin: 10px 5px;
+            border: none;
+            border-radius: 5px;
+            cursor: pointer;
+            font-weight: bold;
+        }
+        .btn-set {
+            background: #10b981;
+            color: white;
+        }
+        .btn-check {
+            background: #3b82f6;
+            color: white;
+        }
+        .btn-clear {
+            background: #ef4444;
+            color: white;
+        }
+        .btn-nav {
+            background: #8b5cf6;
+            color: white;
+        }
+        .output {
+            background: #1e293b;
+            color: #10b981;
+            padding: 20px;
+            border-radius: 5px;
+            font-family: 'Courier New', monospace;
+            margin-top: 20px;
+            white-space: pre-wrap;
+            min-height: 100px;
+        }
+        h1 {
+            color: #1e293b;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>🧪 SessionStorage Test</h1>
+        <p>Test if sessionStorage is working for voucher auto-apply</p>
+        
+        <div>
+            <button class="btn-set" onclick="setFlags()">1. Set Voucher Flags</button>
+            <button class="btn-check" onclick="checkFlags()">2. Check Flags</button>
+            <button class="btn-clear" onclick="clearFlags()">3. Clear Flags</button>
+            <button class="btn-nav" onclick="goToCheckout()">4. Navigate to Checkout</button>
+        </div>
+        
+        <div class="output" id="output">
+Click buttons above to test sessionStorage...
+        </div>
+    </div>
+
+    <script>
+        const output = document.getElementById('output');
+
+        function log(message, data) {
+            const timestamp = new Date().toLocaleTimeString();
+            let text = `[${timestamp}] ${message}`;
+            if (data) {
+                text += '\n' + JSON.stringify(data, null, 2);
+            }
+            output.textContent = text + '\n\n' + output.textContent;
+        }
+
+        function setFlags() {
+            try {
+                sessionStorage.setItem('autoApplyVoucher', 'true');
+                sessionStorage.setItem('pendingVoucherCode', 'COM-VIP-J5BL-HE3M');
+                sessionStorage.setItem('preferredPaymentMethod', 'voucher');
+                log('✅ Flags set successfully', {
+                    autoApplyVoucher: sessionStorage.getItem('autoApplyVoucher'),
+                    pendingVoucherCode: sessionStorage.getItem('pendingVoucherCode'),
+                    preferredPaymentMethod: sessionStorage.getItem('preferredPaymentMethod')
+                });
+            } catch (error) {
+                log('❌ Error setting flags', { error: error.message });
+            }
+        }
+
+        function checkFlags() {
+            try {
+                const flags = {
+                    autoApplyVoucher: sessionStorage.getItem('autoApplyVoucher'),
+                    pendingVoucherCode: sessionStorage.getItem('pendingVoucherCode'),
+                    preferredPaymentMethod: sessionStorage.getItem('preferredPaymentMethod')
+                };
+                
+                const allSet = flags.autoApplyVoucher && flags.pendingVoucherCode && flags.preferredPaymentMethod;
+                
+                if (allSet) {
+                    log('✅ All flags are set', flags);
+                } else {
+                    log('⚠️ Some flags are missing', flags);
+                }
+            } catch (error) {
+                log('❌ Error checking flags', { error: error.message });
+            }
+        }
+
+        function clearFlags() {
+            try {
+                sessionStorage.removeItem('autoApplyVoucher');
+                sessionStorage.removeItem('pendingVoucherCode');
+                sessionStorage.removeItem('preferredPaymentMethod');
+                log('🗑️ Flags cleared', {
+                    autoApplyVoucher: sessionStorage.getItem('autoApplyVoucher'),
+                    pendingVoucherCode: sessionStorage.getItem('pendingVoucherCode'),
+                    preferredPaymentMethod: sessionStorage.getItem('preferredPaymentMethod')
+                });
+            } catch (error) {
+                log('❌ Error clearing flags', { error: error.message });
+            }
+        }
+
+        function goToCheckout() {
+            checkFlags();
+            log('🚀 Navigating to checkout in 2 seconds...');
+            setTimeout(() => {
+                window.location.href = '/checkout?scope=products';
+            }, 2000);
+        }
+
+        // Check on page load
+        window.addEventListener('load', () => {
+            log('🔍 Page loaded, checking existing flags...');
+            checkFlags();
+        });
+    </script>
+</body>
+</html>

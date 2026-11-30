@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { FaBox, FaTruck, FaCheckCircle, FaClock, FaMapMarkerAlt, FaCreditCard, FaEye, FaTimes, FaEdit, FaMotorcycle, FaStore, FaHistory, FaUndo, FaUserTie } from 'react-icons/fa';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import api from '@/shared/services/api';
 import { getSocket, joinUserRoom } from '@/shared/services/socket';
 import { useAuth } from '@/contexts/AuthContext';
@@ -16,9 +16,10 @@ const computeOrderTotals = (order) => {
       const t = computeOrderTotals(o);
       acc.itemsTotal += t.itemsTotal;
       acc.deliveryTotal += t.deliveryTotal;
+      acc.voucherTotal += t.voucherTotal;
       acc.orderTotal += t.orderTotal;
       return acc;
-    }, { itemsTotal: 0, deliveryTotal: 0, orderTotal: 0 });
+    }, { itemsTotal: 0, deliveryTotal: 0, voucherTotal: 0, orderTotal: 0 });
     return totals;
   }
 
@@ -31,8 +32,9 @@ const computeOrderTotals = (order) => {
     ? Number(order.deliveryFee)
     : itemDeliveryFeeSum;
 
-  const orderTotal = order.total || (itemsTotal + deliveryTotal);
-  return { itemsTotal, deliveryTotal, orderTotal };
+  const voucherTotal = Number(order.voucherAmount || 0);
+  const orderTotal = order.total != null ? Number(order.total) : (itemsTotal + deliveryTotal - voucherTotal);
+  return { itemsTotal, deliveryTotal, voucherTotal, orderTotal };
 };
 
 const hasActiveFinalCustomerTask = (order) => {
@@ -47,6 +49,7 @@ const hasActiveFinalCustomerTask = (order) => {
 export default function CustomerOrders() {
   const { user } = useAuth();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const [orders, setOrders] = useState([]);
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState('all');
@@ -272,6 +275,10 @@ export default function CustomerOrders() {
           }
           groupedMap[order.checkoutGroupId].orders.push(order);
           groupedMap[order.checkoutGroupId].total += Number(order.total || 0);
+          if (order.voucherCode) {
+            groupedMap[order.checkoutGroupId].voucherCode = order.voucherCode;
+            groupedMap[order.checkoutGroupId].voucherAmount = (groupedMap[order.checkoutGroupId].voucherAmount || 0) + Number(order.voucherAmount || 0);
+          }
 
           // Status aggregation logic
           // If all orders in group have same status, use it
@@ -306,6 +313,18 @@ export default function CustomerOrders() {
 
       const finalOrders = [...Object.values(groupedMap), ...standalone].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
       setOrders(finalOrders);
+
+      const targetOrderNumber = searchParams.get('orderNumber');
+      if (targetOrderNumber) {
+        const matched = finalOrders.find(o => 
+          o.orderNumber === targetOrderNumber || 
+          String(o.id) === targetOrderNumber ||
+          (o.isGroup && o.orders?.some(subO => subO.orderNumber === targetOrderNumber || String(subO.id) === targetOrderNumber))
+        );
+        if (matched) {
+          setSelectedOrder(matched);
+        }
+      }
     } catch (error) {
       console.error('❌ Failed to load orders:', error);
     } finally {
@@ -496,6 +515,7 @@ export default function CustomerOrders() {
           {filteredOrders.map((order) => {
             const statusInfo = getStatusInfo(order);
             const StatusIcon = statusInfo.icon || FaClock;
+            const isMealSub = Boolean(order.orderNumber?.startsWith('MEAL-') || order.paymentType === 'subscription' || order.subscriptionId);
 
             return (
               <div key={order.id} className="card overflow-hidden">
@@ -508,9 +528,16 @@ export default function CustomerOrders() {
                       </div>
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center gap-2 mb-0.5">
-                          <button className="text-sm sm:text-base font-black text-blue-900 group-hover:text-blue-600 transition-colors uppercase tracking-tight">
-                            Order #{order.orderNumber}
-                          </button>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <button className="text-sm sm:text-base font-black text-blue-900 group-hover:text-blue-600 transition-colors uppercase tracking-tight">
+                              Order #{order.orderNumber}
+                            </button>
+                            {isMealSub && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9px] sm:text-[10px] font-black uppercase tracking-tight bg-emerald-100 text-emerald-800 border border-emerald-300 shadow-xs">
+                                {`🍱 Meal Plan ${order.deliveryTimePreference ? '• ' + order.deliveryTimePreference : ''}`}
+                              </span>
+                            )}
+                          </div>
                           {/* Track Order button for eligible statuses */}
                           {!['cancelled', 'failed', 'returned', 'delivered', 'completed'].includes(String(order.status || '').toLowerCase()) && (
                             <button
@@ -526,7 +553,13 @@ export default function CustomerOrders() {
                         </div>
                         <div className="flex items-center gap-2 mt-1">
                           <p className="text-[10px] sm:text-xs text-gray-500 font-bold uppercase tracking-wider">
-                            {formatDate(order.createdAt)}
+                            {order.estimatedDelivery ? (
+                              <span className="text-blue-700 font-bold">
+                                📅 Delivery: {new Date(order.estimatedDelivery).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })}{order.deliveryTimePreference ? ` · ${order.deliveryTimePreference}` : ''}
+                              </span>
+                            ) : (
+                              formatDate(order.createdAt)
+                            )}
                           </p>
                           {(order.isMarketingOrder || order.marketerId) && (
                             <span className="flex items-center gap-0.5 px-1.5 py-0.5 bg-blue-50 text-blue-600 text-[8px] sm:text-[9px] font-black uppercase rounded-md border border-blue-100 shadow-sm">
@@ -543,10 +576,12 @@ export default function CustomerOrders() {
                         {statusInfo.label || order.status.replace('_', ' ').toUpperCase()}
                       </div>
                       <div className="flex flex-col items-end">
-                        <p className="text-base sm:text-xl font-black text-gray-900 tracking-tight">
-                          {formatPrice(order.total)}
+                        <p className={"text-base sm:text-xl font-black tracking-tight " + (isMealSub ? "text-emerald-700" : "text-gray-900")}>
+                          {isMealSub ? 'Plan Covered' : formatPrice(order.total)}
                         </p>
-                        <p className="text-[8px] sm:text-[10px] text-gray-400 font-bold uppercase tracking-widest sm:hidden">Total Amount</p>
+                        <p className="text-[8px] sm:text-[10px] text-gray-400 font-bold uppercase tracking-widest sm:hidden">
+                          {isMealSub ? 'Prepaid Subscription' : 'Total Amount'}
+                        </p>
                       </div>
                     </div>
                   </div>
@@ -555,6 +590,41 @@ export default function CustomerOrders() {
                 {/* Expanded Order Details */}
                 {selectedOrder?.id === order.id && (
                   <>
+                    {/* Meal Subscription Notice Banner */}
+                    {isMealSub && (
+                      <div className="mx-3 mt-4 sm:mx-6 p-3.5 bg-gradient-to-r from-emerald-50 via-teal-50 to-emerald-50 border border-emerald-200 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
+                        <div className="flex items-center gap-3">
+                          <span className="text-2xl p-2 bg-emerald-100/70 rounded-xl">🍱</span>
+                          <div>
+                            <div className="flex items-center gap-2">
+                              <p className="text-xs font-black text-emerald-950 uppercase tracking-tight">
+                                Scheduled Subscription Meal
+                              </p>
+                              {order.deliveryNotes && (
+                                <span className="text-[9px] font-bold bg-emerald-200/80 text-emerald-900 px-2 py-0.5 rounded-full">
+                                  {order.deliveryNotes}
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-[11px] text-emerald-800 font-medium mt-0.5">
+                              This order is part of your meal plan timetable. Fully covered and prepaid upfront.
+                              {order.subscription?.plan?.name ? ' Plan: ' + order.subscription.plan.name : ''}
+                            </p>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            navigate('/customer/subscriptions');
+                          }}
+                          className="self-start sm:self-center px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl shadow-xs transition-colors whitespace-nowrap"
+                        >
+                          View Subscription ➔
+                        </button>
+                      </div>
+                    )}
+
                     {/* Order Actions */}
                     <div className="px-3 py-4 sm:px-6 sm:py-5 bg-blue-50/50 border-b border-gray-100">
                       <div className="flex flex-col gap-4">
@@ -639,7 +709,11 @@ export default function CustomerOrders() {
                             )}
                           </div>
                           <div className="text-[9px] sm:text-[10px] text-gray-400 font-bold uppercase tracking-widest text-right">
-                            Placed {formatDate(order.createdAt)}
+                            {order.estimatedDelivery ? (
+                              <span className="text-blue-700 font-bold">Delivery: {new Date(order.estimatedDelivery).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })}</span>
+                            ) : (
+                              `Placed ${formatDate(order.createdAt)}`
+                            )}
                           </div>
                         </div>
                       </div>
@@ -736,6 +810,16 @@ export default function CustomerOrders() {
                               <span className="text-gray-400 font-medium">Method</span>
                               <span className="font-black text-gray-900 uppercase">{order.paymentMethod}</span>
                             </div>
+
+                            {(order.voucherCode || (order.isGroup && order.orders.some(o => o.voucherCode))) && (
+                              <div className="flex justify-between items-center pt-1 border-t border-gray-100 text-emerald-700">
+                                <span className="text-gray-500 font-medium">Voucher Paid</span>
+                                <span className="font-bold">
+                                  {order.voucherCode || order.orders?.find(o => o.voucherCode)?.voucherCode}: -{formatPrice(order.voucherAmount || order.orders?.reduce((s, o) => s + (Number(o.voucherAmount) || 0), 0))}
+                                </span>
+                              </div>
+                            )}
+
                             {(() => {
                               const paymentSettled = order.isGroup
                                 ? order.orders.every((o) => Boolean(o.paymentConfirmed)) ||
@@ -747,13 +831,17 @@ export default function CustomerOrders() {
                                   (order.paymentType === 'cash_on_delivery' &&
                                     ['delivered', 'completed'].includes(String(order.status || '').toLowerCase()));
 
+                              const hasVoucher = Boolean(order.voucherCode || (order.isGroup && order.orders.some(o => o.voucherCode)));
+
                               return (
-                            <div className="flex justify-between items-center pt-1 border-t border-gray-100">
-                              <span className="text-gray-400 font-medium">Status</span>
-                              <span className={`px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-tighter ${paymentSettled ? 'bg-emerald-50 text-emerald-600' : 'bg-orange-50 text-orange-600'}`}>
-                                {paymentSettled ? 'Paid' : 'Pending'}
-                              </span>
-                            </div>
+                                <div className="flex justify-between items-center pt-1 border-t border-gray-100">
+                                  <span className="text-gray-400 font-medium">Payment Status</span>
+                                  <span className={`px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-tighter ${paymentSettled ? 'bg-emerald-50 text-emerald-600' : 'bg-orange-50 text-orange-600'}`}>
+                                    {paymentSettled
+                                      ? (hasVoucher ? 'Fully Paid (Voucher + Prepay)' : 'Paid')
+                                      : (hasVoucher ? `Partially Paid (Voucher) • ${formatPrice(order.total)} Due on Delivery` : 'Pending on Delivery')}
+                                  </span>
+                                </div>
                               );
                             })()}
                           </div>
@@ -885,8 +973,20 @@ export default function CustomerOrders() {
                                     <span className="text-green-600 font-medium">Free</span>
                                   )}
                                 </div>
+                                {((order.voucherAmount && Number(order.voucherAmount) > 0) || (voucherTotal > 0)) && (
+                                  <div className="flex justify-between items-center text-sm text-emerald-700 font-bold bg-emerald-50 px-2 py-1 rounded">
+                                    <span>🎟️ Voucher Paid ({order.voucherCode || 'Voucher Credit'})</span>
+                                    <span>-{formatPrice(order.voucherAmount || voucherTotal)}</span>
+                                  </div>
+                                )}
                                 <div className="flex justify-between items-center pt-2 border-t border-gray-200">
-                                  <span className="font-semibold text-gray-900">Order Total</span>
+                                  <span className="font-semibold text-gray-900">
+                                    {order.paymentConfirmed
+                                      ? 'Total Paid'
+                                      : (order.voucherCode || voucherTotal > 0)
+                                        ? 'Remaining Balance Due'
+                                        : 'Order Total'}
+                                  </span>
                                   <span className="font-bold text-gray-900 text-base">{formatPrice(orderTotal)}</span>
                                 </div>
                               </div>

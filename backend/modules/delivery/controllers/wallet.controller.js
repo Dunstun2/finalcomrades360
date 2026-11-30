@@ -1,14 +1,13 @@
 const { Wallet, Transaction, PlatformConfig, Order, OrderItem, DeliveryTask, User, Product, FastFood, Service } = require('../../../database/models.registry');
+const { getUserRoleBalances } = require('../../../utils/walletHelpers');
 
 const getDeliveryWallet = async (req, res) => {
     try {
         const userId = req.user.id;
 
-        // Get or create wallet
-        let wallet = await Wallet.findOne({ where: { userId } });
-        if (!wallet) {
-            wallet = await Wallet.create({ userId, balance: 0, pendingBalance: 0, successBalance: 0 });
-        }
+        // Get isolated role balances to avoid cross-role contamination
+        const roleData = await getUserRoleBalances(userId);
+        const deliverySummary = roleData.roles['delivery_agent'] || { withdrawable: 0, pending: 0, success: 0, credited: 0, debited: 0 };
 
         // Get settings
         const config = await PlatformConfig.findOne({ where: { key: 'delivery_fee_agent_share' } });
@@ -58,9 +57,12 @@ const getDeliveryWallet = async (req, res) => {
         } catch (e) { /* use default */ }
 
         res.json({
-            balance: wallet.balance || 0,
-            pendingBalance: wallet.pendingBalance || 0,
-            successBalance: wallet.successBalance || 0,
+            balance: deliverySummary.withdrawable,
+            pendingBalance: deliverySummary.pending,
+            successBalance: deliverySummary.success,
+            totalEarned: deliverySummary.credited,
+            totalWithdrawn: deliverySummary.debited,
+            totalAccountBalance: roleData.totalSpendableBalance,
             autoPayoutEnabled,
             minPayout,
             transactions: transactions.map(tx => {

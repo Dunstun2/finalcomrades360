@@ -6,7 +6,7 @@
  * - Packages: Can only be deleted if not used by any plan
  */
 
-const { Plan, Subscription, BenefitPackage, PlanBenefit, PackageBenefit, sequelize } = require('../../../database/models.registry');
+const { Plan, Subscription, BenefitPackage, Benefit, sequelize } = require('../../../database/models.registry');
 
 class DeletionController {
   /**
@@ -59,7 +59,7 @@ class DeletionController {
       // Safe to delete
       await sequelize.transaction(async (t) => {
         // Delete plan benefits (cascade)
-        await PlanBenefit.destroy({ where: { planId: id }, transaction: t });
+        await Benefit.destroy({ where: { planId: id }, transaction: t });
 
         // Delete the plan
         await plan.destroy({ transaction: t });
@@ -130,7 +130,7 @@ class DeletionController {
           );
 
           // Delete package benefits (cascade)
-          await PackageBenefit.destroy({ where: { packageId: id }, transaction: t });
+          await Benefit.destroy({ where: { packageId: id }, transaction: t });
 
           // Delete the package
           await pkg.destroy({ transaction: t });
@@ -147,7 +147,7 @@ class DeletionController {
       // No plans using it - safe to delete
       await sequelize.transaction(async (t) => {
         // Delete package benefits (cascade)
-        await PackageBenefit.destroy({ where: { packageId: id }, transaction: t });
+        await Benefit.destroy({ where: { packageId: id }, transaction: t });
 
         // Delete the package
         await pkg.destroy({ transaction: t });

@@ -227,10 +227,135 @@ const calculateWithdrawalFee = (amount, settings) => {
     return lastTier ? parseFloat(lastTier.fee) || 0 : 0;
 };
 
+/**
+ * Calculates isolated balances per role and overall spendable balance for a user.
+ * Prevents cross-role contamination where one role's pending/clearing/withdrawable
+ * balance leaks into another role's dashboard.
+ */
+const getUserRoleBalances = async (userId, transaction = null) => {
+    const roles = ['customer', 'seller', 'marketer', 'delivery_agent', 'service_provider', 'station_manager'];
+    
+    let wallet = await Wallet.findOne({ 
+        where: { userId }, 
+        transaction,
+        lock: transaction ? transaction.LOCK.UPDATE : false 
+    });
+    if (!wallet) {
+        wallet = await Wallet.create({ userId, balance: 0, pendingBalance: 0, successBalance: 0 }, { transaction });
+    }
+
+    const txs = await Transaction.findAll({
+        where: { userId },
+        transaction,
+        raw: true
+    });
+
+    const summary = {};
+    for (const r of roles) {
+        summary[r] = { credited: 0, debited: 0, withdrawable: 0, pending: 0, success: 0 };
+    }
+    summary['unassigned'] = { credited: 0, debited: 0, withdrawable: 0, pending: 0, success: 0 };
+
+    for (const tx of txs) {
+        const roleKey = tx.walletType && summary[tx.walletType] ? tx.walletType : 'unassigned';
+        const amt = Number(tx.amount) || 0;
+        if (tx.type === 'credit') {
+            if (tx.status === 'completed') summary[roleKey].credited += amt;
+            else if (tx.status === 'pending') summary[roleKey].pending += amt;
+            else if (tx.status === 'success') summary[roleKey].success += amt;
+        } else if (tx.type === 'debit') {
+            if (tx.status === 'completed' || tx.status === 'pending') {
+                summary[roleKey].debited += amt;
+            }
+        }
+    }
+
+    for (const k of Object.keys(summary)) {
+        summary[k].withdrawable = Math.max(0, Number((summary[k].credited - summary[k].debited).toFixed(2)));
+        summary[k].pending = Number(summary[k].pending.toFixed(2));
+        summary[k].success = Number(summary[k].success.toFixed(2));
+        summary[k].credited = Number(summary[k].credited.toFixed(2));
+        summary[k].debited = Number(summary[k].debited.toFixed(2));
+    }
+
+    return {
+        walletRecord: wallet,
+        totalSpendableBalance: wallet.balance || 0,
+        totalPendingBalance: wallet.pendingBalance || 0,
+        totalSuccessBalance: wallet.successBalance || 0,
+        roles: summary
+    };
+};
+
+/**
+ * Allows a user to allocate/transfer money they generated as a seller, marketer, 
+ * or delivery agent into their customer shopping balance.
+ */
+const transferEarningsToCustomerWallet = async (userId, sourceRole, amount, note = '') => {
+    if (!amount || Number(amount) <= 0) {
+        throw new Error('Transfer amount must be greater than 0');
+    }
+    const transferAmount = Number(amount);
+
+    const t = await sequelize.transaction();
+    try {
+        const roleData = await getUserRoleBalances(userId, t);
+        const sourceRoleSummary = roleData.roles[sourceRole];
+
+        if (!sourceRoleSummary) {
+            await t.rollback();
+            throw new Error(`Invalid source role: ${sourceRole}`);
+        }
+
+        if (sourceRoleSummary.withdrawable < transferAmount) {
+            await t.rollback();
+            throw new Error(`Insufficient available earnings in ${sourceRole.replace('_', ' ')}. Available: KES ${sourceRoleSummary.withdrawable}`);
+        }
+
+        const roleLabel = sourceRole.replace('_', ' ').replace(/\b\w/g, c => c.toUpperCase());
+
+        // 1. Debit from source role
+        await Transaction.create({
+            userId,
+            amount: transferAmount,
+            type: 'debit',
+            status: 'completed',
+            description: `Transfer to Customer Shopping Wallet from ${roleLabel} Earnings`,
+            note: note || `Converted ${roleLabel} earnings to customer shopping balance`,
+            walletType: sourceRole
+        }, { transaction: t });
+
+        // 2. Credit to customer role
+        await Transaction.create({
+            userId,
+            amount: transferAmount,
+            type: 'credit',
+            status: 'completed',
+            description: `Funded from ${roleLabel} Earnings`,
+            note: note || `Received from ${roleLabel} earnings`,
+            walletType: 'customer'
+        }, { transaction: t });
+
+        await t.commit();
+
+        return {
+            success: true,
+            message: `Successfully transferred KES ${transferAmount} from ${roleLabel} earnings to your Customer Wallet.`,
+            transferredAmount: transferAmount,
+            sourceRole
+        };
+    } catch (err) {
+        if (!t.finished) await t.rollback();
+        throw err;
+    }
+};
+
 module.exports = {
     creditPending,
     moveToSuccess,
     moveToPaid,
     revertPending,
-    calculateWithdrawalFee
+    calculateWithdrawalFee,
+    getUserRoleBalances,
+    transferEarningsToCustomerWallet
 };

@@ -3,14 +3,30 @@ const { Product, Category, Order, OrderItem, User, FastFood, DeliveryTask, Wareh
 
 const getMyProducts = async (req, res, next) => {
   console.log(`[getMyProducts] User: ${req?.user?.id} Query: ${JSON.stringify(req.query)}`);
+  console.log(`[getMyProducts] User role: ${req.user?.role}, activeRole: ${req.user?.activeRole}, roles array: ${JSON.stringify(req.user?.roles)}`);
   try {
     const page = Math.max(1, parseInt(req.query.page || '1', 10));
     const pageSize = Math.min(100, Math.max(1, parseInt(req.query.pageSize || '1000', 10)));
     const { approved, reviewStatus } = req.query;
 
-    const where = { sellerId: req.user.id };
+    // Check if user is admin - if so, they can see ALL products, not just their own
+    const isAdmin = req.user?.role === 'admin' ||
+      req.user?.role === 'superadmin' ||
+      req.user?.role === 'super_admin' ||
+      req.user?.role === 'Super Admin' ||
+      (Array.isArray(req.user?.roles) &&
+        (req.user.roles.includes('admin') ||
+          req.user.roles.includes('superadmin') ||
+          req.user.roles.includes('super_admin') ||
+          req.user.roles.includes('Super Admin')));
+
+    // Admin override: See all products. Regular sellers: Only their own products
+    const where = isAdmin ? {} : { sellerId: req.user.id };
+
     if (approved !== undefined) where.approved = approved === 'true';
     if (reviewStatus) where.reviewStatus = reviewStatus;
+
+    console.log(`[getMyProducts] Admin mode: ${isAdmin}, Where clause:`, where);
 
     const { count, rows } = await Product.findAndCountAll({
       where,
@@ -297,7 +313,7 @@ const updateMyProduct = async (req, res, next) => {
 
     // Flags to control status
     const isDraft = ['1', 'true', true].includes((body.draft ?? '').toString().toLowerCase())
-    
+
     const wasAlreadyLive = row.approved === true && row.status === 'active' && row.reviewStatus === 'approved';
     const hasPriceChanged = updates.basePrice !== undefined && parseFloat(updates.basePrice) !== parseFloat(row.basePrice);
 
@@ -362,14 +378,14 @@ const getSellersItemOrderIds = async (userId) => {
     console.error('[getSellersItemOrderIds] Error:', err);
     // Fallback to the slow but safe way if subqueries fail (e.g. SQLite compatibility issues)
     try {
-        const directItems = await OrderItem.findAll({
-          attributes: ['orderId'],
-          where: { sellerId: userId },
-          raw: true
-        });
-        return Array.from(new Set(directItems.map(it => it.orderId)));
+      const directItems = await OrderItem.findAll({
+        attributes: ['orderId'],
+        where: { sellerId: userId },
+        raw: true
+      });
+      return Array.from(new Set(directItems.map(it => it.orderId)));
     } catch (fallbackErr) {
-        return [];
+      return [];
     }
   }
 };
@@ -544,17 +560,32 @@ const duplicateCheck = async (req, res, next) => {
   }
 };
 
-// GET /api/sellers/overview
+// GET /api/sellers/overview - Admin Override: Shows ALL products/fastfood for admins
 const getOverview = async (req, res, next) => {
   const start = Date.now();
   const userId = req.user.id;
   console.log(`[getOverview] Start for user: ${userId}`);
+  console.log(`[getOverview] User role: ${req.user?.role}, activeRole: ${req.user?.activeRole}, roles: ${JSON.stringify(req.user?.roles)}`);
+
   try {
     const previewSize = 6;
     const todayStart = new Date(); todayStart.setHours(0, 0, 0, 0);
     const todayEnd = new Date(); todayEnd.setHours(23, 59, 59, 999);
     const pendingStatuses = ['order_placed', 'seller_confirmed', 'en_route_to_warehouse', 'at_warehouse', 'processing', 'at_warehouse', 'super_admin_confirmed', 'ready_for_pickup', 'in_transit'];
     const paidStatuses = ['paid', 'delivered', 'completed'];
+
+    // Check if user is admin - if so, show ALL items
+    const isAdmin = req.user?.role === 'admin' ||
+      req.user?.role === 'superadmin' ||
+      req.user?.role === 'super_admin' ||
+      req.user?.role === 'Super Admin' ||
+      (Array.isArray(req.user?.roles) &&
+        (req.user.roles.includes('admin') ||
+          req.user.roles.includes('superadmin') ||
+          req.user.roles.includes('super_admin') ||
+          req.user.roles.includes('Super Admin')));
+
+    console.log(`[getOverview] isAdmin: ${isAdmin}`);
 
     // 1. Find limited order IDs for overview
     const myItemOrderIds = await getSellersItemOrderIds(userId);
@@ -574,14 +605,14 @@ const getOverview = async (req, res, next) => {
       todayPaidItems
     ] = await Promise.all([
       Product.findAll({
-        where: { sellerId: userId },
+        where: isAdmin ? {} : { sellerId: userId },  // Admin override: show all products
         limit: previewSize,
         order: [['createdAt', 'DESC']],
         attributes: ['id', 'name', 'stock', 'approved', 'reviewStatus', 'basePrice', 'discountPrice', 'displayPrice', 'coverImage', 'galleryImages', 'createdAt', 'reviewNotes'],
         raw: true
       }),
       FastFood.findAll({
-        where: { vendor: userId },
+        where: isAdmin ? {} : { vendor: userId },  // Admin override: show all fastfood
         limit: previewSize,
         order: [['createdAt', 'DESC']],
         attributes: ['id', 'name', 'approved', 'reviewStatus', 'basePrice', 'displayPrice', 'mainImage', 'createdAt', 'reviewNotes'],
@@ -631,16 +662,16 @@ const getOverview = async (req, res, next) => {
           { model: Batch, as: 'batch' }
         ]
       }),
-      Product.count({ where: { sellerId: userId, stock: { [Op.lte]: 3 } } }),
-      Product.count({ where: { sellerId: userId, approved: false, reviewStatus: { [Op.or]: ['pending', 'awaiting_approval'] } } }),
-      Product.count({ where: { sellerId: userId, reviewStatus: 'rejected' } }),
-      FastFood.count({ where: { vendor: userId, approved: false, reviewStatus: { [Op.or]: ['pending', 'awaiting_approval'] } } }),
-      FastFood.count({ where: { vendor: userId, reviewStatus: 'rejected' } }),
-      Order.count({ 
-        where: { 
+      Product.count({ where: isAdmin ? { stock: { [Op.lte]: 3 } } : { sellerId: userId, stock: { [Op.lte]: 3 } } }),
+      Product.count({ where: isAdmin ? { approved: false, reviewStatus: { [Op.or]: ['pending', 'awaiting_approval'] } } : { sellerId: userId, approved: false, reviewStatus: { [Op.or]: ['pending', 'awaiting_approval'] } } }),
+      Product.count({ where: isAdmin ? { reviewStatus: 'rejected' } : { sellerId: userId, reviewStatus: 'rejected' } }),
+      FastFood.count({ where: isAdmin ? { approved: false, reviewStatus: { [Op.or]: ['pending', 'awaiting_approval'] } } : { vendor: userId, approved: false, reviewStatus: { [Op.or]: ['pending', 'awaiting_approval'] } } }),
+      FastFood.count({ where: isAdmin ? { reviewStatus: 'rejected' } : { vendor: userId, reviewStatus: 'rejected' } }),
+      Order.count({
+        where: {
           [Op.or]: [{ sellerId: userId }, { id: { [Op.in]: myItemOrderIds } }],
-          status: { [Op.in]: pendingStatuses } 
-        } 
+          status: { [Op.in]: pendingStatuses }
+        }
       }),
       OrderItem.findAll({
         attributes: ['basePrice', 'quantity'],

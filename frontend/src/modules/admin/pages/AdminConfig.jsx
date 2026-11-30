@@ -19,10 +19,10 @@ const AdminConfig = () => {
     const handleSave = async () => {
         try {
             await api.post('/config/return-period', returnPeriod);
-            alert('Return period updated successfully');
+            showAlert('Return period updated successfully', 'success');
         } catch (error) {
             console.error('Error updating return period:', error);
-            alert('Failed to update return period');
+            showAlert('Failed to update return period', 'error');
         }
     };
 

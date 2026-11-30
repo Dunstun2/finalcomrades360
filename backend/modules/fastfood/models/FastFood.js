@@ -76,7 +76,7 @@ module.exports = (sequelize) => {
             allowNull: false
         },
         preparationType: {
-            type: DataTypes.ENUM('ready', 'made_to_order'),
+            type: DataTypes.STRING(50),
             defaultValue: 'made_to_order',
             allowNull: false
         },
@@ -278,6 +278,19 @@ module.exports = (sequelize) => {
             defaultValue: null,
             comment: 'Must be set by superadmin during listing. null=not set, 0=free delivery'
         },
+        // NEW FIELDS: Differentiated delivery fees for fastfood preparation modes
+        prepareOnOrderDeliveryFee: {
+            type: DataTypes.DECIMAL(10, 2),
+            allowNull: true,
+            defaultValue: null,
+            comment: 'Delivery fee for items ordered from "Prepared on Order" section'
+        },
+        readyToOrderDeliveryFee: {
+            type: DataTypes.DECIMAL(10, 2),
+            allowNull: true,
+            defaultValue: null,
+            comment: 'Delivery fee for items ordered from "Ready to Eat" section'
+        },
         deliveryCoverageZones: {
             type: DataTypes.TEXT,
             allowNull: true,
@@ -468,6 +481,12 @@ module.exports = (sequelize) => {
         FastFood.hasMany(models.Cart, {
             foreignKey: 'fastFoodId',
             as: 'cartItems'
+        });
+
+        // Worker relationship
+        FastFood.hasMany(models.FastFoodWorker, {
+            foreignKey: 'fastFoodId',
+            as: 'workers'
         });
     };
 

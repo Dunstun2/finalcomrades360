@@ -164,7 +164,7 @@ export default function SellerSubscriptions() {
                     <div className="px-4 py-5 bg-gray-50 shadow rounded-lg sm:p-6">
                       <dt className="text-sm font-medium text-gray-500 truncate">Price</dt>
                       <dd className="mt-1 text-xl font-semibold text-gray-900">
-                        {sub.plan?.currency || 'KES'} {sub.plan?.price} / {sub.plan?.billingCycle}
+                        {sub.plan?.currency || 'KES'} {sub.plan?.price} / {sub.plan?.type === 'meal' || !sub.plan?.billingCycle ? 'One-Time' : sub.plan?.billingCycle}
                       </dd>
                     </div>
                     <div className="px-4 py-5 bg-gray-50 shadow rounded-lg sm:p-6">
@@ -176,14 +176,23 @@ export default function SellerSubscriptions() {
                   </dl>
 
                   {/* Benefits pills */}
-                  {sub.plan?.benefits?.length > 0 && (
+                  {(sub.plan?.benefitPackage || sub.plan?.benefits?.length > 0) && (
                     <div className="mt-5 pt-4 border-t border-gray-100">
-                      <p className="text-xs font-medium text-gray-500 mb-2 uppercase tracking-wide">Included Benefits</p>
+                      <div className="flex items-center justify-between mb-2">
+                        <p className="text-xs font-semibold text-gray-700 uppercase tracking-wide flex items-center gap-1.5">
+                          <span>🎁</span> {sub.plan?.benefitPackage?.name ? `Package: ${sub.plan.benefitPackage.name}` : 'Included Benefits'}
+                        </p>
+                        {sub.plan?.benefitPackage?.type && (
+                          <span className="text-[10px] bg-purple-100 text-purple-800 font-bold px-2 py-0.5 rounded-full uppercase">
+                            {sub.plan.benefitPackage.type}
+                          </span>
+                        )}
+                      </div>
                       <div className="flex flex-wrap gap-2">
-                        {sub.plan.benefits.map((b, idx) => (
+                        {(sub.plan?.benefits || sub.plan?.benefitPackage?.benefits || []).map((b, idx) => (
                           <span
                             key={idx}
-                            className="text-xs bg-blue-100 text-blue-800 px-2.5 py-1 rounded-full"
+                            className="text-xs bg-blue-100 text-blue-800 px-2.5 py-1 rounded-full font-medium"
                           >
                             {b.feature?.name || b.featureName || b.featureCode}
                           </span>
@@ -259,7 +268,7 @@ export default function SellerSubscriptions() {
                       <div className="flex items-center justify-between gap-2">
                         <span className="font-semibold text-gray-900 text-sm">{plan.name}</span>
                         <span className="text-sm font-bold text-blue-700 whitespace-nowrap">
-                          {plan.currency || 'KES'} {plan.price} / {plan.billingCycle}
+                          {plan.currency || 'KES'} {plan.price} / {plan.type === 'meal' || !plan.billingCycle ? 'One-Time' : plan.billingCycle}
                         </span>
                       </div>
                       {plan.description && (

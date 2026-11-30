@@ -1,20 +1,20 @@
-const { 
-  Plan, 
-  Subscription, 
-  MealOccurrence, 
-  MealSchedule, 
-  BenefitPackage, 
-  PackageBenefit, 
-  User, 
-  PlanBenefit, 
-  Feature, 
-  FastFood, 
-  SubscriptionInvoice, 
-  SubscriptionUsage, 
-  SubscriptionEvent, 
-  Order, 
-  AdminAuditLog, 
-  sequelize 
+const {
+  Plan,
+  Subscription,
+  MealOccurrence,
+  MealSchedule,
+  BenefitPackage,
+  PackageBenefit,
+  User,
+  PlanBenefit,
+  Feature,
+  FastFood,
+  SubscriptionInvoice,
+  SubscriptionUsage,
+  SubscriptionEvent,
+  Order,
+  AdminAuditLog,
+  sequelize
 } = require('../../../database/models.registry');
 const { Op } = require('sequelize');
 const SubscriptionEngine = require('../services/SubscriptionEngine');
@@ -35,6 +35,9 @@ class SubscriptionController {
     const normalized = { ...payload };
     if (normalized.type === 'meal') {
       normalized.gracePeriodDays = 0;
+      // Meal plans are always one-time payments — billingCycle has no meaning.
+      // Force to null so the DB and UI never show a misleading cycle label.
+      normalized.billingCycle = null;
     }
     return normalized;
   }
@@ -161,19 +164,31 @@ class SubscriptionController {
       console.log('🔍 [getPlans] request:', {
         query: req.query,
         user: req.user ? { id: req.user.id, role: req.user.role } : 'null',
-        headers: { authorization: req.headers.authorization ? 'present' : 'missing' }
+        headers: { authorization: req.headers?.authorization ? 'present' : 'missing' }
       });
-      
-      const { type, all } = req.query;
+
+      const { type, all, benefitPackageId } = req.query;
       const where = {};
       if (type) where.type = type;
-      if (!all) where.status = 'Published'; // Standard users only see published plans
-      
+      if (benefitPackageId) where.benefitPackageId = benefitPackageId;
+
       // Determine if user is admin
       const isAdmin = req.user && (req.user.role === 'admin' || req.user.role === 'superadmin' || req.user.role === 'super_admin');
-      
-      // Hide personal plans from global catalog unless it's an admin OR they created it
-      if (!isAdmin) {
+
+      if (!all) {
+        if (isAdmin) {
+          // Admins can see all plans
+        } else if (req.user?.id) {
+          // Standard users see published visible catalog plans OR any plans they created (including drafts)
+          where[Op.or] = [
+            { status: 'Published', isVisible: true },
+            { creatorId: req.user.id }
+          ];
+        } else {
+          where.status = 'Published';
+          where.isVisible = true;
+        }
+      } else if (!isAdmin) {
         const userId = req.user?.id;
         if (userId) {
           where[Op.or] = [
@@ -194,14 +209,14 @@ class SubscriptionController {
         include: [
           { model: User, as: 'creator', attributes: ['id', 'name', 'email', 'role', 'roles'] },
           { model: PlanBenefit, as: 'benefits', include: [{ model: Feature, as: 'feature' }] },
-          { 
-            model: BenefitPackage, 
+          {
+            model: BenefitPackage,
             as: 'benefitPackage',
             include: [
-              { 
-                model: PackageBenefit, 
-                as: 'benefits', 
-                include: [{ model: Feature, as: 'feature' }] 
+              {
+                model: PackageBenefit,
+                as: 'benefits',
+                include: [{ model: Feature, as: 'feature' }]
               }
             ]
           }
@@ -357,7 +372,7 @@ class SubscriptionController {
     try {
       const { planId, paymentMethod, guestData } = req.body;
       const userId = req.user ? req.user.id : null;
-      
+
       // We pass paymentProofUrl = 'pending_stk_push' to force the engine to create an Order for verification
       const result = await SubscriptionEngine.subscribe(userId, {
         planId,
@@ -372,7 +387,7 @@ class SubscriptionController {
 
       // The Order is created by the engine. Find it.
       const { Order } = require('../../../database/models.registry');
-      const order = await Order.findOne({ 
+      const order = await Order.findOne({
         where: { subscriptionId: result.subscription.id },
         order: [['createdAt', 'DESC']]
       });
@@ -396,35 +411,151 @@ class SubscriptionController {
   // 3.6 Confirm Subscription Payment (Two-Step Flow - Step 2)
   async confirmSubscriptionPayment(req, res) {
     try {
-      const { id } = req.params; // order id
-      const { paymentId } = req.body;
+      const explicitSubId = req.body.subscriptionId;
+      const explicitOrderId = req.body.orderId;
+      const paramId = req.params.id || req.body.id;
+      const paymentId = req.body.paymentProofUrl || req.body.paymentId || (paramId && paramId !== req.body.subscriptionId && paramId !== req.body.orderId ? paramId : null);
+      const userId = req.user ? req.user.id : null;
+      const userRole = String(req.user?.role || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+      const isAdmin = userRole === 'admin' || userRole === 'superadmin';
 
-      const { Order, Subscription, SubscriptionInvoice, Plan } = require('../../../database/models.registry');
-      const order = await Order.findByPk(id);
-      
-      if (!order) return res.status(404).json({ error: 'Order not found' });
-      if (!order.subscriptionId) return res.status(400).json({ error: 'Order is not linked to a subscription' });
+      const { Order, Subscription, SubscriptionInvoice, Plan, MealSchedule } = require('../../../database/models.registry');
 
-      // Mark order as paid optimistically if M-Pesa webhook was delayed
-      order.status = 'processing';
-      order.paymentConfirmed = true;
-      if (paymentId) order.paymentProofUrl = paymentId;
-      await order.save();
+      let sub = null;
+      let order = null;
+
+      // 1. Try resolving Subscription first (especially if subscriptionId was sent, or paramId matches a subscription)
+      if (explicitSubId) {
+        sub = await Subscription.findByPk(explicitSubId);
+      }
+      if (!sub && paramId) {
+        sub = await Subscription.findByPk(paramId);
+      }
+
+      // 2. Resolve or locate Order linked to this subscription (or explicitly by orderId)
+      if (sub) {
+        order = await Order.findOne({ where: { subscriptionId: sub.id } });
+      }
+
+      if (!order && explicitOrderId) {
+        const potentialOrder = await Order.findByPk(explicitOrderId);
+        // Only accept if this order is linked to this subscription or is a prepay subscription order
+        if (potentialOrder && (potentialOrder.subscriptionId || String(potentialOrder.orderNumber || '').startsWith('SUB-'))) {
+          order = potentialOrder;
+          if (!sub && order.subscriptionId) {
+            sub = await Subscription.findByPk(order.subscriptionId);
+          }
+        }
+      }
+
+      if (!sub && !order && paramId) {
+        const potentialOrder = await Order.findByPk(paramId);
+        if (potentialOrder && (potentialOrder.subscriptionId || String(potentialOrder.orderNumber || '').startsWith('SUB-'))) {
+          order = potentialOrder;
+          if (order.subscriptionId) {
+            sub = await Subscription.findByPk(order.subscriptionId);
+          }
+        }
+      }
+
+      if (!order && !sub) return res.status(404).json({ error: 'Order or subscription not found' });
+
+      // Ownership check: non-admin can only confirm their own order/subscription
+      const ownerId = sub?.userId || order?.userId;
+      if (!isAdmin && ownerId && ownerId !== userId) {
+        return res.status(403).json({ error: 'Unauthorized: you can only confirm payment for your own subscription' });
+      }
+
+      // If subscription has a plan with templateSchedule, ensure MealSchedule rows exist
+      if (sub && sub.planId) {
+        const existingSchedules = await MealSchedule.findAll({ where: { subscriptionId: sub.id } });
+        if (existingSchedules.length === 0) {
+          const plan = await Plan.findByPk(sub.planId);
+          if (plan?.templateSchedule?.length > 0) {
+            for (const entry of plan.templateSchedule) {
+              const ids = entry.fastFoodItemIds?.length
+                ? entry.fastFoodItemIds
+                : entry.fastFoodItemId ? [entry.fastFoodItemId] : [null];
+
+              for (const foodId of ids) {
+                await MealSchedule.create({
+                  subscriptionId: sub.id,
+                  dayOfWeek: entry.dayOfWeek,
+                  mealTimeType: entry.mealTimeType,
+                  preferredTime: entry.preferredTime,
+                  pickupStationId: entry.pickupStationId || null,
+                  deliveryAddress: entry.deliveryAddress || null,
+                  preferredFastFoodItemId: foodId || null
+                });
+              }
+            }
+          }
+        }
+      }
+
+      if (!order && sub) {
+        const { User } = require('../../../database/models.registry');
+        const customerUser = sub.userId ? await User.findByPk(sub.userId, { attributes: ['id', 'name', 'email', 'phone'] }) : null;
+        const subTotal = sub.customPrice || sub.price || 0;
+        order = await Order.create({
+          userId: sub.userId,
+          orderNumber: `SUB-${Date.now()}`,
+          subscriptionId: sub.id,
+          total: subTotal,
+          status: 'order_placed',
+          paymentMethod: req.body.paymentMethod || 'Mobile Money',
+          paymentType: 'prepay',
+          paymentSubType: req.body.paymentSubType || 'mpesa_prepay',
+          paymentConfirmed: false,
+          items: 1,
+          paymentProofUrl: paymentId || null,
+          needsPaymentVerification: true,
+          paymentVerificationStatus: 'pending',
+          guestData: customerUser ? {
+            name: customerUser.name,
+            email: customerUser.email,
+            phone: customerUser.phone,
+            userId: customerUser.id
+          } : null
+        });
+      }
+
+      if (order) {
+        if (paymentId) {
+          order.paymentProofUrl = paymentId;
+          order.paymentVerificationStatus = 'pending';
+          await order.save();
+        }
+
+        // If manual verification is required, user cannot self-approve without admin verification
+        if (order.needsPaymentVerification && !isAdmin) {
+          return res.status(200).json({
+            message: 'Payment reference recorded and awaiting administrative verification.',
+            status: 'pending_verification'
+          });
+        }
+
+        // Mark order as paid
+        order.status = 'processing';
+        order.paymentConfirmed = true;
+        if (paymentId) order.paymentProofUrl = paymentId;
+        await order.save();
+      }
 
       // Activate the subscription
-      const sub = await Subscription.findByPk(order.subscriptionId);
       if (sub && sub.status === 'Pending') {
         const plan = await Plan.findByPk(sub.planId);
         const trialDays = plan?.trialPeriodDays || 0;
         sub.status = trialDays > 0 ? 'Trial' : 'Active';
+        sub.activatedAt = new Date();
         await sub.save();
 
         // Mark invoice as paid
-        const invoice = await SubscriptionInvoice.findOne({ where: { subscriptionId: sub.id, status: 'pending_verification' }});
+        const invoice = await SubscriptionInvoice.findOne({ where: { subscriptionId: sub.id, status: 'pending_verification' } });
         if (invoice) {
           invoice.status = 'paid';
           invoice.paidAt = new Date();
-          invoice.paymentReference = paymentId || order.orderNumber;
+          invoice.paymentReference = paymentId || order?.orderNumber;
           await invoice.save();
         }
 
@@ -494,9 +625,9 @@ class SubscriptionController {
     try {
       const userId = req.user.id;
       const { type } = req.query; // 'seller' or 'meal'
-      
-      const includeClause = { 
-        model: Plan, 
+
+      const includeClause = {
+        model: Plan,
         as: 'plan',
         include: [
           { model: PlanBenefit, as: 'benefits', include: [{ model: Feature, as: 'feature' }] },
@@ -521,9 +652,28 @@ class SubscriptionController {
         }
       }
 
+      const { Order, SubscriptionEvent } = require('../../../database/models.registry');
+      const includes = [includeClause];
+      if (Order) {
+        includes.push({
+          model: Order,
+          as: 'orders',
+          attributes: ['id', 'orderNumber', 'status', 'paymentVerificationStatus', 'paymentRejectionReason', 'needsPaymentVerification', 'paymentProofUrl', 'createdAt'],
+          required: false
+        });
+      }
+      if (SubscriptionEvent) {
+        includes.push({
+          model: SubscriptionEvent,
+          as: 'events',
+          attributes: ['id', 'eventType', 'reason', 'metadata', 'createdAt', 'performedBy'],
+          required: false
+        });
+      }
+
       const subs = await Subscription.findAll({
         where,
-        include: [includeClause],
+        include: includes,
         order: [['createdAt', 'DESC']]
       });
       return res.status(200).json(subs);
@@ -550,6 +700,111 @@ class SubscriptionController {
       const sub = await SubscriptionEngine.cancel(req.params.id, null, token);
       return res.status(200).json({ message: 'Subscription cancelled', subscription: sub });
     } catch (err) {
+      return res.status(400).json({ error: err.message });
+    }
+  }
+
+  // 6c. Guest: Get meal occurrences by manage token
+  async getGuestOccurrences(req, res) {
+    try {
+      const { token } = req.params;
+      const sub = await SubscriptionEngine.getByGuestToken(token);
+      const occurrences = await MealOccurrence.findAll({
+        where: { subscriptionId: sub.id },
+        include: [
+          { model: MealSchedule, as: 'schedule' },
+          { model: Order, as: 'order', attributes: ['id', 'orderNumber', 'status'], required: false }
+        ],
+        order: [['date', 'ASC']]
+      });
+      return res.status(200).json(occurrences);
+    } catch (err) {
+      return res.status(404).json({ error: err.message });
+    }
+  }
+
+  // 6d. Guest: Get invoices by manage token
+  async getGuestInvoices(req, res) {
+    try {
+      const { token } = req.params;
+      const sub = await SubscriptionEngine.getByGuestToken(token);
+      const invoices = await SubscriptionInvoice.findAll({
+        where: { subscriptionId: sub.id },
+        order: [['createdAt', 'DESC']]
+      });
+      return res.status(200).json(invoices);
+    } catch (err) {
+      return res.status(404).json({ error: err.message });
+    }
+  }
+
+  // 6e. Guest: Get messages by manage token
+  async getGuestMessages(req, res) {
+    try {
+      const { token } = req.params;
+      const sub = await SubscriptionEngine.getByGuestToken(token);
+      const events = await SubscriptionEvent.findAll({
+        where: { subscriptionId: sub.id },
+        include: [{ model: User, as: 'user', attributes: ['id', 'name', 'email'], required: false }],
+        order: [['createdAt', 'ASC']]
+      });
+      return res.status(200).json(events);
+    } catch (err) {
+      return res.status(404).json({ error: err.message });
+    }
+  }
+
+  // 6f. Guest: Skip a specific meal occurrence by manage token
+  async guestSkipOccurrence(req, res) {
+    try {
+      const { token, occurrenceId } = req.params;
+      // Validate the token first (throws if invalid/expired)
+      await SubscriptionEngine.getByGuestToken(token);
+      const result = await MealSubscriptionService.skipMeal(occurrenceId, null, token);
+      return res.status(200).json({ message: 'Meal skipped successfully', ...result });
+    } catch (err) {
+      console.error('❌ Failed guest skipping occurrence:', err);
+      return res.status(400).json({ error: err.message });
+    }
+  }
+
+  // 6g. Guest: Update delivery address for an occurrence by manage token
+  async guestUpdateOccurrenceAddress(req, res) {
+    try {
+      const { token, occurrenceId } = req.params;
+      const { deliveryAddress, pickupStationId } = req.body;
+      if (!deliveryAddress && !pickupStationId) {
+        return res.status(400).json({ error: 'deliveryAddress or pickupStationId is required' });
+      }
+      // Validate token and get sub
+      const sub = await SubscriptionEngine.getByGuestToken(token);
+      // Verify the occurrence belongs to this subscription
+      const occurrence = await MealOccurrence.findOne({
+        where: { id: occurrenceId, subscriptionId: sub.id }
+      });
+      if (!occurrence) {
+        return res.status(404).json({ error: 'Meal occurrence not found for this subscription' });
+      }
+      if (occurrence.status !== 'scheduled') {
+        return res.status(400).json({ error: `Cannot update address for a meal in '${occurrence.status}' status` });
+      }
+      await occurrence.update({
+        deliveryAddress: deliveryAddress || occurrence.deliveryAddress,
+        pickupStationId: pickupStationId !== undefined ? (pickupStationId || null) : occurrence.pickupStationId
+      });
+      // Sync with linked order if exists
+      if (occurrence.orderId) {
+        const linkedOrder = await Order.findByPk(occurrence.orderId);
+        if (linkedOrder) {
+          await linkedOrder.update({
+            deliveryAddress: deliveryAddress || linkedOrder.deliveryAddress,
+            deliveryMethod: pickupStationId ? 'pick_station' : 'direct_delivery'
+          });
+        }
+      }
+      return res.status(200).json({ message: 'Delivery address updated', occurrence });
+    } catch (err) {
+      console.error('❌ Failed guest updating occurrence address:', err);
       return res.status(400).json({ error: err.message });
     }
   }
@@ -633,6 +888,12 @@ class SubscriptionController {
         {
           model: SubscriptionUsage,
           as: 'usages',
+          required: false
+        },
+        {
+          model: Order,
+          as: 'orders',
+          attributes: ['id', 'orderNumber', 'status', 'paymentVerificationStatus', 'paymentRejectionReason', 'needsPaymentVerification', 'paymentProofUrl', 'createdAt'],
           required: false
         }
       ];
@@ -727,6 +988,7 @@ class SubscriptionController {
         if (status === 'Cancelled') {
           updateData.cancelledAt = new Date();
           updateData.cancellationReason = reason || 'Cancelled by admin';
+          updateData.cancelledBy = 'admin';
         } else if (status === 'Active' && !sub.activatedAt) {
           updateData.activatedAt = new Date();
         } else if (status === 'Paused') {
@@ -898,6 +1160,48 @@ class SubscriptionController {
     }
   }
 
+  // Admin trigger to generate daily delivery occurrences on demand
+  async adminGenerateOccurrences(req, res) {
+    try {
+      const { date, subscriptionId, startDate, endDate } = req.body;
+      const MealSubscriptionService = require('../services/MealSubscriptionService');
+
+      let dates = [];
+      if (startDate && endDate) {
+        let cur = new Date(startDate);
+        const end = new Date(endDate);
+        while (cur <= end) {
+          dates.push(cur.toISOString().split('T')[0]);
+          cur.setDate(cur.getDate() + 1);
+        }
+      } else if (date) {
+        dates = [date];
+      } else {
+        const today = new Date();
+        const tomorrow = new Date();
+        tomorrow.setDate(tomorrow.getDate() + 1);
+        dates = [today.toISOString().split('T')[0], tomorrow.toISOString().split('T')[0]];
+      }
+
+      let totalGenerated = 0;
+      const opts = subscriptionId ? { subscriptionId } : {};
+
+      for (const d of dates) {
+        const results = await MealSubscriptionService.generateDailyOccurrences(d, opts);
+        totalGenerated += results.length;
+      }
+
+      return res.status(200).json({
+        message: `Successfully generated ${totalGenerated} meal delivery orders across ${dates.length} days`,
+        dates,
+        totalGenerated
+      });
+    } catch (err) {
+      console.error('Error in adminGenerateOccurrences:', err);
+      return res.status(500).json({ error: err.message });
+    }
+  }
+
   // Bulk actions on subscribers (Gap #12)
   async adminBulkSubscriptionAction(req, res) {
     try {
@@ -982,13 +1286,46 @@ class SubscriptionController {
       const sub = await Subscription.findOne({ where });
       if (!sub) return res.status(404).json({ error: 'Subscription not found' });
 
-      const schedule = await MealSchedule.findAll({ 
+      let schedule = await MealSchedule.findAll({
         where: { subscriptionId: id },
         include: [{
           model: FastFood,
           as: 'preferredFastFoodItem'
         }]
       });
+
+      // If no MealSchedule rows exist yet, but subscription has a plan with templateSchedule, auto-populate them
+      if (schedule.length === 0 && sub.planId) {
+        const plan = await Plan.findByPk(sub.planId);
+        if (plan?.templateSchedule?.length > 0) {
+          for (const entry of plan.templateSchedule) {
+            const ids = entry.fastFoodItemIds?.length
+              ? entry.fastFoodItemIds
+              : entry.fastFoodItemId ? [entry.fastFoodItemId] : [null];
+
+            for (const foodId of ids) {
+              await MealSchedule.create({
+                subscriptionId: sub.id,
+                dayOfWeek: entry.dayOfWeek,
+                mealTimeType: entry.mealTimeType,
+                preferredTime: entry.preferredTime,
+                pickupStationId: entry.pickupStationId || null,
+                deliveryAddress: entry.deliveryAddress || null,
+                preferredFastFoodItemId: foodId || null
+              });
+            }
+          }
+          // Reload with FastFood model associations
+          schedule = await MealSchedule.findAll({
+            where: { subscriptionId: id },
+            include: [{
+              model: FastFood,
+              as: 'preferredFastFoodItem'
+            }]
+          });
+        }
+      }
+
       return res.status(200).json(schedule);
     } catch (err) {
       return res.status(500).json({ error: err.message });
@@ -1003,30 +1340,47 @@ class SubscriptionController {
       userRole: req.user?.role,
       timestamp: new Date().toISOString()
     });
-    
+
     try {
-      const userId = req.user.id;
+      const userId = req.user ? req.user.id : null;
       // Check for admin role - handle both 'superadmin' and 'admin' 
-      const isAdmin = req.user.role === 'superadmin' || req.user.role === 'super_admin' || req.user.role === 'admin';
-      
-      console.log('🔍 [getMealOccurrences] Auth check:', { userId, userRole: req.user.role, isAdmin });
-      
+      const isAdmin = req.user && (req.user.role === 'superadmin' || req.user.role === 'super_admin' || req.user.role === 'admin');
+
+      console.log('🔍 [getMealOccurrences] Auth check:', { userId, userRole: req.user?.role, isAdmin });
+
       const { id } = req.params; // subscriptionId
       const { startDate, endDate } = req.query;
 
-      // Admin can view any subscription, regular users can only view their own
+      // Admin can view any subscription; registered users see their own;
+      // guests (no userId) can only view if the subscription has no userId (guest sub)
       const where = { id };
-      if (!isAdmin) {
+      if (isAdmin) {
+        // no filter — admin sees all
+      } else if (userId) {
         where.userId = userId;
+      } else {
+        // Unauthenticated request on optionalAuth route — only allow guest subs (userId IS NULL)
+        where.userId = null;
       }
 
       console.log('🔍 [getMealOccurrences] Looking for subscription with where:', where);
 
       const sub = await Subscription.findOne({ where });
-      
+
       console.log('🔍 [getMealOccurrences] Subscription found:', sub ? `ID: ${sub.id}, userId: ${sub.userId}` : 'NOT FOUND');
-      
+
       if (!sub) return res.status(404).json({ error: 'Subscription not found' });
+
+      // Real-time self-healing: ensure all occurrences from startDate up to tomorrow
+      // are generated even if the server was powered off or the 11:30 PM cron was missed.
+      if (['Active', 'Trial'].includes(sub.status)) {
+        try {
+          const MealSubscriptionService = require('../services/MealSubscriptionService');
+          await MealSubscriptionService.ensureOccurrencesUpToDate(sub);
+        } catch (healErr) {
+          console.warn('[getMealOccurrences] Real-time occurrence heal warning:', healErr.message);
+        }
+      }
 
       const occurrenceWhere = { subscriptionId: id };
       if (startDate && endDate) {
@@ -1049,11 +1403,16 @@ class SubscriptionController {
                 attributes: ['id', 'name', 'basePrice']
               }
             ]
+          },
+          {
+            model: Order,
+            as: 'order',
+            attributes: ['id', 'orderNumber', 'status', 'paymentConfirmed', 'total']
           }
         ],
         order: [['date', 'ASC']]
       });
-      
+
       console.log('🔍 [getMealOccurrences] Found occurrences:', {
         count: occurrences.length,
         subscriptionId: id,
@@ -1065,7 +1424,7 @@ class SubscriptionController {
           hasFastFood: !!occurrences[0].schedule?.preferredFastFoodItem
         } : null
       });
-      
+
       return res.status(200).json(occurrences);
     } catch (err) {
       console.error('Error fetching meal occurrences:', err);
@@ -1083,6 +1442,29 @@ class SubscriptionController {
       return res.status(200).json({ message: 'Meal skipped and refunded successfully', ...result });
     } catch (err) {
       console.error('❌ Failed skipping occurrence:', err);
+      return res.status(400).json({ error: err.message });
+    }
+  }
+
+  // Reschedule a Single Meal Occurrence (Date / Time / Meal Slot)
+  async rescheduleOccurrence(req, res) {
+    try {
+      const userId = req.user.id;
+      const { occurrenceId } = req.params;
+      const { date, time, mealTimeType } = req.body;
+
+      const updatedOccurrence = await MealSubscriptionService.rescheduleMeal(occurrenceId, userId, {
+        date,
+        time,
+        mealTimeType
+      });
+
+      return res.status(200).json({
+        message: 'Meal rescheduled successfully',
+        occurrence: updatedOccurrence
+      });
+    } catch (err) {
+      console.error('❌ Failed rescheduling occurrence:', err);
       return res.status(400).json({ error: err.message });
     }
   }
@@ -1115,10 +1497,49 @@ class SubscriptionController {
     try {
       const packages = await BenefitPackage.findAll({
         include: [
-          { model: PackageBenefit, as: 'benefits', include: [{ model: Feature, as: 'feature' }] }
+          { model: PackageBenefit, as: 'benefits', include: [{ model: Feature, as: 'feature' }] },
+          { model: User, as: 'creator', attributes: ['id', 'name', 'email'] },
+          { model: User, as: 'updater', attributes: ['id', 'name', 'email'] },
+          {
+            model: Plan,
+            as: 'plans',
+            attributes: ['id', 'name', 'status', 'price', 'billingCycle', 'templateSchedule'],
+            include: [{
+              model: Subscription,
+              as: 'subscriptions',
+              attributes: ['id', 'status'],
+              where: { status: ['Active', 'Trial'] },
+              required: false
+            }]
+          }
         ]
       });
-      return res.status(200).json(packages);
+
+      const packagesWithUsage = packages.map(pkg => {
+        const pkgJson = pkg.toJSON();
+        const plans = pkgJson.plans || [];
+        const publishedPlans = plans.filter(p => p.status === 'Published');
+        const draftPlans = plans.filter(p => p.status === 'Draft');
+
+        let activeSubsCount = 0;
+        plans.forEach(p => {
+          if (p.subscriptions && Array.isArray(p.subscriptions)) {
+            activeSubsCount += p.subscriptions.length;
+          }
+        });
+
+        pkgJson.usageStats = {
+          totalPlans: plans.length,
+          publishedPlans: publishedPlans.length,
+          draftPlans: draftPlans.length,
+          activeSubscribers: activeSubsCount,
+          planNames: (publishedPlans.length > 0 ? publishedPlans : plans).map(p => p.name)
+        };
+
+        return pkgJson;
+      });
+
+      return res.status(200).json(packagesWithUsage);
     } catch (err) {
       console.error('❌ Error fetching benefit packages:', err);
       return res.status(500).json({ error: err.message });
@@ -1181,7 +1602,7 @@ class SubscriptionController {
     try {
       const pkg = await BenefitPackage.findByPk(req.params.id);
       if (!pkg) return res.status(404).json({ error: 'Package not found' });
-      
+
       const { name, description, type, benefits } = req.body;
       try {
         const pkgType = type || pkg.type;
@@ -1189,7 +1610,7 @@ class SubscriptionController {
       } catch (err) {
         return res.status(400).json({ error: err.message });
       }
-      
+
       await sequelize.transaction(async (t) => {
         await pkg.update({ name, description, type }, { transaction: t });
         if (benefits) {
@@ -1224,7 +1645,7 @@ class SubscriptionController {
   async createUserPlan(req, res) {
     try {
       const userId = req.user.id;
-      const { name, description, billingCycle, benefitPackageId, templateSchedule } = req.body;
+      const { name, description, billingCycle, benefitPackageId, templateSchedule, status } = req.body;
 
       // Validate required fields
       if (!name || !billingCycle || !templateSchedule || templateSchedule.length === 0) {
@@ -1249,8 +1670,8 @@ class SubscriptionController {
           name,
           description: description || '',
           type: 'meal',
-          status: 'Published',
-          price: customPrice, 
+          status: status || 'Draft',
+          price: customPrice,
           billingCycle,
           gracePeriodDays: 0,
           isVisible: false, // Hide personal plans from global catalog
@@ -1307,7 +1728,7 @@ class SubscriptionController {
         return res.status(400).json({ error: 'This plan has an active subscription and cannot be edited. Please cancel the subscription first.' });
       }
 
-      const { name, description, billingCycle, benefitPackageId, templateSchedule } = req.body;
+      const { name, description, billingCycle, benefitPackageId, templateSchedule, status } = req.body;
 
       // Validate benefit package if provided
       if (benefitPackageId) {
@@ -1437,13 +1858,13 @@ class SubscriptionController {
       const sub = await Subscription.findOne({
         where,
         include: [
-          { 
-            model: Plan, 
+          {
+            model: Plan,
             as: 'plan',
             include: [
               { model: PlanBenefit, as: 'benefits', include: [{ model: Feature, as: 'feature' }] },
-              { 
-                model: BenefitPackage, 
+              {
+                model: BenefitPackage,
                 as: 'benefitPackage',
                 include: [{ model: PackageBenefit, as: 'benefits', include: [{ model: Feature, as: 'feature' }] }]
               }
@@ -1558,6 +1979,625 @@ class SubscriptionController {
       return res.status(500).json({ error: err.message });
     }
   }
+
+  // ==========================================
+  // ADMIN: Benefit Package Advanced Operations
+  // ==========================================
+
+  async duplicateBenefitPackage(req, res) {
+    try {
+      const pkg = await BenefitPackage.findByPk(req.params.id, {
+        include: [{ model: PackageBenefit, as: 'benefits' }]
+      });
+      if (!pkg) return res.status(404).json({ error: 'Benefit package not found' });
+
+      const duplicate = await sequelize.transaction(async (t) => {
+        const newPkg = await BenefitPackage.create({
+          name: `${pkg.name} (Copy)`,
+          description: pkg.description,
+          type: pkg.type
+        }, { transaction: t });
+
+        if (pkg.benefits && pkg.benefits.length > 0) {
+          await this.syncPackageBenefits(newPkg.id, pkg.benefits.map(b => b.toJSON()), t);
+        }
+        return newPkg;
+      });
+
+      const result = await BenefitPackage.findByPk(duplicate.id, {
+        include: [{ model: PackageBenefit, as: 'benefits', include: [{ model: Feature, as: 'feature' }] }]
+      });
+      return res.status(201).json({ message: 'Benefit package duplicated', package: result });
+    } catch (err) {
+      console.error('❌ Error duplicating benefit package:', err);
+      return res.status(500).json({ error: err.message });
+    }
+  }
+
+  async exportBenefitPackage(req, res) {
+    try {
+      const pkg = await BenefitPackage.findByPk(req.params.id, {
+        include: [
+          { model: PackageBenefit, as: 'benefits', include: [{ model: Feature, as: 'feature' }] },
+          { model: User, as: 'creator', attributes: ['id', 'name', 'email'] },
+          { model: User, as: 'updater', attributes: ['id', 'name', 'email'] },
+          {
+            model: Plan,
+            as: 'plans',
+            attributes: ['id', 'name', 'status', 'price', 'billingCycle', 'templateSchedule'],
+            include: [{
+              model: Subscription,
+              as: 'subscriptions',
+              attributes: ['id', 'status'],
+              where: { status: ['Active', 'Trial'] },
+              required: false
+            }]
+          }
+        ]
+      });
+      if (!pkg) return res.status(404).json({ error: 'Benefit package not found' });
+
+      const pkgJson = pkg.toJSON();
+      const plans = pkgJson.plans || [];
+      const publishedPlans = plans.filter(p => p.status === 'Published');
+      const draftPlans = plans.filter(p => p.status === 'Draft');
+
+      let activeSubs = 0;
+      plans.forEach(p => {
+        if (p.subscriptions && Array.isArray(p.subscriptions)) {
+          activeSubs += p.subscriptions.length;
+        }
+      });
+
+      const exportData = {
+        metadata: {
+          exportedAt: new Date().toISOString(),
+          platform: 'Comrades360',
+          exportType: 'BenefitPackage',
+          schemaVersion: '2.0'
+        },
+        package: {
+          id: pkgJson.id,
+          name: pkgJson.name,
+          description: pkgJson.description,
+          type: pkgJson.type,
+          isActive: pkgJson.isActive,
+          benefits: (pkgJson.benefits || []).map(b => ({
+            featureCode: b.featureCode,
+            featureName: b.feature?.name || b.featureCode,
+            category: b.feature?.category || 'General',
+            description: b.feature?.description || '',
+            limitType: b.limitType,
+            value: b.value,
+            startDate: b.startDate,
+            endDate: b.endDate
+          })),
+          createdBy: pkgJson.creator ? { id: pkgJson.creator.id, name: pkgJson.creator.name, email: pkgJson.creator.email } : null,
+          updatedBy: pkgJson.updater ? { id: pkgJson.updater.id, name: pkgJson.updater.name, email: pkgJson.updater.email } : null,
+          createdAt: pkgJson.createdAt,
+          updatedAt: pkgJson.updatedAt
+        },
+        usageAnalytics: {
+          totalLinkedPlans: plans.length,
+          publishedPlansCount: publishedPlans.length,
+          draftPlansCount: draftPlans.length,
+          activeSubscribersCount: activeSubs,
+          linkedPlans: plans.map(p => ({
+            id: p.id,
+            name: p.name,
+            status: p.status,
+            price: p.price,
+            billingCycle: p.billingCycle,
+            activeSubscribers: (p.subscriptions || []).length
+          }))
+        }
+      };
+
+      return res.status(200).json(exportData);
+    } catch (err) {
+      console.error('❌ Error exporting benefit package:', err);
+      return res.status(500).json({ error: err.message });
+    }
+  }
+
+  async importBenefitPackage(req, res) {
+    try {
+      const { package: pkgData } = req.body;
+      if (!pkgData || !pkgData.name || !pkgData.type) {
+        return res.status(400).json({ error: 'Invalid package data: name and type are required' });
+      }
+
+      try {
+        this.validatePlanBenefits(pkgData.type, pkgData.benefits);
+      } catch (err) {
+        return res.status(400).json({ error: err.message });
+      }
+
+      const pkg = await sequelize.transaction(async (t) => {
+        const createdPkg = await BenefitPackage.create({
+          name: pkgData.name,
+          description: pkgData.description || '',
+          type: pkgData.type
+        }, { transaction: t });
+
+        if (pkgData.benefits && pkgData.benefits.length > 0) {
+          await this.syncPackageBenefits(createdPkg.id, pkgData.benefits, t);
+        }
+        return createdPkg;
+      });
+
+      const result = await BenefitPackage.findByPk(pkg.id, {
+        include: [{ model: PackageBenefit, as: 'benefits', include: [{ model: Feature, as: 'feature' }] }]
+      });
+      return res.status(201).json({ message: 'Benefit package imported successfully', package: result });
+    } catch (err) {
+      console.error('❌ Error importing benefit package:', err);
+      return res.status(500).json({ error: err.message });
+    }
+  }
+
+  async getBenefitTemplates(req, res) {
+    try {
+      const { BenefitTemplates } = require('../services/BenefitTemplates');
+      const templates = BenefitTemplates ? Object.entries(BenefitTemplates).map(([key, tpl]) => ({
+        key,
+        ...tpl
+      })) : [];
+      return res.status(200).json(templates);
+    } catch (err) {
+      console.error('❌ Error fetching benefit templates:', err);
+      return res.status(500).json({ error: err.message });
+    }
+  }
+
+  async applyBenefitTemplate(req, res) {
+    try {
+      const { templateKey, packageId } = req.body;
+      if (!templateKey || !packageId) {
+        return res.status(400).json({ error: 'templateKey and packageId are required' });
+      }
+
+      const { BenefitTemplates } = require('../services/BenefitTemplates');
+      const template = BenefitTemplates && BenefitTemplates[templateKey];
+      if (!template) {
+        return res.status(404).json({ error: `Template "${templateKey}" not found` });
+      }
+
+      const pkg = await BenefitPackage.findByPk(packageId);
+      if (!pkg) return res.status(404).json({ error: 'Benefit package not found' });
+
+      await sequelize.transaction(async (t) => {
+        await this.syncPackageBenefits(packageId, template.benefits || [], t);
+      });
+
+      const result = await BenefitPackage.findByPk(packageId, {
+        include: [{ model: PackageBenefit, as: 'benefits', include: [{ model: Feature, as: 'feature' }] }]
+      });
+      return res.status(200).json({ message: 'Template applied successfully', package: result });
+    } catch (err) {
+      console.error('❌ Error applying benefit template:', err);
+      return res.status(500).json({ error: err.message });
+    }
+  }
+
+  async validateBenefits(req, res) {
+    try {
+      const { type, benefits } = req.body;
+      if (!type) return res.status(400).json({ error: 'Plan/package type is required' });
+
+      try {
+        this.validatePlanBenefits(type, benefits || []);
+        return res.status(200).json({ valid: true, message: 'All benefits are valid for this plan type' });
+      } catch (validationErr) {
+        return res.status(200).json({ valid: false, message: validationErr.message });
+      }
+    } catch (err) {
+      console.error('❌ Error validating benefits:', err);
+      return res.status(500).json({ error: err.message });
+    }
+  }
+
+  async submitAppeal(req, res) {
+    try {
+      const userId = req.user.id;
+      const { subscriptionId, message, attachmentUrl, attachmentType } = req.body;
+      if (!subscriptionId || !message || !String(message).trim()) {
+        return res.status(400).json({ error: 'subscriptionId and message are required' });
+      }
+      const sub = await Subscription.findOne({ where: { id: subscriptionId, userId } });
+      if (!sub) return res.status(404).json({ error: 'Subscription not found' });
+      if (sub.status !== 'Cancelled') {
+        return res.status(400).json({ error: 'Only cancelled subscriptions can be appealed' });
+      }
+      const metadata = attachmentUrl
+        ? { attachmentUrl, attachmentType: attachmentType || 'image', sentAt: new Date() }
+        : { sentAt: new Date() };
+      await SubscriptionEvent.create({
+        subscriptionId: sub.id,
+        userId,
+        eventType: 'AppealSubmitted',
+        performedBy: userId,
+        reason: String(message).trim(),
+        metadata
+      });
+      console.log(`[Appeal] User ${userId} appealed cancellation of Sub #${sub.id}: ${message}`);
+      return res.status(200).json({ success: true, message: 'Appeal submitted. Our team will review within 24 hours.' });
+    } catch (err) {
+      console.error('Error submitting appeal:', err);
+      return res.status(500).json({ error: err.message });
+    }
+  }
+
+  async resubmitPayment(req, res) {
+    try {
+      const subscriptionId = req.params.id;
+      const userId = req.user ? req.user.id : null;
+      const userRole = String(req.user?.role || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+      const isAdmin = userRole === 'admin' || userRole === 'superadmin';
+      const { paymentProofUrl, paymentMethod, paymentSubType, note } = req.body;
+
+      if (!paymentProofUrl && !note) {
+        return res.status(400).json({ error: 'Please provide a payment proof screenshot or transaction details.' });
+      }
+
+      const sub = await Subscription.findByPk(subscriptionId, {
+        include: [{ model: Plan, as: 'plan' }]
+      });
+
+      if (!sub) {
+        return res.status(404).json({ error: 'Subscription not found' });
+      }
+
+      // Check authorization: must be owner or admin
+      if (!isAdmin && sub.userId && sub.userId !== userId) {
+        return res.status(403).json({ error: 'Unauthorized: you can only resubmit payment for your own subscription' });
+      }
+
+      // Allowed statuses for resubmission: Cancelled or Pending
+      if (sub.status !== 'Cancelled' && sub.status !== 'Pending') {
+        return res.status(400).json({ error: `Cannot resubmit payment for subscription with status '${sub.status}'` });
+      }
+
+      // Find existing prepay order linked to this subscription
+      let order = await Order.findOne({
+        where: { subscriptionId: sub.id },
+        order: [['createdAt', 'DESC']]
+      });
+
+      // Prevent redundant resubmissions if already pending verification
+      if (sub.status === 'Pending' && order && order.paymentVerificationStatus === 'pending') {
+        return res.status(400).json({
+          error: 'Payment proof has already been resubmitted and is currently pending review by our team. Please wait for verification.'
+        });
+      }
+
+      if (order) {
+        const updateData = {
+          paymentVerificationStatus: 'pending',
+          needsPaymentVerification: true,
+          paymentConfirmed: true,
+          paymentVerifiedAt: null,
+          paymentVerifiedBy: null,
+          status: 'processing'
+        };
+        if (paymentProofUrl) updateData.paymentProofUrl = paymentProofUrl;
+        if (paymentMethod) updateData.paymentMethod = paymentMethod;
+        if (paymentSubType) updateData.paymentSubType = paymentSubType;
+        if (note) {
+          updateData.customerNotes = order.customerNotes
+            ? `${order.customerNotes}\n[Customer Resubmission]: ${note}`
+            : `[Customer Resubmission]: ${note}`;
+        }
+        await order.update(updateData);
+      } else {
+        // Create new prepay order if none existed
+        const { User } = require('../../../database/models.registry');
+        const customerUser = sub.userId ? await User.findByPk(sub.userId, { attributes: ['id', 'name', 'email', 'phone'] }) : null;
+        const subTotal = sub.customPrice || sub.plan?.price || 0;
+
+        order = await Order.create({
+          userId: sub.userId,
+          orderNumber: `SUB-${Date.now()}`,
+          subscriptionId: sub.id,
+          total: subTotal,
+          status: 'processing',
+          paymentMethod: paymentMethod || 'Prepay - Mpesa',
+          paymentType: 'prepay',
+          paymentSubType: paymentSubType || 'mpesa_prepay',
+          paymentConfirmed: true,
+          items: 1,
+          paymentProofUrl: paymentProofUrl || null,
+          needsPaymentVerification: true,
+          paymentVerificationStatus: 'pending',
+          paymentRejectionReason: sub.cancellationReason ? sub.cancellationReason.replace(/^Payment rejected:\s*/i, '') : null,
+          customerNotes: note ? `[Customer Resubmission]: ${note}` : null,
+          guestData: customerUser ? {
+            name: customerUser.name,
+            email: customerUser.email,
+            phone: customerUser.phone,
+            userId: customerUser.id
+          } : null
+        });
+      }
+
+      // Restore Subscription to Pending status
+      await sub.update({
+        status: 'Pending',
+        cancelledAt: null,
+        cancelledBy: null,
+        cancellationReason: null
+      });
+
+      // Record lifecycle event
+      await SubscriptionEvent.create({
+        subscriptionId: sub.id,
+        userId: userId || sub.userId,
+        eventType: 'PaymentResubmitted',
+        performedBy: userId || sub.userId,
+        reason: note ? `Customer resubmitted payment proof: ${note}` : 'Customer resubmitted payment proof for verification'
+      });
+
+      // Realtime notification to admin queue
+      try {
+        const { getIO } = require('../../../realtime/socket');
+        const io = getIO();
+        if (io) {
+          io.emit('payment_resubmitted', {
+            subscriptionId: sub.id,
+            orderId: order?.id,
+            userId: userId || sub.userId
+          });
+        }
+      } catch (e) {
+        // Socket offline/mocked
+      }
+
+      console.log(`[SUBSCRIPTION] Payment resubmitted for Subscription #${sub.id}, Order #${order?.id} by User #${userId}`);
+
+      return res.status(200).json({
+        success: true,
+        message: 'Payment proof resubmitted successfully. Our team will verify and activate your subscription.',
+        subscription: sub,
+        order
+      });
+    } catch (err) {
+      console.error('Error in resubmitPayment:', err);
+      return res.status(500).json({ error: err.message });
+    }
+  }
+
+  async resubmitPaymentGuest(req, res) {
+    try {
+      const { token } = req.params;
+      const { paymentProofUrl, paymentMethod, paymentSubType, note } = req.body;
+
+      if (!token) {
+        return res.status(400).json({ error: 'Guest token is required' });
+      }
+
+      const sub = await Subscription.findOne({
+        where: { guestManageToken: token },
+        include: [{ model: Plan, as: 'plan' }]
+      });
+
+      if (!sub) {
+        return res.status(404).json({ error: 'Guest subscription not found or link expired' });
+      }
+
+      if (sub.status !== 'Cancelled' && sub.status !== 'Pending') {
+        return res.status(400).json({ error: `Cannot resubmit payment for subscription with status '${sub.status}'` });
+      }
+
+      let order = await Order.findOne({
+        where: { subscriptionId: sub.id },
+        order: [['createdAt', 'DESC']]
+      });
+
+      if (order) {
+        const updateData = {
+          paymentVerificationStatus: 'pending',
+          needsPaymentVerification: true,
+          paymentConfirmed: true,
+          paymentVerifiedAt: null,
+          paymentVerifiedBy: null,
+          status: 'processing'
+        };
+        if (paymentProofUrl) updateData.paymentProofUrl = paymentProofUrl;
+        if (paymentMethod) updateData.paymentMethod = paymentMethod;
+        if (paymentSubType) updateData.paymentSubType = paymentSubType;
+        if (note) {
+          updateData.customerNotes = order.customerNotes
+            ? `${order.customerNotes}\n[Guest Resubmission]: ${note}`
+            : `[Guest Resubmission]: ${note}`;
+        }
+        await order.update(updateData);
+      } else {
+        const subTotal = sub.customPrice || sub.plan?.price || 0;
+        order = await Order.create({
+          userId: null,
+          orderNumber: `SUB-${Date.now()}`,
+          subscriptionId: sub.id,
+          total: subTotal,
+          status: 'processing',
+          paymentMethod: paymentMethod || 'Prepay - Mpesa',
+          paymentType: 'prepay',
+          paymentSubType: paymentSubType || 'mpesa_prepay',
+          paymentConfirmed: true,
+          items: 1,
+          paymentProofUrl: paymentProofUrl || null,
+          needsPaymentVerification: true,
+          paymentVerificationStatus: 'pending',
+          paymentRejectionReason: sub.cancellationReason ? sub.cancellationReason.replace(/^Payment rejected:\s*/i, '') : null,
+          customerNotes: note ? `[Guest Resubmission]: ${note}` : null,
+          guestData: {
+            name: sub.guestName,
+            email: sub.guestEmail,
+            phone: sub.guestPhone
+          }
+        });
+      }
+
+      await sub.update({
+        status: 'Pending',
+        cancelledAt: null,
+        cancelledBy: null,
+        cancellationReason: null
+      });
+
+      await SubscriptionEvent.create({
+        subscriptionId: sub.id,
+        userId: null,
+        eventType: 'PaymentResubmitted',
+        performedBy: null,
+        reason: note ? `Guest resubmitted payment proof: ${note}` : 'Guest resubmitted payment proof for verification'
+      });
+
+      try {
+        const { getIO } = require('../../../realtime/socket');
+        const io = getIO();
+        if (io) {
+          io.emit('payment_resubmitted', {
+            subscriptionId: sub.id,
+            orderId: order?.id,
+            guest: true
+          });
+        }
+      } catch (e) { }
+
+      return res.status(200).json({
+        success: true,
+        message: 'Payment proof resubmitted successfully. Our team will verify and activate your subscription.',
+        subscription: sub,
+        order
+      });
+    } catch (err) {
+      console.error('Error in resubmitPaymentGuest:', err);
+      return res.status(500).json({ error: err.message });
+    }
+  }
+
+
+  /**
+   * GET /subscriptions/admin/:id/events — Admin: fetch all events for a subscription
+   */
+  async getSubscriptionEvents(req, res) {
+    try {
+      const { id } = req.params;
+      const sub = await Subscription.findByPk(id);
+      if (!sub) return res.status(404).json({ error: 'Subscription not found' });
+
+      const events = await SubscriptionEvent.findAll({
+        where: { subscriptionId: id },
+        include: [{ model: User, as: 'user', attributes: ['id', 'name', 'email', 'phone'] }],
+        order: [['createdAt', 'ASC']]
+      });
+      return res.status(200).json(events);
+    } catch (err) {
+      console.error('Error in getSubscriptionEvents:', err);
+      return res.status(500).json({ error: err.message });
+    }
+  }
+
+  /**
+   * GET /subscriptions/admin/:id/invoices — Admin: fetch all invoices for a subscription
+   */
+  async getSubscriptionInvoices(req, res) {
+    try {
+      const { id } = req.params;
+      const sub = await Subscription.findByPk(id);
+      if (!sub) return res.status(404).json({ error: 'Subscription not found' });
+
+      const invoices = await SubscriptionInvoice.findAll({
+        where: { subscriptionId: id },
+        order: [['createdAt', 'DESC']]
+      });
+      return res.status(200).json(invoices);
+    } catch (err) {
+      console.error('Error in getSubscriptionInvoices:', err);
+      return res.status(500).json({ error: err.message });
+    }
+  }
+
+  /**
+   * POST /subscriptions/admin/:id/message — Admin: send a message/reply on a subscription
+   */
+  async adminSendMessage(req, res) {
+    try {
+      const { id } = req.params;
+      const { message, attachmentUrl, attachmentType } = req.body;
+      if (!message || !String(message).trim()) {
+        return res.status(400).json({ error: 'message is required' });
+      }
+      const sub = await Subscription.findByPk(id);
+      if (!sub) return res.status(404).json({ error: 'Subscription not found' });
+
+      const metadata = {
+        adminName: req.user.name || req.user.email,
+        sentAt: new Date(),
+        ...(attachmentUrl ? { attachmentUrl, attachmentType: attachmentType || 'image' } : {})
+      };
+
+      const event = await SubscriptionEvent.create({
+        subscriptionId: id,
+        userId: req.user.id,
+        eventType: 'AdminMessage',
+        performedBy: req.user.id,
+        reason: String(message).trim(),
+        metadata
+      });
+
+      // Notify customer via socket if available
+      try {
+        const { getIO } = require('../../../realtime/socket');
+        const io = getIO();
+        if (io && sub.userId) {
+          io.to(`user_${sub.userId}`).emit('subscription_message', {
+            subscriptionId: sub.id,
+            eventType: 'AdminMessage',
+            message: String(message).trim(),
+            adminName: metadata.adminName,
+            createdAt: event.createdAt
+          });
+        }
+      } catch (e) { }
+
+      return res.status(200).json({ success: true, event });
+    } catch (err) {
+      console.error('Error in adminSendMessage:', err);
+      return res.status(500).json({ error: err.message });
+    }
+  }
+
+  /**
+   * GET /subscriptions/:id/messages — Customer or Admin: fetch AppealSubmitted + AdminMessage events
+   */
+  async getSubscriptionMessages(req, res) {
+    try {
+      const { id } = req.params;
+      const userId = req.user.id;
+      const sub = await Subscription.findOne({ where: { id } });
+      if (!sub) return res.status(404).json({ error: 'Subscription not found' });
+      const userRole = String(req.user?.role || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+      const isAdmin = userRole === 'admin' || userRole === 'superadmin';
+      if (!isAdmin && sub.userId !== userId) {
+        return res.status(403).json({ error: 'Forbidden' });
+      }
+      const { Op } = require('sequelize');
+      const events = await SubscriptionEvent.findAll({
+        where: {
+          subscriptionId: id,
+          eventType: { [Op.in]: ['AppealSubmitted', 'AdminMessage'] }
+        },
+        include: [{ model: User, as: 'user', attributes: ['id', 'name', 'email'] }],
+        order: [['createdAt', 'ASC']]
+      });
+      return res.status(200).json(events);
+    } catch (err) {
+      console.error('Error in getSubscriptionMessages:', err);
+      return res.status(500).json({ error: err.message });
+    }
+  }
+
 }
 
 module.exports = new SubscriptionController();

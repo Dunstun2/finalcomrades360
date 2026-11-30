@@ -5,7 +5,8 @@ import subscriptionService from '@/shared/services/subscriptionService';
 import api from '@/shared/services/api';
 import { toast } from 'react-toastify';
 import LoadingSpinner from '@/shared/components/LoadingSpinner';
-import MealPlanBuilder from '@/shared/components/MealPlanBuilder';
+import MealPlanBuilder, { generateUniquePlanName } from '@/shared/components/MealPlanBuilder';
+import SubscriptionConfirmation from '@/shared/components/SubscriptionConfirmation';
 
 export default function CreatePersonalMealPlan() {
   const navigate = useNavigate();
@@ -18,15 +19,29 @@ export default function CreatePersonalMealPlan() {
   const [loading,           setLoading]           = useState(true);
 
   // ── Builder lift-state ────────────────────────────────
-  const [planName,         setPlanName]         = useState('');
-  const [billingCycle,     setBillingCycle]     = useState('weekly');
-  const [selectedPackageId, setSelectedPackageId] = useState(null);
+  const packageIdParam = searchParams.get('packageId');
+  const [planName,          setPlanName]          = useState(() => generateUniquePlanName('My Personal Plan'));
+  // Meal plans are one-time payments — billingCycle is always null
+  const billingCycle = null;
+  const setBillingCycle = () => {}; // no-op, kept for prop compatibility
+  const [selectedPackageId, setSelectedPackageId] = useState(
+    packageIdParam ? parseInt(packageIdParam, 10) : null
+  );
   const [isSubmitting,     setIsSubmitting]     = useState(false);
   const [currentSlots,     setCurrentSlots]     = useState([]);
   const [displayPrice,     setDisplayPrice]     = useState(0);
+  const [showConfirmation, setShowConfirmation] = useState(false);
+  const [selectedPlanForModal, setSelectedPlanForModal] = useState(null);
 
   const [activeTab,          setActiveTab]          = useState('create'); // 'create' or 'packages'
   const [expandedPkgId,      setExpandedPkgId]      = useState(null); // ID of package showing details
+
+  useEffect(() => {
+    const pkgId = searchParams.get('packageId');
+    if (pkgId) {
+      setSelectedPackageId(parseInt(pkgId, 10));
+    }
+  }, [searchParams]);
 
   const describeBenefit = (benefit) => {
     const name = benefit.feature?.name || benefit.featureName || benefit.featureCode || 'This feature';
@@ -133,62 +148,72 @@ export default function CreatePersonalMealPlan() {
       }
 
       if (subscribeNow) {
-        // Step 2: Create payment for the plan
-        console.log('💳 Creating payment...');
-        const payment = await subscriptionService.createSubscriptionPayment(
-          createdPlan.id,
-          'mpesa' // Default to M-Pesa for logged users, could be made configurable
-        );
-        
-        // Step 3: Process M-Pesa payment
-        console.log('📱 Processing M-Pesa payment...');
-        const PaymentService = (await import('@/modules/services/services/paymentService.js')).default;
-        const paymentResult = await PaymentService.initiateMpesaPayment(
-          payment.orderId,
-          user?.phone, // Use user's registered phone
-          payment.amount
-        );
-        
-        // Step 4: Poll for payment completion
-        let paymentCompleted = false;
-        let attempts = 0;
-        const maxAttempts = 30;
-        
-        while (!paymentCompleted && attempts < maxAttempts) {
-          await new Promise(resolve => setTimeout(resolve, 5000));
-          const paymentId = paymentResult.payment?.id || paymentResult.paymentId;
-          const status = await PaymentService.checkPaymentStatus(paymentId);
-          
-          if (status.payment?.status === 'completed') {
-            paymentCompleted = true;
-            break;
-          } else if (status.payment?.status === 'failed') {
-            throw new Error('Payment failed. Please try again.');
-          }
-          
-          attempts++;
-        }
-        
-        if (!paymentCompleted) {
-          throw new Error('Payment is taking longer than expected. Please check your M-Pesa and try again.');
-        }
-        
-        // Step 5: Confirm subscription after successful payment
-        console.log('✅ Confirming subscription...');
-        await subscriptionService.confirmSubscriptionPayment(payment.id, {
-          paymentId: paymentResult.payment?.id || paymentResult.paymentId
-        });
-        
-        toast.success('🎉 Plan created and payment successful! Your subscription is now active!');
-        navigate('/customer/my-subscription');
+        // Hydrate schedule items with food details for the confirmation modal
+        const foodMap = Object.fromEntries(fastFoodItems.map(f => [f.id, f]));
+        const hydratedSchedule = (payload.templateSchedule || []).map(entry => ({
+          ...entry,
+          fastFoodItems: (entry.fastFoodItemIds || []).map(fId => foodMap[fId]).filter(Boolean),
+        }));
+        const selectedPkg = availablePackages.find(p => p.id === selectedPackageId);
+
+        const planForCheckout = {
+          ...createdPlan,
+          id: createdPlan.id,
+          name: createdPlan.name || planName,
+          price: displayPrice || createdPlan.price,
+          finalPrice: displayPrice || createdPlan.price,
+          templateSchedule: hydratedSchedule,
+          benefitPackage: selectedPkg || createdPlan.benefitPackage,
+          benefits: selectedPkg?.benefits || createdPlan.benefits || [],
+        };
+
+        setSelectedPlanForModal(planForCheckout);
+        setShowConfirmation(true);
       } else {
-        // Regular create flow - just create and go to plans list
-        toast.success('✅ Your personal meal plan has been created!');
+        // Saved as draft
+        toast.success('✅ Plan saved as draft! You can review or subscribe to it anytime under Available Meal Plans.');
         navigate('/customer/meal-plans');
       }
     } catch (err) {
       console.error('❌ Operation failed:', err);
       toast.error(err.response?.data?.error || err.message || `Failed to ${subscribeNow ? 'create and subscribe to' : 'create'} meal plan`);
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleConfirmSubscription = async (plan, paymentData) => {
+    setIsSubmitting(true);
+    try {
+      const subscriptionPayload = {
+        planId: plan.id,
+        customSchedule: plan.templateSchedule,
+        paymentProofUrl: paymentData.paymentProofUrl,
+        paymentMethod: `Prepay - ${paymentData.paymentSubMethod.replace('_', ' ').replace(/\b\w/g, l => l.toUpperCase())}`,
+        paymentSubType: paymentData.paymentSubMethod === 'mpesa' ? 'mpesa_prepay' : (paymentData.paymentSubMethod === 'airtel_money' ? 'airtel_money_prepay' : (paymentData.paymentSubMethod === 'bank_transfer' ? 'bank_transfer_prepay' : paymentData.paymentSubMethod)),
+      };
+
+      if (paymentData.guestData) {
+        subscriptionPayload.guestName = paymentData.guestData.name;
+        subscriptionPayload.guestEmail = paymentData.guestData.email;
+        subscriptionPayload.guestPhone = paymentData.guestData.phone;
+        subscriptionPayload.guestDeliveryAddress = paymentData.guestData.deliveryAddress;
+      }
+
+      const subscriptionResponse = await api.post('/subscriptions/subscribe', subscriptionPayload);
+      const { paymentStatus } = subscriptionResponse.data;
+
+      if (paymentStatus === 'pending_verification') {
+        toast.success('Subscription created! Your payment is being verified. You will be notified once approved.', { duration: 6000 });
+      } else {
+        toast.success('🎉 Subscription activated successfully!', { duration: 4000 });
+      }
+
+      setShowConfirmation(false);
+      setSelectedPlanForModal(null);
+      navigate('/customer/orders');
+    } catch (err) {
+      toast.error(err.response?.data?.error || err.message || 'Subscription failed');
     } finally {
       setIsSubmitting(false);
     }
@@ -207,9 +232,10 @@ export default function CreatePersonalMealPlan() {
 
     // Build the payload from current state
     const payload = {
-      name: planName || 'My Meal Plan',
+      name: planName?.trim() || generateUniquePlanName('My Personal Plan'),
       description: '',
       billingCycle,
+      status: subscribeNow ? 'Published' : 'Draft',
       templateSchedule: currentSlots.map(({ _id, fastFoodItemId: _l, fastFoodItemIds: _li, fastFoodItemQtys, ...rest }) => ({
         ...rest,
         fastFoodItemIds: Object.entries(fastFoodItemQtys || {}).flatMap(([id, qty]) =>
@@ -311,7 +337,7 @@ export default function CreatePersonalMealPlan() {
                 disabled={isSubmitting || currentSlots.length === 0 || currentSlots.some(s => !Object.keys(s.fastFoodItemQtys || {}).length)}
                 className="bg-white/20 hover:bg-white/30 text-white font-bold px-6 py-3 rounded-lg border border-white/30 transition-all text-sm shadow-lg disabled:opacity-50 flex-1 sm:flex-none whitespace-nowrap"
               >
-                {isSubmitting ? 'Creating...' : 'Create & Save for Later'}
+                {isSubmitting ? 'Saving...' : '💾 Save as Draft'}
               </button>
               <button
                 type="button"
@@ -319,7 +345,7 @@ export default function CreatePersonalMealPlan() {
                 disabled={isSubmitting || currentSlots.length === 0 || currentSlots.some(s => !Object.keys(s.fastFoodItemQtys || {}).length)}
                 className="bg-white text-blue-700 font-bold px-8 py-3 rounded-lg shadow-xl hover:bg-blue-50 transition-all text-sm disabled:opacity-50 flex-1 sm:flex-none whitespace-nowrap"
               >
-                {isSubmitting ? 'Processing...' : '⚡ Create & Subscribe Now'}
+                {isSubmitting ? 'Processing...' : '⚡ Subscribe Now'}
               </button>
             </div>
           </div>
@@ -414,6 +440,19 @@ export default function CreatePersonalMealPlan() {
             )}
           </div>
         </div>
+      )}
+
+      {/* Subscription Confirmation & Payment Modal */}
+      {showConfirmation && selectedPlanForModal && (
+        <SubscriptionConfirmation
+          plan={selectedPlanForModal}
+          onConfirm={handleConfirmSubscription}
+          onCancel={() => {
+            setShowConfirmation(false);
+            setSelectedPlanForModal(null);
+          }}
+          isLoading={isSubmitting}
+        />
       )}
     </div>
   );

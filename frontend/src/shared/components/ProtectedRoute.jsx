@@ -11,7 +11,7 @@ const SuspensionMessage = ({ role }) => {
     useEffect(() => {
         api.get('/platform/status')
             .then(res => setConfig(res.data?.systemInfo || null))
-            .catch(() => {});
+            .catch(() => { });
     }, []);
 
     const supportEmail = config?.supportEmail || 'support@comrades360.shop';
@@ -37,7 +37,7 @@ const SuspensionMessage = ({ role }) => {
                     </p>
                     <p className="leading-relaxed">Please contact our support team at <a href={`mailto:${supportEmail}`} className="text-blue-600 hover:underline font-medium">{supportEmail}</a> or reach out to a platform administrator for more details regarding your suspension.</p>
                 </div>
-                <button 
+                <button
                     onClick={() => window.location.href = '/'}
                     className="inline-flex items-center justify-center w-full px-4 py-3 bg-blue-600 hover:bg-blue-700 text-white font-medium rounded-xl transition-colors shadow-sm shadow-blue-200"
                 >
@@ -115,20 +115,20 @@ const ProtectedRoute = ({ children, requiredRole }) => {
     // New: Check for seller profile completeness
     const isSeller = userRoles.includes('seller');
     const onSellerRoute = location.pathname.startsWith('/seller');
-    const onBusinessLocationPage = location.pathname === '/seller/business-location';
+    const onProfilePage = location.pathname === '/seller/profile';
 
-    if (isSeller && onSellerRoute && !onBusinessLocationPage) {
+    if (isSeller && onSellerRoute && !onProfilePage) {
         if (!isSellerProfileComplete(user)) {
-            console.warn(`[ProtectedRoute] Incomplete seller profile redirected to business-location`);
-            return <Navigate to="/seller/business-location" state={{ from: location, incompleteProfile: true }} replace />;
+            console.warn(`[ProtectedRoute] Incomplete seller profile redirected to profile`);
+            return <Navigate to="/seller/profile" state={{ from: location, incompleteProfile: true }} replace />;
         }
     }
 
-    // Verify that if any of the user's active roles (other than customer/admin)
+    // Verify that if any of the user's active roles (other than customer/admin/fastfood_worker)
     // require verification, they are indeed verified.
-    const hasSpecialistRole = userRoles.some(r => r !== 'customer' && !['admin', 'superadmin', 'super_admin'].includes(r));
+    const hasSpecialistRole = userRoles.some(r => r !== 'customer' && !['admin', 'superadmin', 'super_admin', 'fastfood_worker'].includes(r));
 
-    if (hasSpecialistRole && !isAdmin && !user.isVerified) {
+    if (hasSpecialistRole && !isAdmin && !user.isVerified && !location.pathname.startsWith('/worker')) {
         console.warn(`[ProtectedRoute] Unverified specialist (${userRoles.join(', ')}) redirected to verification dashboard`);
         return <Navigate to="/customer/account-verification" replace />;
     }

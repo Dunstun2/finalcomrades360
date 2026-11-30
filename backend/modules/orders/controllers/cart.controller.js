@@ -73,10 +73,13 @@ const buildFastFoodSellerQuantityMap = (items = []) => {
   return quantities;
 };
 
-const calculateGroupedDeliveryFee = (items = []) => {
+const calculateGroupedDeliveryFee = (items = [], platformConfig = {}) => {
   let totalDeliveryFee = 0;
   const sellerQuantities = buildFastFoodSellerQuantityMap(items);
   const sellerFees = new Map();
+
+  // Import the fastfood worker notifier for delivery fee calculation
+  const { calculateFastFoodDeliveryFee } = require('../../../utils/fastfoodWorkerNotifier');
 
   items
     .filter((item) => item.itemType === 'fastfood')
@@ -84,11 +87,18 @@ const calculateGroupedDeliveryFee = (items = []) => {
       const sellerKey = getFastFoodSellerKey(item);
       const sellerToken = sellerKey === null ? `fastfood:${item.fastFoodId || item.id}` : `fastfood:${sellerKey}`;
       if (!sellerFees.has(sellerToken)) {
-        // PRIORITIZE LIVE DATA: Use item.fastFood.deliveryFee if available
-        const liveFee = item.fastFood?.deliveryFee !== undefined && item.fastFood?.deliveryFee !== null 
-          ? Number(item.fastFood.deliveryFee) 
-          : Number(item.deliveryFee || 0);
-        sellerFees.set(sellerToken, liveFee);
+        let deliveryFee = 0;
+
+        if (item.fastFood) {
+          deliveryFee = calculateFastFoodDeliveryFee(item.fastFood, {
+            ...platformConfig,
+            defaultDeliveryFee: Number(item.fastFood.deliveryFee || 0)
+          }, item);
+        } else {
+          deliveryFee = Number(item.deliveryFee || 0);
+        }
+
+        sellerFees.set(sellerToken, deliveryFee);
       }
     });
 
@@ -101,12 +111,14 @@ const calculateGroupedDeliveryFee = (items = []) => {
 
       if (sellerFees.has(sellerToken)) {
         const sellerQty = sellerQuantities.get(sellerToken) || 0;
+        // Apply incremental fee based on quantity
         totalDeliveryFee += calculateFastFoodSellerIncrementalFee(sellerFees.get(sellerToken), sellerQty);
         sellerFees.delete(sellerToken);
       }
       return;
     }
 
+    // Regular products and services - use standard calculation
     let unitFee = 0;
     if (item.itemType === 'service' && item.service) {
       unitFee = Number(item.service.deliveryFee || 0);
@@ -255,7 +267,8 @@ const getCartDataInternal = async (userId, cartType = 'personal') => {
           'id', 'name', 'mainImage', 'preparationTimeMinutes', 'displayPrice', 'basePrice', 'discountPrice', 'discountPercentage',
           'vendor', 'isAvailable', 'availabilityMode', 'availableFrom', 'availableTo',
           'availabilityDays', 'isActive', 'approved',
-          'deliveryFee', 'marketingEnabled', 'marketingCommission', 'marketingCommissionType',
+          'deliveryFee', 'preparationType', 'readyQuantity', 'prepareOnOrderDeliveryFee', 'readyToOrderDeliveryFee',
+          'marketingEnabled', 'marketingCommission', 'marketingCommissionType',
           'sizeVariants', 'comboOptions'
         ],
         include: [
@@ -338,7 +351,7 @@ const getCartDataInternal = async (userId, cartType = 'personal') => {
       if (itemDetails) {
         const itemName = itemDetails.name || itemDetails.title || 'Unknown Item';
         item.setDataValue('itemName', itemName);
-        
+
         let itemImage = null;
         if (item.itemType === 'fastfood') {
           itemImage = itemDetails.mainImage || (Array.isArray(itemDetails.galleryImages) ? itemDetails.galleryImages[0] : null);
@@ -353,7 +366,7 @@ const getCartDataInternal = async (userId, cartType = 'personal') => {
       // ── RESOLVE ROBUST SELLER BUSINESS NAME ───────────────────────────────
       let sellerUser = null;
       const type = (item.itemType || '').toLowerCase().trim();
-      
+
       // Try mapping based on item type first
       if (type === 'fastfood') {
         sellerUser = item.fastFood?.vendorDetail;
@@ -366,25 +379,25 @@ const getCartDataInternal = async (userId, cartType = 'personal') => {
       // Exhaustive fallback: if primary mapping failed, try other associations 
       // (safeguard against data mismatches in itemType)
       if (!sellerUser) {
-        sellerUser = item.product?.seller || 
-                     item.fastFood?.vendorDetail || 
-                     item.service?.provider ||
-                     item.product?.addedByUser || 
-                     item.fastFood?.creator || 
-                     item.service?.creator;
+        sellerUser = item.product?.seller ||
+          item.fastFood?.vendorDetail ||
+          item.service?.provider ||
+          item.product?.addedByUser ||
+          item.fastFood?.creator ||
+          item.service?.creator;
       }
 
       // Priority: 1. Business Name (non-empty), 2. Personal Name, 3. Default
-      const businessName = (sellerUser?.businessName && typeof sellerUser.businessName === 'string') 
-        ? sellerUser.businessName.trim() 
+      const businessName = (sellerUser?.businessName && typeof sellerUser.businessName === 'string')
+        ? sellerUser.businessName.trim()
         : null;
-      
+
       const personalName = (sellerUser?.name && typeof sellerUser.name === 'string')
         ? sellerUser.name.trim()
         : null;
 
       const sellerBusinessName = businessName || personalName || 'Direct Seller';
-      
+
       // DIAGNOSTIC LOG (to backend console for user monitoring)
       if (sellerBusinessName === 'Direct Seller') {
         console.warn(`[CART_ENRICH] Failed to resolve business name for item ${item.id} (Type: ${type}). SellerUser found: ${!!sellerUser}`);
@@ -412,8 +425,8 @@ const getCartDataInternal = async (userId, cartType = 'personal') => {
 
       if (item.itemType === 'fastfood') {
         // PRIORITIZE LIVE DATA: Use fastFood model's fee if it exists
-        const lineDeliveryFee = item.fastFood?.deliveryFee !== null && item.fastFood?.deliveryFee !== undefined 
-          ? Number(item.fastFood.deliveryFee) 
+        const lineDeliveryFee = item.fastFood?.deliveryFee !== null && item.fastFood?.deliveryFee !== undefined
+          ? Number(item.fastFood.deliveryFee)
           : Number(item.deliveryFee || 0);
         item.setDataValue('deliveryFee', lineDeliveryFee);
       } else {
@@ -435,7 +448,17 @@ const getCartDataInternal = async (userId, cartType = 'personal') => {
     }
   });
 
-  totalDeliveryFee = calculateGroupedDeliveryFee(validItems);
+  let systemRouteFee = 0;
+  try {
+    const { PlatformConfig } = require('../../../database/models.registry');
+    const routeFeesConfig = await PlatformConfig.findOne({ where: { key: 'delivery_route_fees' } });
+    if (routeFeesConfig) {
+      const parsed = typeof routeFeesConfig.value === 'string' ? JSON.parse(routeFeesConfig.value) : routeFeesConfig.value;
+      systemRouteFee = Number(parsed?.seller_to_customer?.fee || 0);
+    }
+  } catch (e) {}
+
+  totalDeliveryFee = calculateGroupedDeliveryFee(validItems, { systemDeliveryFee: systemRouteFee });
 
   const summary = {
     subtotal,
@@ -451,13 +474,14 @@ const getCartDataInternal = async (userId, cartType = 'personal') => {
 const addToCart = async (req, res) => {
   try {
     const userId = req.user.id;
-    let { productId, fastFoodId, serviceId, quantity = 1, type = 'product', cartType = 'personal', variantId, comboId, batchId } = req.body;
+    let { productId, fastFoodId, serviceId, quantity = 1, type = 'product', cartType = 'personal', variantId, comboId, batchId, preparationChoice } = req.body;
 
     console.log('🛒 [CART DEBUG] addToCart Request - VERIFY_CART_FIX_V2_ACTIVE:', {
       userId,
       userRole: req.user.role,
       isVerified: req.user.isVerified,
-      body: req.body
+      body: req.body,
+      preparationChoice // Log the customer's section choice
     });
 
     const isFastFood = type === 'fastfood';
@@ -612,7 +636,7 @@ const addToCart = async (req, res) => {
         if (variant) {
           price = Number(variant.discountPrice || variant.displayPrice || variant.basePrice || price);
           // Use the effective variant ID for the cart record
-          variantId = effectiveVariantId; 
+          variantId = effectiveVariantId;
         } else {
           console.warn(`⚠️ [CART DEBUG] Product variant ${effectiveVariantId} not found for product ${itemDetails.id}`);
         }
@@ -663,11 +687,11 @@ const addToCart = async (req, res) => {
       // This ensures that clicking "Add to Cart" multiple times actually adds more items.
       const newQuantity = existingCartItem.quantity + parsedQuantity;
       const unitPrice = Number(existingCartItem.price);
-      
+
       // Recalculate totals and commissions
       const newTotal = unitPrice * newQuantity;
       const newItemCommission = calculateItemCommission(itemDetails, unitPrice, newQuantity);
-      
+
       // Delivery fee logic alignment: Fastfood is once per seller, others are per-item
       const unitDeliveryFee = Number(itemDetails.deliveryFee || 0);
       const newDeliveryFee = isFastFood ? unitDeliveryFee : unitDeliveryFee * newQuantity;
@@ -703,7 +727,8 @@ const addToCart = async (req, res) => {
         itemType: isFastFood ? 'fastfood' : (isService ? 'service' : 'product'),
         variantId: variantId || null,
         comboId: comboId || null,
-        batchId: batchId || null
+        batchId: batchId || null,
+        preparationChoice: preparationChoice || null // Store customer's section choice
       };
 
       if (isFastFood) {
@@ -987,7 +1012,7 @@ const setFastFoodOrderBatch = async (req, res) => {
 
     if (batchId === null || batchId === '') {
       const { Cart } = require('../../../database/models.registry');
-      await Cart.update({ batchId: null }, { 
+      await Cart.update({ batchId: null }, {
         where: { userId, cartType, itemType: 'fastfood' }
       });
       return res.json({

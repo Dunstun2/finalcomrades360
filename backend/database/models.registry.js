@@ -20,6 +20,7 @@ const HeroPromotion = require('../modules/marketing/models/HeroPromotion')(seque
 const PasswordReset = require('../modules/auth/models/PasswordReset')(sequelize, Sequelize.DataTypes);
 const Wishlist = require('../modules/users/models/Wishlist')(sequelize, Sequelize.DataTypes);
 const Payment = require('../modules/finance/models/Payment')(sequelize, Sequelize.DataTypes);
+const PaymentMethod = require('../modules/finance/models/PaymentMethod')(sequelize, Sequelize.DataTypes);
 const ProductVariant = require('../modules/products/models/ProductVariant')(sequelize, Sequelize.DataTypes);
 const Transaction = require('../modules/finance/models/Transaction')(sequelize, Sequelize.DataTypes);
 const UserRole = require('../modules/users/models/UserRole')(sequelize, Sequelize.DataTypes);
@@ -34,6 +35,7 @@ const ProductInquiry = require('../modules/products/models/ProductInquiry')(sequ
 const ProductInquiryReply = require('../modules/products/models/ProductInquiryReply')(sequelize, Sequelize.DataTypes);
 const ProductView = require('../modules/products/models/ProductView')(sequelize, Sequelize.DataTypes);
 const FastFood = require('../modules/fastfood/models/FastFood')(sequelize, Sequelize.DataTypes);
+const FastFoodWorker = require('../modules/fastfood/models/FastFoodWorker')(sequelize, Sequelize.DataTypes);
 const PlatformConfig = require('../modules/platform/models/PlatformConfig')(sequelize, Sequelize.DataTypes);
 const PlatformWallet = require('../modules/platform/models/PlatformWallet')(sequelize, Sequelize.DataTypes);
 const PlatformTransaction = require('../modules/platform/models/PlatformTransaction')(sequelize, Sequelize.DataTypes);
@@ -68,6 +70,7 @@ const BlockedIP = require('../modules/users/models/BlockedIP')(sequelize, Sequel
 const VerifiedContact = require('../modules/users/models/VerifiedContact')(sequelize, Sequelize.DataTypes);
 const KnownLocation = require('../modules/delivery/models/KnownLocation')(sequelize, Sequelize.DataTypes);
 const PromoCode = require('../modules/marketing/models/PromoCode')(sequelize, Sequelize.DataTypes);
+const Campaign = require('../modules/marketing/models/Campaign')(sequelize, Sequelize.DataTypes);
 const AboutPage = require('../models/AboutPage')(sequelize, Sequelize.DataTypes);
 const TeamMember = require('../models/TeamMember')(sequelize, Sequelize.DataTypes);
 const ContactPage = require('../models/ContactPage')(sequelize, Sequelize.DataTypes);
@@ -80,8 +83,10 @@ const BlogRating = require('../models/BlogRating')(sequelize, Sequelize.DataType
 const Plan = require('../modules/subscriptions/models/Plan')(sequelize, Sequelize.DataTypes);
 const Feature = require('../modules/subscriptions/models/Feature')(sequelize, Sequelize.DataTypes);
 const BenefitPackage = require('../modules/subscriptions/models/BenefitPackage')(sequelize, Sequelize.DataTypes);
-const PackageBenefit = require('../modules/subscriptions/models/PackageBenefit')(sequelize, Sequelize.DataTypes);
-const PlanBenefit = require('../modules/subscriptions/models/PlanBenefit')(sequelize, Sequelize.DataTypes);
+const Benefit = require('../modules/subscriptions/models/Benefit')(sequelize, Sequelize.DataTypes);
+// Legacy compatibility aliases pointing to unified Benefit model
+const PackageBenefit = Benefit;
+const PlanBenefit = Benefit;
 const Subscription = require('../modules/subscriptions/models/Subscription')(sequelize, Sequelize.DataTypes);
 const SubscriptionUsage = require('../modules/subscriptions/models/SubscriptionUsage')(sequelize, Sequelize.DataTypes);
 const MealSchedule = require('../modules/subscriptions/models/MealSchedule')(sequelize, Sequelize.DataTypes);
@@ -89,9 +94,15 @@ const MealOccurrence = require('../modules/subscriptions/models/MealOccurrence')
 const SubscriptionInvoice = require('../modules/subscriptions/models/SubscriptionInvoice')(sequelize, Sequelize.DataTypes);
 const SubscriptionEvent = require('../modules/subscriptions/models/SubscriptionEvent')(sequelize, Sequelize.DataTypes);
 
+// ── Voucher System ──────────────────────────────────────────────────────────
+const VoucherPackage = require('../modules/vouchers/models/VoucherPackage')(sequelize, Sequelize.DataTypes);
+const Voucher = require('../modules/vouchers/models/Voucher')(sequelize, Sequelize.DataTypes);
+const VoucherRedemption = require('../modules/vouchers/models/VoucherRedemption')(sequelize, Sequelize.DataTypes);
+
 const models = {
   User,
   PromoCode,
+  Campaign,
   AboutPage,
   TeamMember,
   ContactPage,
@@ -122,6 +133,7 @@ const models = {
   PasswordReset,
   Wishlist,
   Payment,
+  PaymentMethod,
   ProductVariant,
   ProductView,
   Transaction,
@@ -131,6 +143,7 @@ const models = {
   Service,
   ServiceImage,
   FastFood,
+  FastFoodWorker,
   PlatformConfig,
   PlatformWallet,
   PlatformTransaction,
@@ -165,10 +178,9 @@ const models = {
   VerifiedContact,
   KnownLocation,
   BenefitPackage,
-  PackageBenefit,
+  Benefit,
   Plan,
   Feature,
-  PlanBenefit,
   Subscription,
   SubscriptionUsage,
   MealSchedule,
@@ -179,15 +191,25 @@ const models = {
 
 // Set up associations
 Object.values(models).forEach(model => {
-  if (model.associate) {
+  if (model && typeof model.associate === 'function') {
     model.associate(models);
   }
 });
+
+// ── Voucher System Associations ─────────────────────────────────────────────
+VoucherPackage.hasMany(Voucher, { foreignKey: 'voucherPackageId', as: 'vouchers' });
+Voucher.belongsTo(VoucherPackage, { foreignKey: 'voucherPackageId', as: 'package' });
+Voucher.hasMany(VoucherRedemption, { foreignKey: 'voucherId', as: 'redemptions' });
+VoucherRedemption.belongsTo(Voucher, { foreignKey: 'voucherId', as: 'voucher' });
+// Order associations for VoucherRedemption
+VoucherRedemption.belongsTo(Order, { foreignKey: 'orderId', as: 'order' });
+Order.hasMany(VoucherRedemption, { foreignKey: 'orderId', as: 'voucherRedemptions' });
 
 // Re-export all models for easy access
 module.exports = {
   User,
   PromoCode,
+  Campaign,
   AboutPage,
   TeamMember,
   ContactPage,
@@ -218,6 +240,7 @@ module.exports = {
   PasswordReset,
   Wishlist,
   Payment,
+  PaymentMethod,
   ProductVariant,
   ProductView,
   Transaction,
@@ -227,6 +250,7 @@ module.exports = {
   Service,
   ServiceImage,
   FastFood,
+  FastFoodWorker,
   PlatformConfig,
   PlatformWallet,
   PlatformTransaction,
@@ -259,7 +283,9 @@ module.exports = {
   AdminAuditLog,
   BlockedIP,
   VerifiedContact,
+  KnownLocation,
   BenefitPackage,
+  Benefit,
   PackageBenefit,
   Plan,
   Feature,
@@ -270,6 +296,10 @@ module.exports = {
   MealOccurrence,
   SubscriptionInvoice,
   SubscriptionEvent,
+  // Voucher System
+  VoucherPackage,
+  Voucher,
+  VoucherRedemption,
   sequelize,
   Sequelize,
   Op: Sequelize.Op

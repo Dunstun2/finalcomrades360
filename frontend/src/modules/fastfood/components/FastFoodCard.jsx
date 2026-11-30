@@ -23,7 +23,8 @@ export default function FastFoodCard({
   showBasePrice = false,
   hideImageBadges = false,
   imageHeight = '',
-  hideTitle = false
+  hideTitle = false,
+  preparationChoice // NEW: 'ready' or 'made_to_order' based on which section customer clicked from
 }) {
   const navigateHook = useNavigate();
   const navigate = navigateProp || navigateHook;
@@ -43,8 +44,16 @@ export default function FastFoodCard({
     e?.preventDefault?.();
 
     logAction('click');
+
+    // Pass preparationChoice to detail page
+    const navigationState = {
+      from: location.pathname,
+      preparationChoice, // Pass which section user clicked from
+      ...extraState
+    };
+
     if (onView) onView(item);
-    else if (navigate) navigate(`/fastfood/${item.id}`, { state: { from: location.pathname, ...extraState } });
+    else if (navigate) navigate(`/fastfood/${item.id}`, { state: navigationState });
   };
 
   const logAction = async (actionType) => {
@@ -145,29 +154,29 @@ export default function FastFoodCard({
   const finalPrice = showBasePrice
     ? Number(item.basePrice || 0)
     : Number(
-      firstVariant?.discountPrice || 
-      firstVariant?.displayPrice || 
-      firstVariant?.basePrice || 
-      firstVariant?.price || 
-      item.discountPrice || 
-      item.displayPrice || 
-      item.basePrice || 
-      item.price || 
+      firstVariant?.discountPrice ||
+      firstVariant?.displayPrice ||
+      firstVariant?.basePrice ||
+      firstVariant?.price ||
+      item.discountPrice ||
+      item.displayPrice ||
+      item.basePrice ||
+      item.price ||
       0
     );
 
   const originalPrice = Number(
-    firstVariant?.displayPrice || 
-    firstVariant?.basePrice || 
-    firstVariant?.price || 
-    item.displayPrice || 
-    item.basePrice || 
-    item.price || 
+    firstVariant?.displayPrice ||
+    firstVariant?.basePrice ||
+    firstVariant?.price ||
+    item.displayPrice ||
+    item.basePrice ||
+    item.price ||
     0
   );
 
   const hasDiscount = !showBasePrice && (
-    (firstVariant && Number(firstVariant.discountPercentage) > 0) || 
+    (firstVariant && Number(firstVariant.discountPercentage) > 0) ||
     (!firstVariant && Number(item.discountPercentage) > 0)
   ) && finalPrice < originalPrice;
 
@@ -233,13 +242,18 @@ export default function FastFoodCard({
 
         {!hideImageBadges && (
           <div className="absolute top-1 left-7 sm:top-2 sm:left-8 z-[20]">
-            {item.preparationType === 'ready' ? (
+            {/* Check if item supports BOTH modes */}
+            {item.preparationType === 'made_to_order' && item.readyQuantity > 0 ? (
+              <span className="bg-blue-600/95 backdrop-blur-sm text-white text-[9px] sm:text-[10px] font-black px-1.5 sm:px-2 py-0.5 rounded shadow flex items-center gap-0.5" title="Available as Ready or Made to Order">
+                ⚡👨‍🍳 BOTH
+              </span>
+            ) : item.preparationType === 'ready' ? (
               <span className="bg-emerald-600/95 backdrop-blur-sm text-white text-[9px] sm:text-[10px] font-black px-1.5 sm:px-2 py-0.5 rounded shadow flex items-center gap-0.5" title="Already prepared & ready for instant dispatch">
                 ⚡ Ready Now
               </span>
             ) : (
               <span className="bg-orange-500/95 backdrop-blur-sm text-white text-[9px] sm:text-[10px] font-bold px-1.5 sm:px-2 py-0.5 rounded shadow flex items-center gap-0.5" title="Prepared fresh on order">
-                👨‍🍳 {item.preparationTimeMinutes ? `${item.preparationTimeMinutes}m` : 'Fresh cook'}
+                👨‍🍳 Made to Order
               </span>
             )}
           </div>
@@ -297,11 +311,10 @@ export default function FastFoodCard({
               <button
                 onClick={handleBuyNow}
                 className={`w-full px-2 py-2 rounded-md text-xs font-bold transition-all duration-200 flex items-center justify-center gap-2 shadow-sm
-                  ${
-                   isOpen 
-                     ? 'bg-orange-600 hover:bg-orange-700 text-white hover:shadow-md' 
-                     : 'bg-gray-100 text-gray-400 cursor-not-allowed opacity-60'
-                 }`}
+                  ${isOpen
+                    ? 'bg-orange-600 hover:bg-orange-700 text-white hover:shadow-md'
+                    : 'bg-gray-100 text-gray-400 cursor-not-allowed opacity-60'
+                  }`}
                 title={isOpen ? 'View details and order' : 'Shop is currently closed'}
               >
                 {isOpen ? 'Order Now' : 'Shop Closed'}

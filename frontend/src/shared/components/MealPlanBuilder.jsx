@@ -1,4 +1,4 @@
-/**
+﻿/**
  * MealPlanBuilder — shared component used by both the admin plan editor and the
  * customer custom-builder tab.
  *
@@ -28,6 +28,7 @@
 
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import LoadingSpinner from './LoadingSpinner';
+import { formatScheduleDateTime } from '../utils/scheduleDateTime';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Constants
@@ -35,7 +36,15 @@ import LoadingSpinner from './LoadingSpinner';
 const MEAL_TIMES = ['breakfast', 'lunch', 'dinner'];
 const DEFAULT_TIMES = { breakfast: '08:00', lunch: '12:30', dinner: '19:00' };
 const MEAL_ORDER = { breakfast: 0, lunch: 1, dinner: 2 };
-const DAY_ORDER = { monday:1, tuesday:2, wednesday:3, thursday:4, friday:5, saturday:6, sunday:7 };
+const DAY_ORDER = { monday: 1, tuesday: 2, wednesday: 3, thursday: 4, friday: 5, saturday: 6, sunday: 7 };
+export const generateUniquePlanName = (prefix = 'My Personal Plan') => {
+  const now = new Date();
+  const day = now.getDate();
+  const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const month = monthNames[now.getMonth()];
+  const rand = Math.floor(1000 + Math.random() * 9000);
+  return `${prefix} – ${day} ${month} #${rand}`;
+};
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Pure helpers
@@ -43,25 +52,15 @@ const DAY_ORDER = { monday:1, tuesday:2, wednesday:3, thursday:4, friday:5, satu
 const getCustomerPrice = (item) => {
   if (!item) return 0;
   const d = item.discountPrice ? Number(item.discountPrice) : 0;
-  const p = item.displayPrice  ? Number(item.displayPrice)  : 0;
-  const b = item.basePrice     ? Number(item.basePrice)     : 0;
+  const p = item.displayPrice ? Number(item.displayPrice) : 0;
+  const b = item.basePrice ? Number(item.basePrice) : 0;
   return d > 0 ? d : p > 0 ? p : b;
 };
 
 const formatSlotDate = (str) => {
   if (!str) return '';
-  const days = ['monday','tuesday','wednesday','thursday','friday','saturday','sunday'];
-  if (days.includes(str.toLowerCase()))
-    return str.charAt(0).toUpperCase() + str.slice(1);
-  try {
-    const [y,m,d] = str.split('-');
-    if (y && m && d) {
-      return new Intl.DateTimeFormat('en-US', {
-        weekday:'long', month:'long', day:'numeric', year:'numeric'
-      }).format(new Date(+y, +m - 1, +d));
-    }
-  } catch { /* fall through */ }
-  return str;
+  const dt = formatScheduleDateTime(str);
+  return dt.fullDateStr || str;
 };
 
 const newSlot = (dayOfWeek, mealTimeType) => ({
@@ -89,20 +88,20 @@ function SimulationTable({ slots, fastFoodItems, activeBenefits = [] }) {
 
   const FALLBACK_FEE = 50;
 
-  const freeMealsBenefit     = activeBenefits.find(b => (b.featureCode || b.feature?.code) === 'free_meals');
-  const freeDeliveryBenefit  = activeBenefits.find(b =>
-    ['free_delivery','reduced_delivery_fee'].includes(b.featureCode || b.feature?.code));
+  const freeMealsBenefit = activeBenefits.find(b => (b.featureCode || b.feature?.code) === 'free_meals');
+  const freeDeliveryBenefit = activeBenefits.find(b =>
+    ['free_delivery', 'reduced_delivery_fee'].includes(b.featureCode || b.feature?.code));
   // Check both 'meal_discount' and 'disc' feature codes
-  const mealDiscountBenefit  = activeBenefits.find(b =>
+  const mealDiscountBenefit = activeBenefits.find(b =>
     ['meal_discount', 'disc'].includes(b.featureCode || b.feature?.code));
 
-  const maxFreeMeals          = freeMealsBenefit?.value?.limit || 0;
-  const maxMealValue          = freeMealsBenefit?.value?.maxMealValue || 0;
-  const hasFreeDelivery       = !!freeDeliveryBenefit;
-  const isFDUnlimited         = !freeDeliveryBenefit?.value?.limit && !freeDeliveryBenefit?.value?.maxFreeDeliveries;
-  const maxFreeDeliveries     = freeDeliveryBenefit?.value?.limit || freeDeliveryBenefit?.value?.maxFreeDeliveries || 0;
-  const mealDiscountPct       = mealDiscountBenefit?.value?.discountPercent || mealDiscountBenefit?.value?.amount || 0;
-  const mealDiscountMinOrder  = mealDiscountBenefit?.value?.conditions?.minOrderValue || mealDiscountBenefit?.value?.minOrderValue || 0;
+  const maxFreeMeals = freeMealsBenefit?.value?.limit || 0;
+  const maxMealValue = freeMealsBenefit?.value?.maxMealValue || 0;
+  const hasFreeDelivery = !!freeDeliveryBenefit;
+  const isFDUnlimited = !freeDeliveryBenefit?.value?.limit && !freeDeliveryBenefit?.value?.maxFreeDeliveries;
+  const maxFreeDeliveries = freeDeliveryBenefit?.value?.limit || freeDeliveryBenefit?.value?.maxFreeDeliveries || 0;
+  const mealDiscountPct = mealDiscountBenefit?.value?.discountPercent || mealDiscountBenefit?.value?.amount || 0;
+  const mealDiscountMinOrder = mealDiscountBenefit?.value?.conditions?.minOrderValue || mealDiscountBenefit?.value?.minOrderValue || 0;
 
   // Group into delivery trips (same date+time)
   const grouped = {};
@@ -140,7 +139,7 @@ function SimulationTable({ slots, fastFoodItems, activeBenefits = [] }) {
     Object.keys(vQty).forEach(v => { calcDel += vFee[v] + vFee[v] * 0.55 * Math.max(0, vQty[v] - 1); });
 
     let rowFinalFood = 0;
-    let rowFinalDel  = calcDel;
+    let rowFinalDel = calcDel;
     const tags = [];
     const tagKeys = new Set(); // deduplicate tag labels
 
@@ -199,7 +198,7 @@ function SimulationTable({ slots, fastFoodItems, activeBenefits = [] }) {
 
     if (tags.length === 0) tags.push(<span key="none" className="text-gray-400 text-xs italic">None</span>);
 
-    rawFood   += totalBase; rawDel   += calcDel;
+    rawFood += totalBase; rawDel += calcDel;
     finalFood += rowFinalFood; finalDel += rowFinalDel;
 
     // Collapse duplicate items into { food, basePrice, qty } for display
@@ -230,17 +229,27 @@ function SimulationTable({ slots, fastFoodItems, activeBenefits = [] }) {
     <div className="mt-6 border-t pt-5">
       <h4 className="text-sm font-bold text-gray-800 mb-1">📊 Schedule &amp; Projected Cost</h4>
       <p className="text-xs text-gray-500 mb-3">Preview of how benefits apply across the scheduled meals.</p>
-      
+
       {/* Mobile Card Layout */}
       <div className="block sm:hidden space-y-3">
         {processedRows.map((rowData, idx) => (
           <div key={idx} className="bg-white border border-gray-200 rounded-lg p-4 shadow-sm">
             {/* Header */}
-            <div className="flex items-center justify-between mb-2">
-              <span className="text-[11px] font-semibold text-gray-700 capitalize">
-                📅 {rowData.group.dayOfWeek} {rowData.group.preferredTime}
-              </span>
-              <span className="text-sm font-bold text-gray-900">
+            <div className="flex items-start justify-between mb-2 gap-2">
+              {(() => {
+                const dt = formatScheduleDateTime(rowData.group.dayOfWeek, rowData.group.preferredTime);
+                return (
+                  <div className="flex flex-col">
+                    <span className="text-xs font-bold text-gray-900 flex items-center gap-1">
+                      <span>📅</span> {dt.dateStr}
+                    </span>
+                    <span className="text-[11px] text-gray-500 flex items-center gap-1 mt-0.5 font-medium">
+                      <span>⏰</span> {dt.shortTimeStr}
+                    </span>
+                  </div>
+                );
+              })()}
+              <span className="text-sm font-bold text-gray-900 flex-shrink-0">
                 KES {rowData.finalRowCost.toFixed(0)}
               </span>
             </div>
@@ -302,46 +311,54 @@ function SimulationTable({ slots, fastFoodItems, activeBenefits = [] }) {
         <table className="min-w-full divide-y divide-gray-200 text-sm">
           <thead className="bg-gray-50">
             <tr>
-              {['Schedule','Item','Base Food','Delivery','Benefits Applied','Final Cost'].map(h => (
+              {['📅 Date & Time', 'Item', 'Base Food', 'Delivery', 'Benefits Applied', 'Final Cost'].map(h => (
                 <th key={h} className="px-3 py-2 text-left text-xs font-semibold text-gray-600 whitespace-nowrap">{h}</th>
               ))}
             </tr>
           </thead>
           <tbody className="divide-y divide-gray-200 bg-white">
-            {processedRows.map((rowData, idx) => (
-              <tr key={idx}>
-                <td className="px-3 py-2 text-xs text-gray-700 capitalize align-top whitespace-nowrap">
-                  {rowData.group.dayOfWeek} {rowData.group.preferredTime}
-                </td>
-                <td className="px-3 py-2 text-xs font-medium text-gray-900 align-top">
-                  {rowData.collapsed.map((i, n) => (
-                    <div key={n}>
-                      {i.food?.name || 'Unknown'}
-                      {i.qty > 1 && <span className="ml-1 text-gray-400 font-normal">×{i.qty}</span>}
+            {processedRows.map((rowData, idx) => {
+              const dt = formatScheduleDateTime(rowData.group.dayOfWeek, rowData.group.preferredTime);
+              return (
+                <tr key={idx}>
+                  <td className="px-3 py-2 text-xs text-gray-700 align-top whitespace-nowrap">
+                    <div className="font-bold text-gray-900 flex items-center gap-1">
+                      <span>📅</span> {dt.dateStr}
                     </div>
-                  ))}
-                </td>
-                <td className="px-3 py-2 text-xs text-gray-500 text-right align-top">
-                  {rowData.collapsed.map((i, n) => (
-                    <div key={n}>KES {(i.basePrice * i.qty).toFixed(0)}</div>
-                  ))}
-                </td>
-                <td className="px-3 py-2 text-xs text-gray-500 text-right align-top">KES {rowData.calcDel.toFixed(0)}</td>
-                <td className="px-3 py-2 text-xs align-top">{rowData.tags}</td>
-                <td className="px-3 py-2 text-xs font-bold text-gray-900 text-right align-top">KES {rowData.finalRowCost.toFixed(0)}</td>
-              </tr>
-            ))}
+                    <div className="text-[11px] text-gray-500 flex items-center gap-1 mt-0.5 font-medium">
+                      <span>⏰</span> {dt.shortTimeStr}
+                    </div>
+                  </td>
+                  <td className="px-3 py-2 text-xs font-medium text-gray-900 align-top">
+                    {rowData.collapsed.map((i, n) => (
+                      <div key={n}>
+                        {i.food?.name || 'Unknown'}
+                        {i.qty > 1 && <span className="ml-1 text-gray-400 font-normal">×{i.qty}</span>}
+                      </div>
+                    ))}
+                  </td>
+                  <td className="px-3 py-2 text-xs text-gray-500 text-right align-top">
+                    {rowData.collapsed.map((i, n) => (
+                      <div key={n}>KES {(i.basePrice * i.qty).toFixed(0)}</div>
+                    ))}
+                  </td>
+                  <td className="px-3 py-2 text-xs text-gray-500 text-right align-top">KES {rowData.calcDel.toFixed(0)}</td>
+                  <td className="px-3 py-2 text-xs align-top">{rowData.tags}</td>
+                  <td className="px-3 py-2 text-xs font-bold text-gray-900 text-right align-top">KES {rowData.finalRowCost.toFixed(0)}</td>
+                </tr>
+              );
+            })}
             <tr className="bg-gray-50 border-t-2 border-gray-200">
               <td colSpan="2" className="px-3 py-2 text-xs font-semibold text-gray-600 text-right">Raw Totals:</td>
               <td className="px-3 py-2 text-xs font-semibold text-gray-600 text-right">KES {rawFood.toFixed(0)}</td>
               <td className="px-3 py-2 text-xs font-semibold text-gray-600 text-right">KES {rawDel.toFixed(0)}</td>
-              <td /><td className="px-3 py-2 text-xs font-semibold text-gray-600 text-right">KES {(rawFood+rawDel).toFixed(0)}</td>
+              <td /><td className="px-3 py-2 text-xs font-semibold text-gray-600 text-right">KES {(rawFood + rawDel).toFixed(0)}</td>
             </tr>
             {savings > 0 && (
               <tr className="bg-green-50 border-t border-gray-200">
                 <td colSpan="2" className="px-3 py-2 text-xs font-medium text-green-700 text-right">Benefit Savings:</td>
-                <td className="px-3 py-2 text-xs font-medium text-green-700 text-right">- KES {(rawFood-finalFood).toFixed(0)}</td>
-                <td className="px-3 py-2 text-xs font-medium text-green-700 text-right">- KES {(rawDel-finalDel).toFixed(0)}</td>
+                <td className="px-3 py-2 text-xs font-medium text-green-700 text-right">- KES {(rawFood - finalFood).toFixed(0)}</td>
+                <td className="px-3 py-2 text-xs font-medium text-green-700 text-right">- KES {(rawDel - finalDel).toFixed(0)}</td>
                 <td /><td className="px-3 py-2 text-xs font-medium text-green-700 text-right">- KES {savings.toFixed(0)}</td>
               </tr>
             )}
@@ -349,7 +366,7 @@ function SimulationTable({ slots, fastFoodItems, activeBenefits = [] }) {
               <td colSpan="2" className="px-3 py-3 text-sm font-bold text-gray-900 text-right">Final Totals (Per Cycle):</td>
               <td className="px-3 py-3 text-sm font-bold text-gray-900 text-right">KES {finalFood.toFixed(0)}</td>
               <td className="px-3 py-3 text-sm font-bold text-gray-900 text-right">KES {finalDel.toFixed(0)}</td>
-              <td /><td className="px-3 py-3 text-sm font-bold text-blue-800 text-right">KES {(finalFood+finalDel).toFixed(0)}</td>
+              <td /><td className="px-3 py-3 text-sm font-bold text-blue-800 text-right">KES {(finalFood + finalDel).toFixed(0)}</td>
             </tr>
           </tbody>
         </table>
@@ -495,11 +512,10 @@ function FoodPickerPanel({ items, searchTerm, onSearchChange, category, onCatego
             return (
               <div key={item.id}
                 onClick={() => !isSelected && onChangeQty(item.id, +1)}
-                className={`rounded-lg border p-2 text-xs transition-colors select-none ${
-                  isSelected
-                    ? 'border-blue-500 bg-blue-100 ring-2 ring-blue-400'
-                    : 'border-gray-200 bg-white hover:bg-blue-50 hover:border-blue-300 cursor-pointer'
-                }`}>
+                className={`rounded-lg border p-2 text-xs transition-colors select-none ${isSelected
+                  ? 'border-blue-500 bg-blue-100 ring-2 ring-blue-400'
+                  : 'border-gray-200 bg-white hover:bg-blue-50 hover:border-blue-300 cursor-pointer'
+                  }`}>
                 <p className="font-semibold text-blue-900">{item.name}</p>
                 <p className="text-blue-700 mb-1">KES {getCustomerPrice(item)} · {item.category || 'Uncategorized'}</p>
 
@@ -528,11 +544,10 @@ function FoodPickerPanel({ items, searchTerm, onSearchChange, category, onCatego
         <button
           type="button"
           onClick={totalItems > 0 ? onClose : onRemoveSlot}
-          className={`px-6 py-2.5 font-bold rounded-lg transition-colors text-sm shadow-md ${
-            totalItems > 0 
-              ? 'bg-green-600 hover:bg-green-700 text-white' 
-              : 'bg-gray-200 hover:bg-gray-300 text-gray-700'
-          }`}
+          className={`px-6 py-2.5 font-bold rounded-lg transition-colors text-sm shadow-md ${totalItems > 0
+            ? 'bg-green-600 hover:bg-green-700 text-white'
+            : 'bg-gray-200 hover:bg-gray-300 text-gray-700'
+            }`}
         >
           {totalItems > 0 ? '✓ Done' : 'Close'}
         </button>
@@ -597,13 +612,21 @@ export default function MealPlanBuilder({
   );
   const [activeSlotId, setActiveSlotId] = useState(null);
 
+  // Notify parent of initial slots on mount
+  useEffect(() => {
+    onScheduleChange?.(slots);
+  }, []);
+
   // ── New-slot picker row state ───────────────────────────────────────────────
-  const [newDate, setNewDate]     = useState('');
-  const [newMeal, setNewMeal]     = useState('');
+  const [newDate, setNewDate] = useState('');
+  const [newMeal, setNewMeal] = useState(''); // no default — user must choose
+
+  // Keep ref in sync with the latest addSlot closure (defined below)
+  // We'll assign this after addSlot is defined — see below.
 
 
   // ── Food search / filter state ─────────────────────────────────────────────
-  const [searchTerm, setSearchTerm]     = useState('');
+  const [searchTerm, setSearchTerm] = useState('');
   const [filterCategory, setFilterCategory] = useState('all');
 
   // ── Validation errors ──────────────────────────────────────────────────────
@@ -642,7 +665,7 @@ export default function MealPlanBuilder({
   const filteredFoods = useMemo(() =>
     fastFoodItems.filter(item => {
       const q = searchTerm.trim().toLowerCase();
-      const matchQ = !q || `${item.name||''} ${item.shortDescription||''} ${item.category||''}`
+      const matchQ = !q || `${item.name || ''} ${item.shortDescription || ''} ${item.category || ''}`
         .toLowerCase().includes(q);
       const matchC = filterCategory === 'all' || (item.category || 'Uncategorized') === filterCategory;
       return matchQ && matchC;
@@ -657,19 +680,19 @@ export default function MealPlanBuilder({
     const benefits = selectedPkg?.benefits || activeBenefits || [];
 
     // Extract benefit config (same logic as SimulationTable)
-    const freeMealsBenefit    = benefits.find(b => (b.featureCode || b.feature?.code) === 'free_meals');
+    const freeMealsBenefit = benefits.find(b => (b.featureCode || b.feature?.code) === 'free_meals');
     const freeDeliveryBenefit = benefits.find(b =>
       ['free_delivery', 'reduced_delivery_fee'].includes(b.featureCode || b.feature?.code));
     const mealDiscountBenefit = benefits.find(b =>
       ['meal_discount', 'disc'].includes(b.featureCode || b.feature?.code));
 
-    const maxFreeMeals      = freeMealsBenefit?.value?.limit || 0;
-    const maxMealValue      = freeMealsBenefit?.value?.maxMealValue || 0;
-    const hasFreeDelivery   = !!freeDeliveryBenefit;
-    const isFDUnlimited     = !freeDeliveryBenefit?.value?.limit && !freeDeliveryBenefit?.value?.maxFreeDeliveries;
+    const maxFreeMeals = freeMealsBenefit?.value?.limit || 0;
+    const maxMealValue = freeMealsBenefit?.value?.maxMealValue || 0;
+    const hasFreeDelivery = !!freeDeliveryBenefit;
+    const isFDUnlimited = !freeDeliveryBenefit?.value?.limit && !freeDeliveryBenefit?.value?.maxFreeDeliveries;
     const maxFreeDeliveries = freeDeliveryBenefit?.value?.limit || freeDeliveryBenefit?.value?.maxFreeDeliveries || 0;
-    const mealDiscountPct   = mealDiscountBenefit?.value?.discountPercent || mealDiscountBenefit?.value?.amount || 0;
-    const mealDiscountMin   = mealDiscountBenefit?.value?.conditions?.minOrderValue || mealDiscountBenefit?.value?.minOrderValue || 0;
+    const mealDiscountPct = mealDiscountBenefit?.value?.discountPercent || mealDiscountBenefit?.value?.amount || 0;
+    const mealDiscountMin = mealDiscountBenefit?.value?.conditions?.minOrderValue || mealDiscountBenefit?.value?.minOrderValue || 0;
 
     // Group slots by delivery trip (same day+time)
     const grouped = {};
@@ -730,7 +753,7 @@ export default function MealPlanBuilder({
       }
 
       finalFood += rowFood;
-      finalDel  += rowDel;
+      finalDel += rowDel;
     });
 
     const total = finalFood + finalDel;
@@ -758,15 +781,22 @@ export default function MealPlanBuilder({
   const activeSlot = slots.find(s => s._id === activeSlotId);
 
   // ── Slot mutations ─────────────────────────────────────────────────────────
-  const addSlot = () => {
-    if (!newDate) return;
-    const s = newSlot(newDate, newMeal);
+  // addSlot accepts optional overrides so it can be called directly from onChange
+  // handlers with the latest values before React state has updated.
+  const addSlot = (dateOverride, mealOverride) => {
+    const date = dateOverride ?? newDate;
+    const meal = mealOverride ?? newMeal;
+    if (!date || !meal) return;
+    const today = new Date().toISOString().split('T')[0];
+    if (date < today) return; // silently ignore past dates
+    const s = newSlot(date, meal);
     const next = [s, ...slots];
     updateSlots(next);
     setActiveSlotId(s._id);
+    setErrors(prev => ({ ...prev, slots: undefined }));
     // Reset fields after adding slot
     setNewDate('');
-    setNewMeal('');
+    setNewMeal(''); // reset — user must pick again
   };
 
   const removeSlot = (id) => {
@@ -813,7 +843,7 @@ export default function MealPlanBuilder({
     onSubmit?.({
       name: planName,
       description,
-      billingCycle: billingCycle || 'weekly', // duration of the plan period; not auto-renewal
+      billingCycle: null, // Meal plans are always one-time payments — no billing cycle
       // Expand qtys map back to flat array with repeats so backend gets one id per unit
       templateSchedule: slots.map(({ _id, fastFoodItemId: _l, fastFoodItemIds: _li, fastFoodItemQtys, ...rest }) => ({
         ...rest,
@@ -849,17 +879,33 @@ export default function MealPlanBuilder({
         <div className="grid gap-4 sm:grid-cols-2">
           {/* Plan name */}
           <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">
-              Plan Name {!isAdmin && <span className="text-gray-400 font-normal">(optional)</span>}
-            </label>
+            <div className="flex items-center justify-between mb-1">
+              <label className="block text-sm font-medium text-gray-700">
+                Plan Name {!isAdmin && <span className="text-gray-400 font-normal">(optional)</span>}
+              </label>
+              {!isAdmin && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const newName = generateUniquePlanName('My Personal Plan');
+                    onPlanNameChange?.(newName);
+                    setErrors(prev => ({ ...prev, planName: undefined }));
+                  }}
+                  className="text-xs font-semibold text-blue-600 hover:text-blue-800 flex items-center gap-1 transition-colors"
+                  title="Generate a new unique name"
+                >
+                  <span>🔄</span>
+                  <span>Generate Unique Name</span>
+                </button>
+              )}
+            </div>
             <input
               type="text"
               value={planName}
               onChange={e => { onPlanNameChange?.(e.target.value); setErrors(prev => ({ ...prev, planName: undefined })); }}
-              placeholder={isAdmin ? 'e.g. Weekly Breakfast Bundle' : `My Meal Plan – ${new Date().toLocaleDateString()}`}
-              className={`w-full rounded-lg border px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 ${
-                errors.planName ? 'border-red-400 bg-red-50' : 'border-gray-300'
-              }`}
+              placeholder={isAdmin ? 'e.g. Weekly Breakfast Bundle' : generateUniquePlanName('My Personal Plan')}
+              className={`w-full rounded-lg border px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 ${errors.planName ? 'border-red-400 bg-red-50' : 'border-gray-300'
+                }`}
             />
           </div>
 
@@ -881,7 +927,26 @@ export default function MealPlanBuilder({
         <h3 className="text-sm font-bold text-gray-700 uppercase tracking-wide mb-1">
           {isAdmin ? 'Meal Schedule' : `${benefitPackages.length > 0 ? '3' : '2'}. Configure Meal Schedule`}
         </h3>
-        <p className="text-xs text-gray-500 mb-4">Pick a date and meal time, then assign a dish to each slot.</p>
+        <p className="text-xs text-gray-500 mb-4">Pick a date and meal time — a slot opens automatically for you to assign a dish.</p>
+
+        {/* Past-date warning banner — shown when editing a plan that has stale dates */}
+        {(() => {
+          const today = new Date().toISOString().split('T')[0];
+          const pastCount = slots.filter(s => /^\d{4}-\d{2}-\d{2}$/.test(s.dayOfWeek) && s.dayOfWeek < today).length;
+          return pastCount > 0 ? (
+            <div className="mb-4 bg-red-50 border border-red-300 rounded-lg px-4 py-3 flex items-start gap-2">
+              <span className="text-lg flex-shrink-0">⚠️</span>
+              <div>
+                <p className="text-sm font-bold text-red-800">
+                  {pastCount} meal slot{pastCount > 1 ? 's have' : ' has'} a date that has already passed.
+                </p>
+                <p className="text-xs text-red-600 mt-0.5">
+                  Customers who subscribe today will not receive deliveries for past dates. Please update or remove those slots.
+                </p>
+              </div>
+            </div>
+          ) : null;
+        })()}
 
         {loadingFoods ? (
           <div className="flex justify-center py-8"><LoadingSpinner /></div>
@@ -890,16 +955,26 @@ export default function MealPlanBuilder({
 
             {/* Slots grouped by date */}
             {slots.length === 0 ? (
-              <p className="text-center text-sm text-gray-400 py-6">No slots yet. Pick a date and add one below.</p>
+              <p className="text-center text-sm text-gray-400 py-6">No slots yet. Pick a date below to get started.</p>
             ) : (
               <div className="space-y-3">
                 {sortedDateKeys.map(dateKey => {
                   const daySlots = groupedSlots[dateKey];
+                  // Detect if this is a past date (only applies to YYYY-MM-DD date strings)
+                  const isDateString = /^\d{4}-\d{2}-\d{2}$/.test(dateKey);
+                  const isPast = isDateString && dateKey < new Date().toISOString().split('T')[0];
                   return (
-                    <div key={dateKey} className="border border-gray-200 rounded-lg overflow-hidden bg-white">
+                    <div key={dateKey} className={`border rounded-lg overflow-hidden bg-white ${isPast ? 'border-red-300 opacity-75' : 'border-gray-200'}`}>
                       {/* Date header */}
-                      <div className="flex items-center justify-between px-4 py-3 bg-gray-50 border-b border-gray-200">
-                        <h4 className="font-bold text-gray-900 text-sm">{formatSlotDate(dateKey)}</h4>
+                      <div className={`flex items-center justify-between px-4 py-3 border-b ${isPast ? 'bg-red-50 border-red-200' : 'bg-gray-50 border-gray-200'}`}>
+                        <div className="flex items-center gap-2">
+                          <h4 className={`font-bold text-sm ${isPast ? 'text-red-700' : 'text-gray-900'}`}>{formatSlotDate(dateKey)}</h4>
+                          {isPast && (
+                            <span className="text-[10px] font-bold bg-red-100 text-red-700 border border-red-300 px-2 py-0.5 rounded-full">
+                              ⚠️ PAST DATE — will be skipped on subscribe
+                            </span>
+                          )}
+                        </div>
                         <div className="flex items-center gap-3">
                           <button type="button"
                             onClick={() => {
@@ -931,9 +1006,8 @@ export default function MealPlanBuilder({
                               {/* Slot row */}
                               <div
                                 onClick={() => setActiveSlotId(isActive ? null : slot._id)}
-                                className={`p-4 space-y-3 cursor-pointer transition-colors ${
-                                  isActive ? 'bg-blue-50 ring-2 ring-inset ring-blue-300' : 'hover:bg-gray-50'
-                                }`}
+                                className={`p-4 space-y-3 cursor-pointer transition-colors ${isActive ? 'bg-blue-50 ring-2 ring-inset ring-blue-300' : 'hover:bg-gray-50'
+                                  }`}
                               >
                                 <div className="flex items-start justify-between gap-2">
                                   <div className="flex-1 min-w-0">
@@ -1009,55 +1083,94 @@ export default function MealPlanBuilder({
               </div>
             )}
 
-            {/* Add slot row (rendered at the bottom, only when not editing a slot) */}
-            {!activeSlotId && (
-              <div className="flex flex-col sm:flex-row items-end gap-3 bg-gray-50 p-4 rounded-lg border border-gray-200 mt-4">
+            {/* Add slot row — always visible with pulsing indicator */}
+            <div className="mt-4">
+              <div className="flex items-center gap-2 mb-2">
+                <span className="relative flex h-2.5 w-2.5">
+                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-orange-400 opacity-75"></span>
+                  <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-orange-500"></span>
+                </span>
+                <span className="text-xs font-bold text-orange-600 uppercase tracking-wide">Add a Meal Slot</span>
+              </div>
+              <div className="flex flex-col sm:flex-row items-end gap-3 bg-orange-50 p-4 rounded-lg border-2 border-orange-300 border-dashed">
                 <div className="flex-1 w-full">
                   <label className="block text-xs font-bold text-gray-700 mb-1 uppercase tracking-wide">Date</label>
-                  <input type="date" value={newDate} onChange={e => setNewDate(e.target.value)}
-                    className="block w-full rounded-md border-gray-300 text-sm p-2.5 border bg-white focus:border-blue-500 focus:ring-blue-500" />
+                  <input
+                    type="date"
+                    value={newDate}
+                    min={new Date().toISOString().split('T')[0]}
+                    onChange={e => {
+                      const date = e.target.value;
+                      setNewDate(date);
+                      if (date && newMeal) addSlot(date, newMeal);
+                    }}
+                    className="block w-full rounded-md border-gray-300 text-sm p-2.5 border bg-white focus:border-blue-500 focus:ring-blue-500"
+                  />
                 </div>
                 <div className="flex-1 w-full">
                   <label className="block text-xs font-bold text-gray-700 mb-1 uppercase tracking-wide">Meal Time</label>
-                  <select value={newMeal} onChange={e => setNewMeal(e.target.value)}
-                    className="block w-full rounded-md border-gray-300 text-sm p-2.5 border bg-white focus:border-blue-500 focus:ring-blue-500">
+                  <select
+                    value={newMeal}
+                    onChange={e => {
+                      const meal = e.target.value;
+                      setNewMeal(meal);
+                      if (newDate && meal) addSlot(newDate, meal);
+                    }}
+                    className="block w-full rounded-md border-gray-300 text-sm p-2.5 border bg-white focus:border-blue-500 focus:ring-blue-500"
+                  >
                     <option value="">Select meal time...</option>
                     {MEAL_TIMES.map(mt => <option key={mt} value={mt} className="capitalize">{mt}</option>)}
                   </select>
                 </div>
-                <button type="button" onClick={() => { addSlot(); setErrors(prev => ({ ...prev, slots: undefined })); }} disabled={!newDate || !newMeal}
-                  className="w-full sm:w-auto bg-blue-600 text-white px-5 py-2.5 rounded-md text-sm font-bold hover:bg-blue-700 disabled:opacity-40 transition-colors">
-                  + Add Slot
-                </button>
+                <p className="text-xs text-orange-500 italic hidden sm:block shrink-0">Pick date + meal time to auto-add</p>
               </div>
-            )}
+            </div>
           </div>
         )}
       </div>
 
       {/* ── Benefit Package — sits just above Schedule & Projected Cost ── */}
-      {benefitPackages.length > 0 && (
-        <div className="bg-white rounded-lg border border-gray-200 p-5">
-          <h3 className="text-sm font-bold text-gray-700 uppercase tracking-wide mb-3">
-            {isAdmin ? 'Benefit Package' : 'Add a Benefit Package (Optional)'}
+      <div className="bg-white rounded-lg border border-gray-200 p-5">
+        <div className="flex items-center justify-between mb-3">
+          <h3 className="text-sm font-bold text-gray-700 uppercase tracking-wide">
+            {isAdmin ? 'Benefit Package Assignment' : 'Add a Benefit Package (Optional)'}
           </h3>
-          <select
-            value={selectedPackageId || ''}
-            onChange={e => onPackageChange?.(e.target.value ? parseInt(e.target.value) : null)}
-            className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-          >
-            <option value="">No package (standard plan)</option>
-            {benefitPackages.map(pkg => (
-              <option key={pkg.id} value={pkg.id}>
-                {pkg.name} — {pkg.benefits?.length || 0} benefits
-              </option>
-            ))}
-          </select>
-
-          {/* Full benefit detail */}
-          {selectedPackage && <BenefitPackageDetail pkg={selectedPackage} />}
+          {benefitPackages.length > 0 && (
+            <span className="text-xs text-blue-600 bg-blue-50 px-2 py-0.5 rounded-full font-medium">
+              {benefitPackages.length} package{benefitPackages.length !== 1 ? 's' : ''} available
+            </span>
+          )}
         </div>
-      )}
+
+        {benefitPackages.length > 0 ? (
+          <>
+            <select
+              value={selectedPackageId || ''}
+              onChange={e => onPackageChange?.(e.target.value ? parseInt(e.target.value) : null)}
+              className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 bg-white"
+            >
+              <option value="">No package (standard plan)</option>
+              {benefitPackages.map(pkg => (
+                <option key={pkg.id} value={pkg.id}>
+                  {pkg.name} ({pkg.type ? pkg.type.toUpperCase() : 'STANDARD'}) — {pkg.benefits?.length || 0} benefits
+                </option>
+              ))}
+            </select>
+
+            {/* Full benefit detail */}
+            {selectedPackage && <BenefitPackageDetail pkg={selectedPackage} />}
+          </>
+        ) : (
+          <div className="text-xs text-gray-500 bg-gray-50 rounded-lg p-3 border border-gray-200">
+            <p>No benefit packages configured yet.</p>
+            {isAdmin && (
+              <p className="mt-1 text-blue-600">
+                You can create benefit packages in the <strong>Packages</strong> tab of the Subscriptions dashboard to bundle discounts and perks.
+              </p>
+            )}
+          </div>
+        )}
+      </div>
 
       {/* ── Simulation table — always shows when slots exist, with or without benefits ── */}
       {slots.length > 0 && (

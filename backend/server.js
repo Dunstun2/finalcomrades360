@@ -181,6 +181,7 @@ function initializeRoutes(app) {
   app.use('/api/services', require('./modules/services/routes'));
   app.use('/api/profile', require('./modules/users/routes/profile.routes'));
   app.use('/api/social-media', require('./modules/marketing/routes/socialMedia.routes'));
+  app.use('/api/social-media-accounts', require('./modules/marketing/routes/socialMedia.routes'));
   app.use('/api/contact', require('./modules/platform/routes/contact.routes'));
   app.use('/api/product-inquiries', require('./modules/products/routes/inquiry.routes'));
   app.use('/api/cms', require('./routes/cmsRoutes'));
@@ -208,7 +209,9 @@ function initializeRoutes(app) {
   app.use('/api/finance', require('./modules/finance/routes'));
   app.use('/api/commissions', require('./modules/finance/routes/commission.routes'));
   app.use('/api/promo-codes', require('./modules/finance/routes/promoCode.routes'));
+  app.use('/api/vouchers', require('./modules/vouchers/routes'));
   app.use('/api/payments', require('./modules/finance/routes/payment.routes'));
+  app.use('/api/payment-methods', require('./modules/finance/routes/paymentMethod.routes'));
   app.use('/api/analytics', require('./modules/platform/routes/analytics.routes'));
   app.use('/api/inventory', require('./modules/platform/routes/inventory.routes'));
   app.use('/api/payment-enhancements', require('./modules/finance/routes/paymentEnhancements.routes'));

@@ -2,6 +2,7 @@ import React, { useEffect, useState, useRef } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { FaArrowLeft, FaBox, FaCamera, FaCheckCircle, FaExclamationTriangle, FaInfoCircle, FaTimesCircle, FaMapMarkerAlt } from 'react-icons/fa';
 import api from '@/shared/services/api';
+import AlertDialog from '@/shared/components/AlertDialog';
 import { resolveImageUrl, FALLBACK_IMAGE } from '@/utils/imageUtils';
 import { formatPrice } from '@/utils/currency';
 
@@ -23,6 +24,14 @@ export default function ReturnRequestPage() {
     const [loading, setLoading] = useState(true);
     const [submitting, setSubmitting] = useState(false);
     const [error, setError] = useState(null);
+
+    // AlertDialog state
+    const [alertConfig, setAlertConfig] = useState({
+        isOpen: false,
+        title: '',
+        message: '',
+        type: 'info'
+    });
 
     // Form state
     const [selectedItems, setSelectedItems] = useState([]);
@@ -135,7 +144,12 @@ export default function ReturnRequestPage() {
         } catch (err) {
             console.error('Image upload failed:', err);
             // Still allow submission even if image upload fails
-            alert('Could not upload images. You can still submit the request without photos.');
+            setAlertConfig({
+                isOpen: true,
+                title: 'Image Upload Failed',
+                message: 'Could not upload images. You can still submit the request without photos.',
+                type: 'warning'
+            });
             // Remove the failed previews
             setImagePreviews(prev => prev.filter(p => !newPreviews.find(n => n.id === p.id)));
         } finally {
@@ -158,10 +172,42 @@ export default function ReturnRequestPage() {
 
     const handleSubmit = async (e) => {
         e.preventDefault();
-        if (selectedItems.length === 0) return alert('Please select at least one item to return');
-        if (!reasonCategory) return alert('Please select a reason category');
-        if (pickupMethod === 'drop_off' && !selectedStationId) return alert('Please select a pickup station');
-        if (pickupMethod === 'agent_pickup' && !pickupAddress.trim()) return alert('Please enter your pickup address');
+        if (selectedItems.length === 0) {
+            setAlertConfig({
+                isOpen: true,
+                title: 'Validation Error',
+                message: 'Please select at least one item to return',
+                type: 'error'
+            });
+            return;
+        }
+        if (!reasonCategory) {
+            setAlertConfig({
+                isOpen: true,
+                title: 'Validation Error',
+                message: 'Please select a reason category',
+                type: 'error'
+            });
+            return;
+        }
+        if (pickupMethod === 'drop_off' && !selectedStationId) {
+            setAlertConfig({
+                isOpen: true,
+                title: 'Validation Error',
+                message: 'Please select a pickup station',
+                type: 'error'
+            });
+            return;
+        }
+        if (pickupMethod === 'agent_pickup' && !pickupAddress.trim()) {
+            setAlertConfig({
+                isOpen: true,
+                title: 'Validation Error',
+                message: 'Please enter your pickup address',
+                type: 'error'
+            });
+            return;
+        }
 
         try {
             setSubmitting(true);
@@ -190,13 +236,23 @@ export default function ReturnRequestPage() {
                 await api.post('/returns/request', payload);
             }
 
-            alert(orderIdsToReturn.length > 1
-                ? `Return requests submitted for ${orderIdsToReturn.length} sellers. Our team will review shortly.`
-                : 'Return request submitted! Our team will review it shortly.');
+            setAlertConfig({
+                isOpen: true,
+                title: 'Return Request Submitted',
+                message: orderIdsToReturn.length > 1
+                    ? `Return requests submitted for ${orderIdsToReturn.length} sellers. Our team will review shortly.`
+                    : 'Return request submitted! Our team will review it shortly.',
+                type: 'success'
+            });
             navigate('/customer/orders');
         } catch (err) {
             console.error('Return request failed:', err);
-            alert(err.response?.data?.error || 'Failed to submit return request');
+            setAlertConfig({
+                isOpen: true,
+                title: 'Submission Failed',
+                message: err.response?.data?.error || 'Failed to submit return request',
+                type: 'error'
+            });
         } finally {
             setSubmitting(false);
         }
@@ -468,6 +524,15 @@ export default function ReturnRequestPage() {
                     </button>
                 </form>
             </div>
+
+            {/* AlertDialog Component */}
+            <AlertDialog
+                isOpen={alertConfig.isOpen}
+                onClose={() => setAlertConfig(prev => ({ ...prev, isOpen: false }))}
+                title={alertConfig.title}
+                message={alertConfig.message}
+                type={alertConfig.type}
+            />
         </div>
     );
 }

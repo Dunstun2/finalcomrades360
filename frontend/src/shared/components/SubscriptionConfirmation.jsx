@@ -3,6 +3,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import LoadingSpinner from './LoadingSpinner';
 import MpesaManualInstructions from './MpesaManualInstructions';
 import api from '@/shared/services/api';
+import { getSocket } from '@/shared/services/socket';
 
 // Component for showing subscription confirmation before payment
 export default function SubscriptionConfirmation({ plan, onConfirm, onCancel, isLoading }) {
@@ -20,6 +21,15 @@ export default function SubscriptionConfirmation({ plan, onConfirm, onCancel, is
   const [eligibilityError, setEligibilityError] = useState(null);
   const [showGuestForm, setShowGuestForm] = useState(!user);
 
+  // Guest phone OTP verification state (mirrors Checkout.jsx guest flow)
+  const [otpSent, setOtpSent] = useState(false);
+  const [otpCode, setOtpCode] = useState('');
+  const [otpError, setOtpError] = useState('');
+  const [isSendingOtp, setIsSendingOtp] = useState(false);
+  const [isVerifyingOtp, setIsVerifyingOtp] = useState(false);
+  const [isGuestPhoneVerified, setIsGuestPhoneVerified] = useState(false);
+  const [verificationMethod, setVerificationMethod] = useState('whatsapp');
+
   const computeFinalPrice = (plan) => {
     // Same logic as in CustomerMealPlans.jsx
     const FALLBACK_FEE = 50;
@@ -28,24 +38,24 @@ export default function SubscriptionConfirmation({ plan, onConfirm, onCancel, is
     const schedule = plan.templateSchedule || [];
     const benefits = plan.benefitPackage?.benefits || plan.benefits || [];
 
-    const freeMealsBenefit    = benefits.find(b => (b.featureCode || b.feature?.code) === 'free_meals');
+    const freeMealsBenefit = benefits.find(b => (b.featureCode || b.feature?.code) === 'free_meals');
     const freeDeliveryBenefit = benefits.find(b => ['free_delivery', 'reduced_delivery_fee'].includes(b.featureCode || b.feature?.code));
     const mealDiscountBenefit = benefits.find(b => ['meal_discount', 'disc'].includes(b.featureCode || b.feature?.code));
 
-    const maxFreeMeals      = freeMealsBenefit?.value?.limit || 0;
-    const maxMealValue      = freeMealsBenefit?.value?.maxMealValue || 0;
-    const hasFreeDelivery   = !!freeDeliveryBenefit;
-    const isFDUnlimited     = !freeDeliveryBenefit?.value?.limit && !freeDeliveryBenefit?.value?.maxFreeDeliveries;
+    const maxFreeMeals = freeMealsBenefit?.value?.limit || 0;
+    const maxMealValue = freeMealsBenefit?.value?.maxMealValue || 0;
+    const hasFreeDelivery = !!freeDeliveryBenefit;
+    const isFDUnlimited = !freeDeliveryBenefit?.value?.limit && !freeDeliveryBenefit?.value?.maxFreeDeliveries;
     const maxFreeDeliveries = freeDeliveryBenefit?.value?.limit || freeDeliveryBenefit?.value?.maxFreeDeliveries || 0;
-    const mealDiscountPct   = mealDiscountBenefit?.value?.discountPercent || mealDiscountBenefit?.value?.amount || 0;
-    const mealDiscountMin   = mealDiscountBenefit?.value?.conditions?.minOrderValue || mealDiscountBenefit?.value?.minOrderValue || 0;
+    const mealDiscountPct = mealDiscountBenefit?.value?.discountPercent || mealDiscountBenefit?.value?.amount || 0;
+    const mealDiscountMin = mealDiscountBenefit?.value?.conditions?.minOrderValue || mealDiscountBenefit?.value?.minOrderValue || 0;
 
     // Group by delivery trip (same day+time)
     const grouped = {};
     schedule.forEach(entry => {
       const key = `${entry.dayOfWeek}|${entry.preferredTime}`;
       if (!grouped[key]) grouped[key] = [];
-      const items = entry.fastFoodItems || (entry.fastFoodItem ? [entry.fastFoodItem] : []);
+      const items = entry.fastFoodItems || (entry.fastFoodItem ? [entry.fastFoodItem] : entry.preferredFastFoodItem ? [entry.preferredFastFoodItem] : []);
       items.forEach(f => grouped[key].push({
         basePrice: parseFloat(f.discountPrice || f.displayPrice || f.basePrice || 0),
         sellerId: f.sellerId || 'x',
@@ -92,7 +102,7 @@ export default function SubscriptionConfirmation({ plan, onConfirm, onCancel, is
       }
 
       finalFood += rowFood;
-      finalDel  += rowDel;
+      finalDel += rowDel;
     });
 
     return Math.round(finalFood + finalDel);
@@ -124,7 +134,7 @@ export default function SubscriptionConfirmation({ plan, onConfirm, onCancel, is
       const today = new Date();
       const dayNames = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
       const dayIndex = dayNames.indexOf(entry.dayOfWeek.toLowerCase());
-      
+
       if (dayIndex !== -1) {
         const date = new Date(today);
         const currentDay = date.getDay();
@@ -132,7 +142,7 @@ export default function SubscriptionConfirmation({ plan, onConfirm, onCancel, is
         date.setDate(date.getDate() + (diff >= 0 ? diff : diff + 7));
         return date;
       }
-      
+
       return today;
     }).filter(date => date instanceof Date && !isNaN(date));
 
@@ -144,41 +154,124 @@ export default function SubscriptionConfirmation({ plan, onConfirm, onCancel, is
     scheduledDates.sort((a, b) => a - b);
     const startDate = scheduledDates[0];
     const endDate = scheduledDates[scheduledDates.length - 1];
-    
+
     // Calculate duration in days
     const duration = Math.ceil((endDate - startDate) / (1000 * 60 * 60 * 24)) + 1; // +1 to include end date
     const uniqueDays = new Set(scheduledDates.map(date => date.toDateString())).size;
+    const totalItems = schedule.reduce((sum, entry) => {
+      const items = entry.fastFoodItems || (entry.fastFoodItem ? [entry.fastFoodItem] : entry.preferredFastFoodItem ? [entry.preferredFastFoodItem] : entry.fastFoodItemIds || []);
+      return sum + (items.length || 1);
+    }, 0);
 
-    return { startDate, endDate, duration, uniqueDays, totalMeals: schedule.length };
+    return { startDate, endDate, duration, uniqueDays, totalMeals: totalItems || schedule.length };
   };
 
-  const finalPrice = computeFinalPrice(plan);
-  const originalPrice = plan.price || 0;
-  const savings = originalPrice - finalPrice;
+  const calculatedPrice = computeFinalPrice(plan);
+  const finalPrice = calculatedPrice > 0 ? calculatedPrice : (plan.finalPrice || plan.customPrice || plan.price || 0);
+  const originalPrice = plan.originalPrice || plan.price || (calculatedPrice > 0 ? calculatedPrice : finalPrice);
+  const savings = originalPrice > finalPrice ? originalPrice - finalPrice : 0;
   const { startDate, endDate, duration, uniqueDays, totalMeals } = getScheduleDateRange(plan);
 
   const benefits = plan.benefitPackage?.benefits || plan.benefits || [];
-  const isPersonalPlan = plan.createdBy || plan.userId || plan.isPersonal || 
-                        plan.description?.includes('Personal custom') || 
-                        plan.name?.includes('My Meal Plan');
+  const isPersonalPlan = plan.createdBy || plan.userId || plan.isPersonal ||
+    plan.description?.includes('Personal custom') ||
+    plan.name?.includes('My Meal Plan');
 
   const paymentMethods = [
-    { value: 'mpesa', label: 'M-Pesa', icon: '📱', description: 'Pay using M-Pesa' },
-    { value: 'airtel_money', label: 'Airtel Money', icon: '📲', description: 'Pay using Airtel Money' },
-    { value: 'bank_transfer', label: 'Bank Transfer', icon: '🏦', description: 'Manual bank transfer' }
+    { value: 'mpesa', label: 'M-Pesa', icon: '📱', locked: false },
+    { value: 'airtel_money', label: 'Airtel Money', icon: '📲', locked: true, lockReason: 'Coming Soon' },
+    { value: 'bank_transfer', label: 'Bank Transfer', icon: '🏦', locked: false }
   ];
 
   const handleGuestDataChange = (field, value) => {
     setGuestData(prev => ({ ...prev, [field]: value }));
   };
 
+  const isPhoneValid = (phone) => {
+    // Accept Kenyan numbers: 07xx, 01xx, +2547xx, 2547xx — same pattern as guest orders
+    return /^(\+?254|0)[17]\d{8}$/.test((phone || '').trim().replace(/\s/g, ''));
+  };
+
+  // Reset OTP state whenever the phone number changes
+  useEffect(() => {
+    setOtpSent(false);
+    setOtpCode('');
+    setOtpError('');
+    setIsGuestPhoneVerified(false);
+  }, [guestData.phone]);
+
+  // Socket auto-fill — same pattern as Checkout.jsx
+  useEffect(() => {
+    if (!otpSent || isGuestPhoneVerified) return;
+    const socket = getSocket();
+    if (!socket) return;
+    const handleOtpReceived = (data) => {
+      if (data.otp && (data.type === 'guestCheckout' || data.type === 'phoneVerification')) {
+        setOtpCode(data.otp.toString());
+        handleVerifyOtpDirect(data.otp.toString());
+      }
+    };
+    socket.on('otp:received', handleOtpReceived);
+    return () => socket.off('otp:received', handleOtpReceived);
+  }, [otpSent, isGuestPhoneVerified]);
+
+  const normalizePhone = (phone) => {
+    const p = (phone || '').trim();
+    return p.startsWith('+') ? p : `+254${p.replace(/^0/, '')}`;
+  };
+
+  const handleSendOtp = async () => {
+    setOtpError('');
+    if (!isPhoneValid(guestData.phone)) return;
+    setIsSendingOtp(true);
+    try {
+      const socket = getSocket();
+      // Join OTP room so the code can auto-fill via socket
+      try {
+        const { joinOtpRoom } = await import('@/shared/services/socket');
+        joinOtpRoom(normalizePhone(guestData.phone));
+      } catch (_) { }
+      await api.post('/verification/request-guest-otp', {
+        phone: normalizePhone(guestData.phone),
+        method: verificationMethod,
+        socketId: socket?.id || null
+      });
+      setOtpSent(true);
+      setOtpCode('');
+    } catch (err) {
+      setOtpError(err.response?.data?.message || 'Failed to send verification code. Try again.');
+    } finally {
+      setIsSendingOtp(false);
+    }
+  };
+
+  const handleVerifyOtpDirect = async (code) => {
+    if (!code || code.length < 4) return;
+    setIsVerifyingOtp(true);
+    setOtpError('');
+    try {
+      const res = await api.post('/verification/verify-guest-otp', {
+        phone: normalizePhone(guestData.phone),
+        otp: code
+      });
+      if (res.data.success) {
+        setIsGuestPhoneVerified(true);
+        setOtpSent(false);
+      }
+    } catch (err) {
+      setOtpError(err.response?.data?.message || 'Invalid or expired code.');
+    } finally {
+      setIsVerifyingOtp(false);
+    }
+  };
+
+  const handleVerifyOtp = () => handleVerifyOtpDirect(otpCode);
+
   const isFormValid = () => {
     if (showGuestForm) {
-      const guestValid = guestData.name && guestData.email && guestData.phone && guestData.deliveryAddress;
-      // Payment proof is required for activation
-      return guestValid && paymentProofUrl;
+      // Phone verified + payment proof — same requirements as guest order placement
+      return isGuestPhoneVerified && paymentProofUrl;
     }
-    // Payment proof is required for activation
     return paymentProofUrl;
   };
 
@@ -195,19 +288,19 @@ export default function SubscriptionConfirmation({ plan, onConfirm, onCancel, is
   const getBenefitDetails = (benefit) => {
     const val = benefit.value || {};
     const featureCode = benefit.featureCode || benefit.feature?.code || '';
-    
+
     switch (benefit.limitType) {
       case 'counter':
         const limit = val.limit || 0;
         const period = val.resetPeriod || 'monthly';
         const periodText = period === 'daily' ? 'day' : period === 'weekly' ? 'week' : 'month';
         return `Get ${limit} times per ${periodText}`;
-        
+
       case 'value':
         const amount = val.amount || 0;
         const unit = val.unit || 'KES';
         return `Receive ${amount} ${unit}`;
-        
+
       case 'rate':
         const pct = val.discountPercent || val.amount || 0;
         const minOrder = val.conditions?.minOrderValue || val.minOrderValue;
@@ -216,7 +309,7 @@ export default function SubscriptionConfirmation({ plan, onConfirm, onCancel, is
         if (minOrder > 0) rateText += ` on orders over ${minOrder} KES`;
         if (maxDiscount > 0) rateText += ` (max ${maxDiscount} KES)`;
         return rateText;
-        
+
       case 'boolean':
         if (featureCode === 'free_delivery') {
           const minOrder = val.conditions?.minOrderValue || val.minOrderValue || 0;
@@ -227,12 +320,12 @@ export default function SubscriptionConfirmation({ plan, onConfirm, onCancel, is
           else deliveryText += ' (unlimited)';
           return deliveryText;
         }
-        
+
         if (featureCode === 'reduced_delivery_fee') {
           const discountPct = val.discountPercent || val.amount || 0;
           return `${discountPct}% off delivery fees`;
         }
-        
+
         if (featureCode === 'free_meals') {
           const freeLimit = val.limit || 0;
           const maxValue = val.maxMealValue || 0;
@@ -240,7 +333,7 @@ export default function SubscriptionConfirmation({ plan, onConfirm, onCancel, is
           if (maxValue > 0) mealText += ` (up to ${maxValue} KES each)`;
           return mealText;
         }
-        
+
         if (featureCode === 'meal_discount' || featureCode === 'disc') {
           const discountPct = val.discountPercent || val.amount || 0;
           const minOrder = val.conditions?.minOrderValue || val.minOrderValue || 0;
@@ -248,7 +341,7 @@ export default function SubscriptionConfirmation({ plan, onConfirm, onCancel, is
           if (minOrder > 0) discountText += ` on orders over ${minOrder} KES`;
           return discountText;
         }
-        
+
         if (featureCode === 'cashback_orders') {
           const cashbackPct = val.cashbackPercent || val.amount || 0;
           const maxCashback = val.maxCashback || 0;
@@ -256,7 +349,7 @@ export default function SubscriptionConfirmation({ plan, onConfirm, onCancel, is
           if (maxCashback > 0) cashbackText += ` (max ${maxCashback} KES)`;
           return cashbackText;
         }
-        
+
         if (featureCode === 'priority_support') {
           const responseTime = val.responseTime;
           const channels = val.supportChannels;
@@ -265,9 +358,9 @@ export default function SubscriptionConfirmation({ plan, onConfirm, onCancel, is
           if (channels) supportText += ` via ${Array.isArray(channels) ? channels.join(', ') : channels}`;
           return supportText;
         }
-        
+
         return 'Feature enabled';
-        
+
       default:
         // Fallback for any unhandled benefit types
         if (benefit.description) return benefit.description;
@@ -308,7 +401,7 @@ export default function SubscriptionConfirmation({ plan, onConfirm, onCancel, is
               <div className="flex justify-between">
                 <span className="text-gray-600">Duration:</span>
                 <span className="font-semibold text-gray-900">
-                  {duration > 1 ? `${duration} Days` : '1 Day'} 
+                  {duration > 1 ? `${duration} Days` : '1 Day'}
                   {uniqueDays && uniqueDays !== duration && (
                     <span className="text-sm text-gray-500 ml-1">({uniqueDays} meal days)</span>
                   )}
@@ -403,29 +496,57 @@ export default function SubscriptionConfirmation({ plan, onConfirm, onCancel, is
           <div>
             <h3 className="text-lg font-bold text-gray-900 mb-3">Payment Method</h3>
             <div className="space-y-3">
-              {paymentMethods.map((method) => (
-                <label key={method.value} className="flex items-center gap-3 p-3 border rounded-lg cursor-pointer hover:bg-gray-50">
-                  <input
-                    type="radio"
-                    name="paymentMethod"
-                    value={method.value}
-                    checked={selectedPaymentMethod === method.value}
-                    onChange={(e) => setSelectedPaymentMethod(e.target.value)}
-                    className="text-blue-600"
-                  />
-                  <span className="text-2xl">{method.icon}</span>
-                  <div>
-                    <div className="font-semibold">{method.label}</div>
-                    <div className="text-sm text-gray-600">{method.description}</div>
-                  </div>
-                </label>
-              ))}
+              {paymentMethods.map((method) => {
+                const isSelected = selectedPaymentMethod === method.value;
+                return (
+                  <label
+                    key={method.value}
+                    className={`flex items-center gap-3 p-3.5 border rounded-xl transition-all ${method.locked
+                        ? 'opacity-50 cursor-not-allowed border-gray-200 bg-gray-50'
+                        : isSelected
+                          ? 'border-blue-500 bg-blue-50/50 ring-1 ring-blue-500 cursor-pointer'
+                          : 'border-gray-200 hover:border-gray-300 hover:bg-gray-50 cursor-pointer'
+                      }`}
+                  >
+                    <input
+                      type="radio"
+                      name="paymentMethod"
+                      value={method.value}
+                      checked={isSelected}
+                      disabled={method.locked}
+                      onChange={(e) => !method.locked && setSelectedPaymentMethod(e.target.value)}
+                      className="sr-only"
+                    />
+                    {/* Dot section on the left */}
+                    <div
+                      className={`w-5 h-5 rounded-full border-2 flex items-center justify-center flex-shrink-0 transition-colors ${method.locked
+                          ? 'border-gray-300 bg-gray-100'
+                          : isSelected
+                            ? 'border-blue-600 bg-blue-600'
+                            : 'border-gray-300 bg-white'
+                        }`}
+                    >
+                      {isSelected && !method.locked && <div className="w-2 h-2 rounded-full bg-white" />}
+                    </div>
+
+                    <span className="text-2xl flex-shrink-0">{method.icon}</span>
+                    <span className={`font-semibold text-sm sm:text-base ${method.locked ? 'text-gray-400' : 'text-gray-900'}`}>
+                      {method.label}
+                    </span>
+                    {method.locked && (
+                      <span className="ml-auto text-[10px] font-bold bg-gray-200 text-gray-500 px-2 py-0.5 rounded-full uppercase tracking-wide">
+                        {method.lockReason}
+                      </span>
+                    )}
+                  </label>
+                );
+              })}
             </div>
 
             {/* M-Pesa Manual Instructions */}
             {selectedPaymentMethod === 'mpesa' && (
               <div className="mt-4">
-                <MpesaManualInstructions 
+                <MpesaManualInstructions
                   amount={finalPrice}
                   orderId={plan.id}
                   onScreenshotUpload={(url) => setPaymentProofUrl(url)}
@@ -443,12 +564,12 @@ export default function SubscriptionConfirmation({ plan, onConfirm, onCancel, is
                   </div>
                   <h4 className="font-semibold text-blue-900">Airtel Money Payment Instructions</h4>
                 </div>
-                
+
                 <div className="space-y-3">
                   <p className="text-sm text-blue-800">
                     Please complete your payment using the details below:
                   </p>
-                  
+
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div className="bg-white p-3 rounded border border-blue-100 flex justify-between items-center">
                       <div>
@@ -462,6 +583,14 @@ export default function SubscriptionConfirmation({ plan, onConfirm, onCancel, is
                         <p className="text-xs text-gray-500 uppercase tracking-widest font-semibold mb-1">Account Number</p>
                         <p className="text-lg font-bold text-gray-900 tracking-wider">223052</p>
                       </div>
+                    </div>
+                  </div>
+
+                  <div className="bg-white p-3 rounded border border-blue-200 flex justify-between items-center">
+                    <div>
+                      <p className="text-xs text-blue-800 uppercase tracking-widest font-bold mb-1">Recipient Name to Confirm</p>
+                      <p className="text-lg font-bold text-gray-900">COMRADES360</p>
+                      <p className="text-[11px] text-gray-500 mt-0.5">Prompt must show COMRADES360 before entering PIN</p>
                     </div>
                   </div>
 
@@ -479,6 +608,7 @@ export default function SubscriptionConfirmation({ plan, onConfirm, onCancel, is
                       <li>Select "Pay Bill"</li>
                       <li>Enter Business Number <strong>714888</strong></li>
                       <li>Enter Account Number <strong>223052</strong></li>
+                      <li className="font-semibold text-blue-900 bg-blue-100 p-1 rounded">⚠️ Confirm recipient name shows: <strong>COMRADES360</strong></li>
                       <li>Enter Amount <strong>KES {finalPrice}</strong></li>
                       <li>Enter your Airtel Money PIN and confirm</li>
                     </ol>
@@ -500,12 +630,12 @@ export default function SubscriptionConfirmation({ plan, onConfirm, onCancel, is
                   </div>
                   <h4 className="font-semibold text-gray-900">Bank Transfer Payment Instructions</h4>
                 </div>
-                
+
                 <div className="space-y-3">
                   <p className="text-sm text-gray-800">
                     Please complete your payment using the details below:
                   </p>
-                  
+
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div className="bg-white p-3 rounded border border-gray-100 flex justify-between items-center">
                       <div>
@@ -540,11 +670,11 @@ export default function SubscriptionConfirmation({ plan, onConfirm, onCancel, is
                     <span className="font-semibold block mb-1">Steps:</span>
                     <ol className="list-decimal pl-4 space-y-1">
                       <li>Visit your bank or use mobile banking</li>
-                      <li>Transfer to Account <strong>1130180617720</strong></li>
-                      <li>Account Name: <strong>Comrades360 Ltd</strong></li>
+                      <li>Transfer to Account <strong>1130180617720</strong> (Equity Bank)</li>
+                      <li className="font-semibold text-emerald-900 bg-emerald-100 p-1 rounded">⚠️ Verify Account Name matches: <strong>Comrades360 Ltd</strong></li>
                       <li>Amount: <strong>KES {finalPrice}</strong></li>
                       <li>Reference: <strong>{plan.name}</strong></li>
-                      <li>Keep your bank slip/confirmation</li>
+                      <li>Keep your bank slip / confirmation SMS</li>
                     </ol>
                   </div>
 
@@ -559,7 +689,7 @@ export default function SubscriptionConfirmation({ plan, onConfirm, onCancel, is
                         onChange={async (e) => {
                           const file = e.target.files[0];
                           if (!file) return;
-                          
+
                           try {
                             const formData = new FormData();
                             formData.append('file', file);
@@ -596,10 +726,131 @@ export default function SubscriptionConfirmation({ plan, onConfirm, onCancel, is
           {/* Guest User Form */}
           {showGuestForm && (
             <div>
-              <h3 className="text-lg font-bold text-gray-900 mb-3">Your Information</h3>
+              <h3 className="text-lg font-bold text-gray-900 mb-1">Your Information</h3>
+              <p className="text-xs text-gray-500 mb-4">Your phone number is used to confirm your subscription and send delivery updates.</p>
               <div className="space-y-4">
+
+                {/* Phone input */}
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-2">Full Name</label>
+                  <label className="block text-sm font-medium text-gray-700 mb-2">
+                    Phone Number <span className="text-red-500">*</span>
+                    <span className="text-gray-400 font-normal ml-1">(M-Pesa / WhatsApp)</span>
+                  </label>
+                  <input
+                    type="tel"
+                    value={guestData.phone}
+                    onChange={(e) => handleGuestDataChange('phone', e.target.value)}
+                    placeholder="e.g. 0712345678"
+                    disabled={isGuestPhoneVerified}
+                    className={`w-full px-3 py-2 border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 ${isGuestPhoneVerified
+                      ? 'border-green-400 bg-green-50 text-green-800'
+                      : guestData.phone && !isPhoneValid(guestData.phone)
+                        ? 'border-red-400 bg-red-50'
+                        : 'border-gray-300'
+                      }`}
+                  />
+                  {guestData.phone && !isPhoneValid(guestData.phone) && (
+                    <p className="text-xs text-red-500 mt-1">Enter a valid Kenyan number (e.g. 0712345678 or +254712345678)</p>
+                  )}
+                </div>
+
+                {/* OTP verification block */}
+                {isPhoneValid(guestData.phone) && (
+                  <div className="border-2 border-orange-300 rounded-lg p-4 bg-orange-50">
+                    {!isGuestPhoneVerified ? (
+                      <div className="space-y-3">
+                        <div className="flex items-center gap-2">
+                          <div className="w-2 h-2 rounded-full bg-orange-500 animate-ping flex-shrink-0"></div>
+                          <span className="text-xs font-black text-orange-800 uppercase tracking-wider">Phone Verification Required</span>
+                          {otpSent && (
+                            <button type="button" onClick={handleSendOtp} disabled={isSendingOtp} className="ml-auto text-xs text-blue-600 font-bold hover:underline">
+                              Resend Code
+                            </button>
+                          )}
+                        </div>
+                        <p className="text-xs text-gray-600 leading-relaxed">
+                          We'll send a 6-digit code to <strong>{guestData.phone}</strong> to confirm your identity.
+                        </p>
+
+                        {!otpSent ? (
+                          <>
+                            <div className="flex gap-2 p-1 bg-white rounded-lg border border-gray-200">
+                              {['sms', 'whatsapp'].map(m => (
+                                <button
+                                  key={m}
+                                  type="button"
+                                  onClick={() => setVerificationMethod(m)}
+                                  className={`flex-1 py-1.5 px-3 rounded-md text-xs font-bold uppercase transition-all ${verificationMethod === m
+                                    ? m === 'whatsapp' ? 'bg-green-600 text-white shadow' : 'bg-blue-600 text-white shadow'
+                                    : 'text-gray-500 hover:bg-gray-100'
+                                    }`}
+                                >
+                                  {m === 'sms' ? '📲 SMS' : '💬 WhatsApp'}
+                                </button>
+                              ))}
+                            </div>
+                            <button
+                              type="button"
+                              onClick={handleSendOtp}
+                              disabled={isSendingOtp}
+                              className={`w-full py-2.5 text-white rounded-lg font-bold text-sm transition-all disabled:opacity-50 flex items-center justify-center gap-2 ${verificationMethod === 'whatsapp' ? 'bg-green-600 hover:bg-green-700' : 'bg-orange-600 hover:bg-orange-700'
+                                }`}
+                            >
+                              {isSendingOtp && <LoadingSpinner size="sm" />}
+                              {isSendingOtp ? 'Sending…' : `Send Code via ${verificationMethod === 'whatsapp' ? 'WhatsApp' : 'SMS'}`}
+                            </button>
+                          </>
+                        ) : (
+                          <div className="space-y-3">
+                            <p className="text-xs text-blue-800 bg-blue-50 border border-blue-100 rounded p-2">
+                              Enter the 6-digit code sent to <strong>{guestData.phone}</strong>
+                            </p>
+                            <div className="flex gap-2">
+                              <input
+                                type="text"
+                                value={otpCode}
+                                onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, ''))}
+                                placeholder="000000"
+                                maxLength={6}
+                                autoComplete="one-time-code"
+                                className="flex-1 border-2 border-orange-300 rounded-lg px-3 py-2 text-center font-black text-xl tracking-[0.5em] focus:border-orange-500 focus:outline-none placeholder:tracking-normal placeholder:font-normal placeholder:text-gray-300"
+                              />
+                              <button
+                                type="button"
+                                onClick={handleVerifyOtp}
+                                disabled={isVerifyingOtp || otpCode.length < 4}
+                                className="px-5 py-2 bg-green-600 text-white rounded-lg font-bold text-sm hover:bg-green-700 disabled:opacity-50 flex items-center justify-center min-w-[90px]"
+                              >
+                                {isVerifyingOtp ? <LoadingSpinner size="sm" /> : 'Confirm'}
+                              </button>
+                            </div>
+                          </div>
+                        )}
+
+                        {otpError && (
+                          <p className="text-xs text-red-600 font-semibold bg-red-50 border border-red-200 rounded p-2">{otpError}</p>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="flex items-center gap-3 text-green-700">
+                        <div className="w-8 h-8 bg-green-100 rounded-full flex items-center justify-center shrink-0">
+                          <svg className="w-5 h-5 text-green-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="3" d="M5 13l4 4L19 7" />
+                          </svg>
+                        </div>
+                        <div>
+                          <p className="text-sm font-bold">Phone Verified ✓</p>
+                          <p className="text-xs text-green-600">{guestData.phone} confirmed</p>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-2">
+                    Full Name <span className="text-gray-400 font-normal">(optional)</span>
+                  </label>
                   <input
                     type="text"
                     value={guestData.name}
@@ -609,7 +860,9 @@ export default function SubscriptionConfirmation({ plan, onConfirm, onCancel, is
                   />
                 </div>
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-2">Email Address</label>
+                  <label className="block text-sm font-medium text-gray-700 mb-2">
+                    Email Address <span className="text-gray-400 font-normal">(optional)</span>
+                  </label>
                   <input
                     type="email"
                     value={guestData.email}
@@ -619,11 +872,13 @@ export default function SubscriptionConfirmation({ plan, onConfirm, onCancel, is
                   />
                 </div>
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-2">Delivery Address</label>
+                  <label className="block text-sm font-medium text-gray-700 mb-2">
+                    Delivery Address <span className="text-gray-400 font-normal">(optional — can be set per meal later)</span>
+                  </label>
                   <textarea
                     value={guestData.deliveryAddress}
                     onChange={(e) => handleGuestDataChange('deliveryAddress', e.target.value)}
-                    placeholder="Enter your full delivery address"
+                    placeholder="Enter your delivery address"
                     rows={3}
                     className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
                   />
@@ -631,7 +886,6 @@ export default function SubscriptionConfirmation({ plan, onConfirm, onCancel, is
               </div>
             </div>
           )}
-
           {/* Warning for existing subscription */}
           {currentSubscription && (
             <div className="bg-amber-50 border border-amber-200 rounded-lg p-4">
@@ -640,18 +894,21 @@ export default function SubscriptionConfirmation({ plan, onConfirm, onCancel, is
                 You have an active meal subscription. Subscribing to this plan will replace your current subscription.
               </p>
             </div>
-          )}
+          )
+          }
 
           {/* Error */}
-          {eligibilityError && (
-            <div className="bg-red-50 border border-red-200 rounded-lg p-4">
-              <p className="text-red-700 text-sm">❌ {eligibilityError}</p>
-            </div>
-          )}
-        </div>
+          {
+            eligibilityError && (
+              <div className="bg-red-50 border border-red-200 rounded-lg p-4">
+                <p className="text-red-700 text-sm">❌ {eligibilityError}</p>
+              </div>
+            )
+          }
+        </div >
 
         {/* Footer */}
-        <div className="bg-gray-50 px-6 py-4 rounded-b-2xl flex gap-3">
+        < div className="bg-gray-50 px-6 py-4 rounded-b-2xl flex gap-3" >
           <button
             onClick={onCancel}
             disabled={isLoading}
@@ -660,7 +917,17 @@ export default function SubscriptionConfirmation({ plan, onConfirm, onCancel, is
             Cancel
           </button>
           <div className="flex-1">
-            {!paymentProofUrl && (
+            {showGuestForm && !isPhoneValid(guestData.phone) && (
+              <p className="text-xs text-red-600 mb-2 text-center">
+                📱 Enter a valid phone number to continue
+              </p>
+            )}
+            {showGuestForm && isPhoneValid(guestData.phone) && !isGuestPhoneVerified && (
+              <p className="text-xs text-orange-600 mb-2 text-center">
+                🔐 Verify your phone number above to continue
+              </p>
+            )}
+            {(!showGuestForm || isGuestPhoneVerified) && !paymentProofUrl && (
               <p className="text-xs text-red-600 mb-2 text-center">
                 📷 Upload payment proof to activate subscription
               </p>
@@ -683,8 +950,8 @@ export default function SubscriptionConfirmation({ plan, onConfirm, onCancel, is
               )}
             </button>
           </div>
-        </div>
-      </div>
-    </div>
+        </div >
+      </div >
+    </div >
   );
 }

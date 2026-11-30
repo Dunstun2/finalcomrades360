@@ -185,6 +185,21 @@ class MpesaService {
   // Initiate STK Push with enhanced error handling and retry logic
   async initiateSTKPush(phoneNumber, amount, orderNumber, accountReference = null, retryCount = 0) {
     try {
+      // Dynamic payment method check
+      try {
+        const { PaymentMethod } = require('../../database/models.registry');
+        if (PaymentMethod) {
+          const activeMethod = await PaymentMethod.findOne({ where: { code: 'stk_push', isEnabled: true } });
+          if (!activeMethod) {
+            return {
+              success: false,
+              error: 'M-Pesa STK Push is currently disabled by administrator. Please use manual M-Pesa payment.',
+              disabled: true
+            };
+          }
+        }
+      } catch (_) {}
+
       // Validate inputs
       if (!phoneNumber || !amount || !orderNumber) {
         throw new Error('Missing required parameters: phoneNumber, amount, orderNumber');

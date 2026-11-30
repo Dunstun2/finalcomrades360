@@ -1,10 +1,18 @@
 import React, { useRef, useState, useEffect } from 'react';
 import html2canvas from 'html2canvas';
-import { Download, X } from 'lucide-react';
+import { Download, X, Copy, Check, Share2 } from 'lucide-react';
+import { QRCodeCanvas } from 'qrcode.react';
+import { useAuth } from '@/contexts/AuthContext';
+import { resolveImageUrl } from '@/utils/imageUtils';
+import api from '@/shared/services/api';
 
 const PromoPoster = ({ promo, onClose }) => {
   const posterRef = useRef(null);
   const [isMobile, setIsMobile] = useState(window.innerWidth < 768);
+  const [isGenerating, setIsGenerating] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [products, setProducts] = useState([]);
+  const { user } = useAuth();
 
   useEffect(() => {
     const handleResize = () => setIsMobile(window.innerWidth < 768);
@@ -12,20 +20,57 @@ const PromoPoster = ({ promo, onClose }) => {
     return () => window.removeEventListener('resize', handleResize);
   }, []);
 
+  // Fetch products for the promo code
+  useEffect(() => {
+    const fetchProducts = async () => {
+      try {
+        // If promo has specific product IDs, fetch those products
+        if (promo.applicableProductIds && Array.isArray(promo.applicableProductIds) && promo.applicableProductIds.length > 0) {
+          const productIds = promo.applicableProductIds.map(id => {
+            const parts = String(id).split(':');
+            return parts[0];
+          }).filter(id => id);
+
+          if (productIds.length > 0) {
+            const response = await api.get(`/products?ids=${productIds.join(',')}`);
+            setProducts((response.data.data || response.data.products || []).slice(0, 4));
+            return;
+          }
+        }
+
+        // Otherwise fetch random featured products
+        const response = await api.get('/products?featured=true&limit=4');
+        setProducts((response.data.data || response.data.products || []).slice(0, 4));
+      } catch (error) {
+        console.error('Failed to fetch products:', error);
+        setProducts([]);
+      }
+    };
+
+    fetchProducts();
+  }, [promo]);
+
+  const getPromoLink = () => {
+    const envUrl = import.meta.env.VITE_API_URL;
+    const origin = (envUrl && envUrl.startsWith('http'))
+      ? envUrl.replace(/\/api\/?$/, '')
+      : window.location.origin;
+
+    const ref = user?.referralCode || 'PROMO';
+    return `${origin}/?ref=${ref}&promo=${promo.code}`;
+  };
+
   const handleDownload = async () => {
     if (!posterRef.current) return;
+    setIsGenerating(true);
     try {
-      const element = posterRef.current;
-      const canvas = await html2canvas(element, {
-        scale: 3,
+      const canvas = await html2canvas(posterRef.current, {
         useCORS: true,
         allowTaint: true,
-        backgroundColor: '#000000',
-        logging: false,
-        width: element.offsetWidth,
-        height: element.offsetHeight,
+        scale: 3,
+        backgroundColor: '#ffffff'
       });
-      const dataUrl = canvas.toDataURL('image/png');
+      const dataUrl = canvas.toDataURL('image/png', 1.0);
       const link = document.createElement('a');
       link.download = `comrades360-promo-${promo.code}.png`;
       link.href = dataUrl;
@@ -33,331 +78,286 @@ const PromoPoster = ({ promo, onClose }) => {
     } catch (error) {
       console.error('Failed to generate poster:', error);
       alert('Failed to generate poster image. Please try again.');
+    } finally {
+      setIsGenerating(false);
     }
   };
 
-  const formatDate = (dateStr) => {
-    if (!dateStr || String(dateStr).trim() === '' || String(dateStr).toLowerCase() === 'n/a') return null;
-    const d = new Date(dateStr);
-    if (isNaN(d.getTime())) return null;
-    return {
-      day: d.toLocaleDateString('en-US', { weekday: 'long' }),
-      time: d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })
-    };
+  const handleCopyLink = async () => {
+    try {
+      await navigator.clipboard.writeText(getPromoLink());
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch (e) {
+      console.error('Copy failed:', e);
+    }
   };
 
-  const start = formatDate(promo.validFrom);
-  const end = formatDate(promo.validUntil);
-  const hasAnyDate = start || end;
+  const handleShare = async () => {
+    if (!posterRef.current) return;
+    setIsGenerating(true);
+    try {
+      const canvas = await html2canvas(posterRef.current, {
+        useCORS: true,
+        allowTaint: true,
+        scale: 3,
+        backgroundColor: '#ffffff'
+      });
 
-  const getApplicableItemsText = () => {
-    const rawIds = promo.applicableProductIds;
-    if (!rawIds) return null;
+      const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png', 1.0));
+      const file = new File([blob], `comrades360-promo-${promo.code}.png`, { type: 'image/png' });
+      const shareUrl = getPromoLink();
+      const shareText = `Get ${promo.discountPercentage}% OFF with promo code ${promo.code} on Comrades360!`;
 
-    let idArray = [];
-    if (Array.isArray(rawIds)) {
-      idArray = rawIds;
-    } else if (typeof rawIds === 'string') {
-      try {
-        if (rawIds.startsWith('[')) {
-          idArray = JSON.parse(rawIds);
-        } else {
-          idArray = rawIds.split(',').map(id => id.trim()).filter(id => id);
-        }
-      } catch (e) {
-        idArray = rawIds.split(',').map(id => id.trim()).filter(id => id);
+      const shareData = {
+        files: [file],
+        title: 'Comrades360 Promo Code',
+        text: `${shareText}\n\nShop here: ${shareUrl}`
+      };
+
+      if (navigator.share && navigator.canShare && navigator.canShare(shareData)) {
+        await navigator.share(shareData);
+      } else if (navigator.share) {
+        await navigator.share({
+          files: [file],
+          title: 'Comrades360 Promo Code',
+          text: shareText
+        });
+        await navigator.clipboard.writeText(shareUrl);
+      } else {
+        // Fallback: Download and copy link
+        const dataUrl = canvas.toDataURL('image/png', 1.0);
+        const link = document.createElement('a');
+        link.download = `comrades360-promo-${promo.code}.png`;
+        link.href = dataUrl;
+        link.click();
+        await navigator.clipboard.writeText(shareUrl);
       }
-    }
-
-    const names = idArray
-      .map(item => {
-        const parts = item.split(':');
-        return parts.length > 1 ? parts[1].trim() : null;
-      })
-      .filter(name => name);
-
-    if (names.length === 0) return null;
-    if (names.length === 1) return names[0];
-    if (names.length === 2) return `${names[0]} or ${names[1]}`;
-    return `${names[0]}, ${names[1]} and more`;
-  };
-
-  const applicableItemsText = getApplicableItemsText();
-
-  const getOrderText = () => {
-    const type = (!promo.orderType || promo.orderType === 'all') ? 'anything' : promo.orderType;
-    if (applicableItemsText) {
-      if (type !== 'anything') {
-        return (
-          <>
-            Order <span style={{ color: YELLOW, fontWeight: 'bold' }}>{applicableItemsText}</span> <span style={{ fontSize: '14px', color: GRAY }}>({type})</span> &amp;
-          </>
-        );
+    } catch (err) {
+      console.error('Sharing failed:', err);
+      if (err.name !== 'AbortError') {
+        alert('Failed to share.');
       }
-      return (
-        <>
-          Order <span style={{ color: YELLOW, fontWeight: 'bold' }}>{applicableItemsText}</span> &amp;
-        </>
-      );
+    } finally {
+      setIsGenerating(false);
     }
-    return (
-      <>
-        Order <span style={{ color: YELLOW, fontWeight: 'bold', textTransform: 'capitalize' }}>{type}</span> &amp;
-      </>
-    );
   };
-
-  const YELLOW = '#F5C518';
-  const DARK_YELLOW = '#D4A017';
-  const BLACK = '#000000';
-  const WHITE = '#FFFFFF';
-  const GRAY = '#AAAAAA';
-  const DARK_GRAY = '#1a1a1a';
-
-  const badgeStyle = {
-    backgroundColor: '#1a1a1a',
-    border: '1px solid #5a4500',
-    padding: '4px 10px',
-    borderRadius: '4px',
-    fontSize: '10px',
-    fontWeight: 'bold',
-    color: WHITE,
-    textTransform: 'uppercase',
-    letterSpacing: '0.05em',
-    display: 'inline-block',
-    margin: '3px',
-  };
-
-  const badgeYellowStyle = { ...badgeStyle, color: YELLOW };
 
   return (
-    <div style={{
-      position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.85)',
-      zIndex: 999, display: 'flex', alignItems: 'center', justifyContent: 'center',
-      padding: isMobile ? '8px' : '16px', overflowY: 'auto'
-    }}>
-      <div style={{
-        backgroundColor: WHITE, borderRadius: '12px', overflow: 'hidden',
-        boxShadow: '0 25px 50px rgba(0,0,0,0.5)', maxWidth: '800px', width: '100%',
-        display: 'flex', flexDirection: isMobile ? 'column' : 'row', margin: 'auto'
-      }}>
+    <div className="fixed inset-0 bg-black/85 z-[999] flex items-center justify-center p-4 overflow-y-auto">
+      <div className="bg-white rounded-2xl overflow-hidden shadow-2xl max-w-6xl w-full my-auto">
 
-        {/* Preview Area */}
-        <div style={{
-          flex: 1, backgroundColor: '#e5e7eb', padding: isMobile ? '16px 8px' : '32px',
-          display: 'flex', alignItems: 'center', justifyContent: 'center'
-        }}>
-
-          {/* POSTER — All inline styles for html2canvas fidelity */}
-          <div
-            ref={posterRef}
-            style={{
-              width: '420px',
-              backgroundColor: BLACK,
-              color: WHITE,
-              fontFamily: "'Arial Black', 'Arial', sans-serif",
-              display: 'flex',
-              flexDirection: 'column',
-              alignItems: 'center',
-              padding: '28px 24px 20px',
-              position: 'relative',
-              overflow: 'hidden',
-            }}
-          >
-            {/* Corner accent top-right */}
-            <div style={{
-              position: 'absolute', top: 0, right: 0,
-              width: '120px', height: '120px',
-              backgroundColor: '#3a2e00',
-              borderBottomLeftRadius: '120px',
-            }} />
-            {/* Corner accent bottom-left */}
-            <div style={{
-              position: 'absolute', bottom: 0, left: 0,
-              width: '150px', height: '150px',
-              backgroundColor: '#2a2200',
-              borderTopRightRadius: '150px',
-            }} />
-
-            {/* HEADER */}
-            <div style={{
-              width: '100%', display: 'flex', alignItems: 'center',
-              justifyContent: 'center', gap: '10px', position: 'relative', zIndex: 1,
-              marginBottom: '12px'
-            }}>
-              <div style={{
-                width: '38px', height: '38px', backgroundColor: YELLOW,
-                borderRadius: '50%', display: 'flex', alignItems: 'center',
-                justifyContent: 'center', color: BLACK, fontWeight: '900', fontSize: '18px',
-                flexShrink: 0
-              }}>C</div>
-              <h1 style={{
-                fontSize: '26px', fontWeight: '900', color: YELLOW,
-                letterSpacing: '4px', margin: 0, lineHeight: 1
-              }}>COMRADES360</h1>
-            </div>
-
-            {/* ORDER TYPE */}
-            <p style={{
-              fontSize: '18px', fontStyle: 'italic', color: WHITE,
-              margin: '0 0 6px', position: 'relative', zIndex: 1,
-              fontFamily: 'Georgia, serif',
-              textAlign: 'center'
-            }}>
-              {getOrderText()}
-            </p>
-
-             {/* GET X% DISCOUNT */}
-            <div style={{
-              display: 'flex', flexDirection: 'row', alignItems: 'center',
-              justifyContent: 'center', gap: '8px', width: '100%',
-              position: 'relative', zIndex: 1, marginBottom: '4px'
-            }}>
-              <span style={{ fontSize: '28px', fontWeight: '900', color: WHITE, letterSpacing: '2px' }}>GET</span>
-              <div style={{ position: 'relative', display: 'inline-block', overflow: 'visible', margin: '0 4px' }}>
-                <div style={{
-                  position: 'absolute',
-                  top: 0,
-                  bottom: 0,
-                  left: '-6px',
-                  right: '-6px',
-                  backgroundColor: YELLOW,
-                  transform: 'skewX(-10deg)',
-                  zIndex: 0,
-                }} />
-                <span style={{
-                  fontSize: '50px',
-                  fontWeight: '900',
-                  color: BLACK,
-                  fontStyle: 'italic',
-                  letterSpacing: '-1px',
-                  position: 'relative',
-                  zIndex: 1,
-                  padding: '4px 12px',
-                  display: 'inline-block',
-                  lineHeight: '1.1'
-                }}>{promo.discountPercentage}%</span>
-              </div>
-              <span style={{ fontSize: '28px', fontWeight: '900', color: WHITE, letterSpacing: '2px' }}>DISCOUNT!</span>
-            </div>
-
-            {/* PROMO CODE BOX */}
-            <div style={{
-              width: '100%', borderTop: `2px dashed ${DARK_YELLOW}`,
-              borderBottom: `2px dashed ${DARK_YELLOW}`,
-              padding: '10px 0', margin: '12px 0',
-              textAlign: 'center', backgroundColor: '#111100',
-              position: 'relative', zIndex: 1,
-            }}>
-              <p style={{ fontSize: '12px', color: GRAY, margin: '0 0 4px' }}>Use Promo Code At Checkout:</p>
-              <h2 style={{
-                fontSize: '34px', fontWeight: '900', color: YELLOW,
-                letterSpacing: '4px', margin: '0 0 10px'
-              }}>{promo.code}</h2>
-
-              {/* Detail badges */}
-              <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'center' }}>
-                <span style={badgeStyle}>
-                  {promo.targetAudience === 'new_users' ? 'New Users Only' : 'All Customers'}
-                </span>
-                {promo.minOrderValue > 0 && (
-                  <span style={badgeStyle}>Min: KES {promo.minOrderValue}</span>
-                )}
-                {promo.maxDiscountAmount > 0 && (
-                  <span style={badgeStyle}>Max Disc: KES {promo.maxDiscountAmount}</span>
-                )}
-                {promo.minUserOrderCount > 0 && (
-                  <span style={badgeYellowStyle}>Req: {promo.minUserOrderCount}+ Past Orders</span>
-                )}
-                {promo.minUserLifetimeSpend > 0 && (
-                  <span style={badgeYellowStyle}>Req: KES {promo.minUserLifetimeSpend}+ Spend</span>
-                )}
-              </div>
-            </div>
-
-             {/* DATES — only show if at least one date is set */}
-            {hasAnyDate && (
-              <div style={{
-                width: '100%', display: 'flex', justifyContent: (start && end) ? 'space-between' : 'center',
-                alignItems: 'center', padding: '0 8px', marginBottom: '12px',
-                position: 'relative', zIndex: 1,
-              }}>
-                {start && (
-                  <div>
-                    <p style={{ fontSize: '9px', color: GRAY, fontWeight: 'bold', textTransform: 'uppercase', margin: '0 0 3px', letterSpacing: '1px' }}>Offer Starts</p>
-                    <p style={{ fontSize: '13px', fontWeight: '900', textTransform: 'uppercase', margin: 0 }}>
-                      <span style={{ color: WHITE }}>{start.day}</span>
-                      {start.time && <span style={{ color: YELLOW, marginLeft: '8px' }}>{start.time}</span>}
-                    </p>
-                  </div>
-                )}
-                {start && end && <div style={{ width: '1px', height: '36px', backgroundColor: '#5a4500' }} />}
-                {end && (
-                  <div>
-                    <p style={{ fontSize: '9px', color: GRAY, fontWeight: 'bold', textTransform: 'uppercase', margin: '0 0 3px', letterSpacing: '1px' }}>Offer Ends</p>
-                    <p style={{ fontSize: '13px', fontWeight: '900', textTransform: 'uppercase', margin: 0 }}>
-                      <span style={{ color: WHITE }}>{end.day}</span>
-                      {end.time && <span style={{ color: YELLOW, marginLeft: '8px' }}>{end.time}</span>}
-                    </p>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* FOOTER: No account */}
-            <div style={{
-              width: '100%', border: `1px solid #5a4500`, borderRadius: '8px',
-              padding: '10px', textAlign: 'center', backgroundColor: DARK_GRAY,
-              marginBottom: '10px', position: 'relative', zIndex: 1,
-            }}>
-              <p style={{ fontSize: '13px', fontWeight: 'bold', color: YELLOW, margin: '0 0 3px' }}>No account? No problem!</p>
-              <p style={{ fontSize: '11px', color: GRAY, margin: 0 }}>Order easily as a <strong style={{ color: WHITE }}>GUEST</strong> and enjoy fast service.</p>
-            </div>
-
-            {/* CONTACT BAR */}
-            <div style={{
-              width: '100%', border: `1px solid ${YELLOW}`, borderRadius: '999px',
-              padding: '8px 20px', display: 'flex', alignItems: 'center',
-              justifyContent: 'space-between', backgroundColor: BLACK,
-              position: 'relative', zIndex: 1,
-            }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                <span style={{ color: YELLOW, fontSize: '14px' }}>🌐</span>
-                <span style={{ fontSize: '11px', fontWeight: 'bold', color: WHITE }}>comrades360.shop</span>
-              </div>
-              <div style={{ width: '1px', height: '16px', backgroundColor: '#5a4500' }} />
-              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                <span style={{ color: YELLOW, fontSize: '14px' }}>📞</span>
-                <span style={{ fontSize: '11px', fontWeight: 'bold', color: YELLOW }}>0757588395</span>
-              </div>
-            </div>
-
+        {/* Header */}
+        <div className="bg-gradient-to-r from-purple-600 to-pink-600 px-6 py-4 flex items-center justify-between">
+          <div>
+            <h3 className="text-xl font-black text-white">Promo Code Poster</h3>
+            <p className="text-xs text-purple-100 mt-0.5">Landscape format for social media</p>
           </div>
-        </div>
-
-         {/* Controls Area */}
-        <div style={{ width: isMobile ? '100%' : '220px', backgroundColor: WHITE, padding: '24px', borderLeft: isMobile ? 'none' : '1px solid #e5e7eb', borderTop: isMobile ? '1px solid #e5e7eb' : 'none', display: 'flex', flexDirection: 'column' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
-            <h3 style={{ fontWeight: 'bold', fontSize: '16px', color: '#1f2937', margin: 0 }}>Export Poster</h3>
-            <button onClick={onClose} style={{ padding: '6px', cursor: 'pointer', background: 'none', border: 'none', fontSize: '18px', color: '#6b7280' }}>✕</button>
-          </div>
-          <p style={{ fontSize: '13px', color: '#6b7280', marginBottom: '16px' }}>
-            Optimized for WhatsApp, Instagram & Twitter sharing. Download a high-resolution PNG.
-          </p>
           <button
-            onClick={handleDownload}
-            style={{
-              width: '100%', backgroundColor: '#2563eb', color: WHITE,
-              fontWeight: 'bold', padding: '12px', borderRadius: '8px',
-              border: 'none', cursor: 'pointer', display: 'flex', alignItems: 'center',
-              justifyContent: 'center', gap: '8px', marginTop: isMobile ? '16px' : 'auto', fontSize: '14px'
-            }}
+            onClick={onClose}
+            className="p-2 hover:bg-white/20 rounded-full transition text-white"
           >
-            <Download size={18} />
-            Download Poster
+            <X size={20} />
           </button>
         </div>
 
+        <div className="flex-1 overflow-y-auto p-6 space-y-6">
+          {/* Landscape Poster Preview */}
+          <div className="bg-gray-100 rounded-3xl p-8 flex justify-center overflow-x-auto">
+            <div
+              ref={posterRef}
+              className="bg-white w-[1200px] h-[630px] rounded-2xl shadow-2xl overflow-hidden flex flex-shrink-0"
+              style={{ aspectRatio: '1200/630' }}
+            >
+              {/* Left Side - Gradient with Discount */}
+              <div className="w-[45%] bg-gradient-to-br from-purple-600 via-pink-500 to-red-500 p-12 flex flex-col justify-between relative overflow-hidden">
+                {/* Decorative circles */}
+                <div className="absolute -top-20 -left-20 w-64 h-64 bg-white/10 rounded-full blur-3xl"></div>
+                <div className="absolute -bottom-20 -right-20 w-80 h-80 bg-white/10 rounded-full blur-3xl"></div>
+
+                <div className="relative z-10">
+                  {/* Logo/Brand */}
+                  <div className="flex items-center gap-3 mb-8">
+                    <div className="w-16 h-16 bg-white rounded-2xl flex items-center justify-center shadow-xl">
+                      <span className="text-4xl font-black text-purple-600">C</span>
+                    </div>
+                    <div>
+                      <h1 className="text-3xl font-black text-white tracking-wider">COMRADES360</h1>
+                      <p className="text-sm text-white/80 font-medium">.SHOP</p>
+                    </div>
+                  </div>
+
+                  {/* Limited Time Badge */}
+                  <div className="inline-block px-6 py-2 bg-white/20 backdrop-blur-md rounded-full mb-6">
+                    <p className="text-sm font-black text-white uppercase tracking-widest">🎉 Limited Time Offer</p>
+                  </div>
+
+                  {/* Discount Amount */}
+                  <div className="mb-6">
+                    <h2 className="text-8xl font-black text-white leading-none mb-3">
+                      {promo.discountPercentage}%
+                    </h2>
+                    <p className="text-4xl font-black text-white/90">OFF</p>
+                    <p className="text-2xl font-bold text-white/80 mt-2 uppercase">
+                      {promo.orderType && promo.orderType !== 'all' ? promo.orderType : 'EVERYTHING'}
+                    </p>
+                  </div>
+                </div>
+
+                {/* Promo Code Section */}
+                <div className="relative z-10">
+                  <div className="bg-white/20 backdrop-blur-md rounded-2xl p-6 border-2 border-white/30">
+                    <p className="text-xs font-black text-white/80 uppercase tracking-widest mb-3 text-center">
+                      Use Promo Code
+                    </p>
+                    <div className="bg-white rounded-xl px-8 py-4 text-center">
+                      <p className="text-4xl font-black text-purple-600 tracking-wider">{promo.code}</p>
+                    </div>
+                    {promo.minOrderValue > 0 && (
+                      <p className="text-xs font-bold text-white/90 text-center mt-3">
+                        Min Order: KES {promo.minOrderValue}
+                      </p>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Right Side - Products & Info */}
+              <div className="w-[55%] bg-white p-10 flex flex-col">
+                {/* Product Grid */}
+                <div className="flex-1 mb-6">
+                  <h3 className="text-2xl font-black text-gray-800 mb-6 uppercase tracking-tight">
+                    Shop Now & Save Big!
+                  </h3>
+
+                  {products.length > 0 ? (
+                    <div className="grid grid-cols-2 gap-4">
+                      {products.map((product, idx) => (
+                        <div key={idx} className="bg-gray-50 rounded-xl overflow-hidden border-2 border-gray-100 hover:border-purple-200 transition">
+                          <div className="aspect-square bg-white relative">
+                            <img
+                              src={resolveImageUrl(product.coverImage || product.images?.[0])}
+                              alt={product.name}
+                              className="w-full h-full object-cover"
+                              crossOrigin="anonymous"
+                            />
+                            {/* Discount Badge */}
+                            <div className="absolute top-2 right-2 bg-red-500 text-white px-3 py-1 rounded-full">
+                              <p className="text-xs font-black">-{promo.discountPercentage}%</p>
+                            </div>
+                          </div>
+                          <div className="p-3">
+                            <p className="text-sm font-bold text-gray-800 truncate">{product.name}</p>
+                            <div className="flex items-center gap-2 mt-1">
+                              <span className="text-xs text-gray-400 line-through">
+                                KES {product.displayPrice || product.basePrice}
+                              </span>
+                              <span className="text-sm font-black text-green-600">
+                                KES {Math.round((product.displayPrice || product.basePrice) * (1 - promo.discountPercentage / 100))}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="h-full flex items-center justify-center bg-gray-50 rounded-xl">
+                      <p className="text-gray-400">Loading products...</p>
+                    </div>
+                  )}
+                </div>
+
+                {/* Bottom Section - QR, Dates, Contact */}
+                <div className="border-t-2 border-gray-100 pt-6">
+                  <div className="flex items-center justify-between gap-6">
+                    {/* QR Code */}
+                    <div className="flex items-center gap-4">
+                      <div className="bg-white p-3 rounded-xl border-2 border-purple-200 shadow-lg">
+                        <QRCodeCanvas value={getPromoLink()} size={80} level="H" includeMargin={false} />
+                      </div>
+                      <div>
+                        <p className="text-xs font-black text-purple-600 uppercase tracking-wider mb-1">Scan to Shop</p>
+                        <p className="text-xs text-gray-500">or use code:</p>
+                        <p className="text-sm font-black text-gray-800">{user?.referralCode || 'PROMO'}</p>
+                      </div>
+                    </div>
+
+                    {/* Validity Dates */}
+                    {(promo.validFrom || promo.validUntil) && (
+                      <div className="flex-1 bg-yellow-50 rounded-xl px-4 py-3 border border-yellow-200">
+                        <div className="flex items-center justify-between text-xs">
+                          {promo.validFrom && (
+                            <div>
+                              <p className="font-black text-yellow-600 uppercase mb-1">From</p>
+                              <p className="font-bold text-yellow-900">{new Date(promo.validFrom).toLocaleDateString()}</p>
+                            </div>
+                          )}
+                          {promo.validFrom && promo.validUntil && (
+                            <div className="w-px h-10 bg-yellow-300"></div>
+                          )}
+                          {promo.validUntil && (
+                            <div>
+                              <p className="font-black text-yellow-600 uppercase mb-1">Until</p>
+                              <p className="font-bold text-yellow-900">{new Date(promo.validUntil).toLocaleDateString()}</p>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Contact */}
+                    <div className="text-right">
+                      <p className="text-lg font-black text-purple-600 tracking-tight">COMRADES360.SHOP</p>
+                      <p className="text-xs text-gray-500 font-medium mt-1">📞 {user?.phone || '0757 588 395'}</p>
+                      <p className="text-xs text-gray-500 font-medium">🌐 Free Delivery Available</p>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Actions */}
+          <div className="space-y-4">
+            <button
+              onClick={handleShare}
+              disabled={isGenerating}
+              className="w-full flex items-center justify-center gap-3 py-4 bg-gradient-to-r from-purple-600 to-pink-600 text-white rounded-2xl font-black text-lg shadow-xl shadow-purple-200 hover:shadow-2xl transition-all disabled:opacity-50"
+            >
+              <Share2 size={20} />
+              {isGenerating ? 'Generating...' : 'Share Poster + Link'}
+            </button>
+            <div className="grid grid-cols-2 gap-3">
+              <button
+                onClick={handleDownload}
+                disabled={isGenerating}
+                className="flex items-center justify-center gap-2 py-3 bg-gray-100 text-gray-700 rounded-xl font-bold hover:bg-gray-200 transition disabled:opacity-50"
+              >
+                <Download size={18} />
+                Download
+              </button>
+              <button
+                onClick={handleCopyLink}
+                className={`flex items-center justify-center gap-2 py-3 rounded-xl font-bold transition-all border ${copied
+                    ? 'bg-green-600 text-white border-green-600'
+                    : 'bg-gray-100 text-gray-700 border-gray-100 hover:bg-gray-200'
+                  }`}
+              >
+                {copied ? (
+                  <>
+                    <Check size={18} />
+                    Copied!
+                  </>
+                ) : (
+                  <>
+                    <Copy size={18} />
+                    Copy Link
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
       </div>
     </div>
   );
