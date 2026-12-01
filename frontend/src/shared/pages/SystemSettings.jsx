@@ -366,7 +366,7 @@ export default function SystemSettings() {
       toast.info('Reconnection initiated...');
       setTimeout(fetchWhatsAppStatus, 2000);
     } catch (err) {
-      toast.error('Failed to reconnect WhatsApp service');
+      toast.error(err.response?.data?.message || 'Failed to reconnect WhatsApp service');
     } finally {
       setIsRestarting(false);
     }
@@ -380,7 +380,7 @@ export default function SystemSettings() {
       toast.warning('WhatsApp disconnected and session cleared');
       setTimeout(fetchWhatsAppStatus, 2000);
     } catch (err) {
-      toast.error('Failed to disconnect WhatsApp');
+      toast.error(err.response?.data?.message || 'Failed to disconnect WhatsApp');
     } finally {
       setIsLoggingOut(false);
     }
@@ -1222,11 +1222,47 @@ export default function SystemSettings() {
                           </div>
                         )}
                       </div>
+                    ) : whatsappStatus.status === 'worker_offline' ? (
+                      <div className="py-10 max-w-md mx-auto">
+                        <div className="w-20 h-20 bg-red-50 rounded-full flex items-center justify-center mx-auto mb-4 border-4 border-red-100">
+                          <span className="text-3xl">🔌</span>
+                        </div>
+                        <h5 className="font-bold text-red-700 text-lg">WhatsApp Worker Offline</h5>
+                        <p className="text-sm text-gray-600 mt-1 mb-4">
+                          {whatsappStatus.message || 'The isolated WhatsApp worker service (port 5005) is not running on this server.'}
+                        </p>
+                        <div className="bg-gray-900 text-green-400 text-xs font-mono p-3 rounded-xl text-left overflow-x-auto mb-4">
+                          cd backend && pm2 start ecosystem.config.js --only comrades-whatsapp
+                        </div>
+                        <button
+                          onClick={handleManualRefreshStatus}
+                          disabled={isRefreshingStatus}
+                          className="px-4 py-2 bg-gray-100 text-gray-700 rounded-xl text-xs font-bold hover:bg-gray-200 disabled:opacity-50"
+                        >
+                          {isRefreshingStatus ? 'Checking...' : '🔄 Check Again'}
+                        </button>
+                      </div>
+                    ) : whatsappStatus.status === 'error' || whatsappStatus.status === 'disconnected' ? (
+                      <div className="py-10 max-w-md mx-auto">
+                        <div className="w-20 h-20 bg-amber-50 rounded-full flex items-center justify-center mx-auto mb-4 border-4 border-amber-100">
+                          <span className="text-3xl">⚠️</span>
+                        </div>
+                        <h5 className="font-bold text-gray-800 text-lg">
+                          {whatsappStatus.status === 'error' ? 'WhatsApp Connection Failed' : 'WhatsApp Disconnected'}
+                        </h5>
+                        <p className="text-sm text-gray-500 mt-1 mb-5">
+                          {whatsappStatus.message || 'The WhatsApp session failed or was logged out. Use Hard Reset to purge stale credentials and generate a fresh QR code.'}
+                        </p>
+                        <div className="flex gap-2 justify-center">
+                          <button onClick={handleRestartWhatsApp} disabled={isRestarting || isLoggingOut} className="px-4 py-2 bg-blue-50 text-blue-600 rounded-xl text-xs font-bold hover:bg-blue-100 disabled:opacity-50">🔄 Soft Restart</button>
+                          <button onClick={handleLogoutWhatsApp} disabled={isRestarting || isLoggingOut} className="px-4 py-2 bg-red-50 text-red-600 rounded-xl text-xs font-bold hover:bg-red-100 disabled:opacity-50">🔥 Hard Reset & New QR</button>
+                        </div>
+                      </div>
                     ) : (
                       <div className="py-10">
                         <div className="animate-spin w-12 h-12 border-4 border-blue-600 border-t-transparent rounded-full mx-auto mb-6"></div>
                         <h5 className="font-bold text-gray-800">Starting WhatsApp Engine...</h5>
-                        <p className="text-sm text-gray-500 max-w-xs mx-auto mb-6">The system is performing a cold-start of the messaging browser. This usually takes 15-30 seconds.</p>
+                        <p className="text-sm text-gray-500 max-w-xs mx-auto mb-6">The system is initializing the WhatsApp socket and generating a QR code. This usually takes 10-30 seconds.</p>
                         
                         <div className="flex flex-col gap-2 items-center">
                           <p className="text-[10px] text-gray-400 font-bold uppercase">Stuck? Try a recovery action:</p>

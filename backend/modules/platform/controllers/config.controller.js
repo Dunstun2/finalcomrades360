@@ -256,10 +256,12 @@ exports.updateConfig = async (req, res) => {
             settings: value 
         });
 
-        // Trigger WhatsApp re-initialization if config changes
+        // Invalidate messageService cache & trigger WhatsApp re-initialization if config changes
+        if (key === 'whatsapp_config' || key === 'sms_config') {
+            invalidateConfigCache(key);
+        }
         if (key === 'whatsapp_config') {
             console.log('[PlatformConfigController] WhatsApp config updated. Triggering re-init...');
-            const { restartWhatsApp } = require('../../../utils/messageService');
             restartWhatsApp().catch(err => console.error('Restart Error:', err));
         }
 
@@ -270,14 +272,14 @@ exports.updateConfig = async (req, res) => {
     }
 };
 
-const { getWhatsAppStatus, restartWhatsApp, logoutWhatsApp, requestPairingCode } = require('../../../utils/messageService');
+const { getWhatsAppStatus, restartWhatsApp, logoutWhatsApp, requestPairingCode, invalidateConfigCache } = require('../../../utils/messageService');
 
 exports.getWhatsAppStatus = async (req, res) => {
     try {
         const status = await getWhatsAppStatus();
         res.json({ success: true, ...status });
     } catch (error) {
-        res.status(500).json({ success: false, message: 'Failed to fetch WhatsApp status' });
+        res.status(500).json({ success: false, message: error.message || 'Failed to fetch WhatsApp status' });
     }
 };
 
@@ -286,7 +288,7 @@ exports.handleRestartWhatsApp = async (req, res) => {
         await restartWhatsApp();
         res.json({ success: true, message: 'WhatsApp restart initiated' });
     } catch (error) {
-        res.status(500).json({ success: false, message: 'Failed to restart WhatsApp' });
+        res.status(500).json({ success: false, message: error.message || 'Failed to restart WhatsApp' });
     }
 };
 
@@ -295,7 +297,7 @@ exports.handleLogoutWhatsApp = async (req, res) => {
         await logoutWhatsApp();
         res.json({ success: true, message: 'WhatsApp logout and session clear initiated' });
     } catch (error) {
-        res.status(500).json({ success: false, message: 'Failed to logout WhatsApp' });
+        res.status(500).json({ success: false, message: error.message || 'Failed to logout WhatsApp' });
     }
 };
 

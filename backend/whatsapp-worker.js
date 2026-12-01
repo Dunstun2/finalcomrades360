@@ -143,7 +143,7 @@ const initWhatsApp = async () => {
             transactionOpts: { maxCommitRetries: 1, delayBetweenTriesMs: 500 },
 
             // ─── Timeouts tuned for stability ──────────────────────────────
-            qrTimeout: 45000,
+            qrTimeout: 60000,
             connectTimeoutMs: 30000,
             defaultQueryTimeoutMs: 30000,
             keepAliveIntervalMs: 30000,
@@ -193,7 +193,10 @@ const initWhatsApp = async () => {
             if (connection === 'close') {
                 const statusCode = lastDisconnect?.error?.output?.statusCode;
                 const errorMsg = lastDisconnect?.error?.message || 'Unknown';
-                const isLoggedOut = statusCode === DisconnectReason.loggedOut;
+                const isLoggedOut = statusCode === DisconnectReason.loggedOut ||
+                    statusCode === DisconnectReason.badSession ||
+                    statusCode === 401;
+                const isRestartRequired = statusCode === DisconnectReason.restartRequired || statusCode === 515;
 
                 log(`❌ Connection closed. Code: ${statusCode} | Msg: ${errorMsg} | LoggedOut: ${isLoggedOut}`);
                 isWhatsAppReady = false;
@@ -201,7 +204,7 @@ const initWhatsApp = async () => {
                 destroySocket();
 
                 if (isLoggedOut) {
-                    log('🚪 Logged out or 401. Auto-wiping corrupted session files and generating fresh QR...');
+                    log('🚪 Logged out or bad session (401/500). Auto-wiping stale session files and generating fresh QR...');
                     whatsappStatus = 'disconnected';
                     latestQr = null;
                     try {
@@ -217,6 +220,16 @@ const initWhatsApp = async () => {
                         connectionAttempts = 0;
                         if (!isWhatsAppReady && !isInitializing) initWhatsApp();
                     }, 2000);
+                } else if (isRestartRequired) {
+                    // Normal post-QR-scan stream restart (code 515): reconnect immediately to finish handshake
+                    log('🔄 Stream restart required (515) after pairing. Reconnecting immediately...');
+                    whatsappStatus = 'initializing';
+                    latestQr = null;
+                    connectionAttempts = Math.max(0, connectionAttempts - 1);
+                    if (reconnectTimeout) clearTimeout(reconnectTimeout);
+                    reconnectTimeout = setTimeout(() => {
+                        if (!isWhatsAppReady && !isInitializing) initWhatsApp();
+                    }, 500);
                 } else if (connectionAttempts >= MAX_RECONNECT_ATTEMPTS) {
                     log(`🛑 Max reconnect attempts reached (${MAX_RECONNECT_ATTEMPTS}). Use /restart to retry.`);
                     whatsappStatus = 'error';

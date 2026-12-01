@@ -38,7 +38,7 @@ async function requestPairing() {
       process.exit(1);
     }
 
-    if (statusRes.data?.ready) {
+    if (statusRes.data?.isReady) {
       console.log(`ℹ️  WhatsApp is ALREADY connected!`);
       console.log(`   If you want to link a new phone number, logout first:`);
       console.log(`   > curl -X POST ${WORKER_URL}/logout`);
