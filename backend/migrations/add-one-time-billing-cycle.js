@@ -28,8 +28,9 @@ module.exports = {
 
     // Data fix: clear billingCycle for all existing meal-type plans.
     // NULL = one-time payment. This removes the misleading 'monthly'/'weekly' label.
+    const q = dialect === 'mysql' ? '`' : '"';
     await queryInterface.sequelize.query(
-      `UPDATE "Plan" SET "billingCycle" = NULL WHERE "type" = 'meal'`
+      `UPDATE ${q}Plan${q} SET ${q}billingCycle${q} = NULL WHERE ${q}type${q} = 'meal'`
     );
 
     console.log('✅ Migration: meal-type plans billingCycle set to NULL (one-time payment)');
@@ -37,10 +38,11 @@ module.exports = {
 
   async down(queryInterface, Sequelize) {
     const dialect = queryInterface.sequelize.getDialect();
+    const q = dialect === 'mysql' ? '`' : '"';
 
     // Restore 'weekly' as default for meal plans (reversible)
     await queryInterface.sequelize.query(
-      `UPDATE "Plan" SET "billingCycle" = 'weekly' WHERE "type" = 'meal' AND "billingCycle" IS NULL`
+      `UPDATE ${q}Plan${q} SET ${q}billingCycle${q} = 'weekly' WHERE ${q}type${q} = 'meal' AND ${q}billingCycle${q} IS NULL`
     );
 
     if (dialect !== 'sqlite') {
