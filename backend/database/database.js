@@ -577,6 +577,16 @@ const testConnection = async () => {
       console.warn('⚠️ Warning: User/Campaign schema self-healing check:', uErr.message);
     }
 
+    // Self-healing: verify payment_methods table exists
+    try {
+      const { PaymentMethod } = require('./models.registry');
+      if (PaymentMethod) {
+        await PaymentMethod.sync({ alter: false });
+      }
+    } catch (pmErr) {
+      console.warn('⚠️ Warning: PaymentMethod schema self-healing check:', pmErr.message);
+    }
+
   } catch (error) {
     console.error('❌ Unable to connect to the database:', error);
     throw error;
