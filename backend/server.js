@@ -151,6 +151,17 @@ app.use(realtimeSyncMiddleware);
 
 // Import routes
 // Route Initialization Function (Lazy Loaded)
+let routesInitialized = false;
+app.use('/api', (req, res, next) => {
+  if (!routesInitialized) {
+    return res.status(503).json({
+      success: false,
+      message: 'Server is starting up, please retry in a moment.'
+    });
+  }
+  next();
+});
+
 function initializeRoutes(app) {
   console.error('ℹ️ Registering core API routes...');
   app.use('/api/auth', require('./modules/auth/routes'));
@@ -227,6 +238,7 @@ function initializeRoutes(app) {
 
   // FINALIZE: Mount catch-all and 404 handlers AFTER all routes are ready
   finalizeMiddleware(app);
+  routesInitialized = true;
 }
 
 // Final Middleware Function (Deferred to stay at end of stack)

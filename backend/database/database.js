@@ -577,7 +577,7 @@ const testConnection = async () => {
       console.warn('⚠️ Warning: User/Campaign schema self-healing check:', uErr.message);
     }
 
-    // Self-healing: verify payment_methods table exists
+    // Self-healing: verify payment_methods table & Order voucher columns exist
     try {
       const { PaymentMethod } = require('./models.registry');
       if (PaymentMethod) {
@@ -585,6 +585,21 @@ const testConnection = async () => {
       }
     } catch (pmErr) {
       console.warn('⚠️ Warning: PaymentMethod schema self-healing check:', pmErr.message);
+    }
+
+    try {
+      const qi = sequelize.getQueryInterface();
+      const orderCols = await qi.describeTable('Order');
+      if (!orderCols.voucherCode) {
+        await qi.addColumn('Order', 'voucherCode', { type: Sequelize.STRING, allowNull: true });
+        console.log('✅ [Self-Healing] Added Order.voucherCode');
+      }
+      if (!orderCols.voucherAmount) {
+        await qi.addColumn('Order', 'voucherAmount', { type: Sequelize.FLOAT, defaultValue: 0 });
+        console.log('✅ [Self-Healing] Added Order.voucherAmount');
+      }
+    } catch (orderColErr) {
+      console.warn('⚠️ Warning: Order voucher columns self-healing check:', orderColErr.message);
     }
 
   } catch (error) {
