@@ -127,8 +127,8 @@ const initWhatsApp = async () => {
             },
             printQRInTerminal: false,          // skip terminal QR render (saves buffer)
             logger: P({ level: 'silent' }),
-            // Use standard macOS Desktop signature to prevent WhatsApp anti-bot/handshake rejections
-            browser: Browsers ? Browsers.macOS('Desktop') : ['Mac OS', 'Desktop', '14.4.1'],
+            // Use Baileys' official Chrome browser signature (required for reliable QR + Pairing Code handshake)
+            browser: Browsers ? Browsers.macOS('Chrome') : ['Mac OS', 'Chrome', '14.4.1'],
 
             // ─── Disable non-essential sync to save RAM, but keep init queries ──
             syncFullHistory: false,
@@ -142,8 +142,7 @@ const initWhatsApp = async () => {
             linkPreviewImageThumbnailWidth: 0,
             transactionOpts: { maxCommitRetries: 1, delayBetweenTriesMs: 500 },
 
-            // ─── Timeouts tuned for stability ──────────────────────────────
-            qrTimeout: 60000,
+            // ─── Timeouts tuned for stability (omit qrTimeout so Baileys refreshes at WA's 20s ref cadence) ──
             connectTimeoutMs: 30000,
             defaultQueryTimeoutMs: 30000,
             keepAliveIntervalMs: 30000,
@@ -155,7 +154,11 @@ const initWhatsApp = async () => {
 
         // Connection Update
         sock.ev.on('connection.update', (update) => {
-            const { connection, lastDisconnect, qr } = update;
+            const { connection, lastDisconnect, qr, isNewLogin } = update;
+
+            if (isNewLogin) {
+                log('🔐 New WhatsApp login detected — completing handshake...');
+            }
 
             if (qr) {
                 log('📱 QR Code Generated! Ready to scan.');
