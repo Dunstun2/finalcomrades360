@@ -303,6 +303,7 @@ app.get('/qr', (req, res) => {
 // Pairing Code (alternative to QR scan)
 app.post('/pairing-code', async (req, res) => {
     let { phoneNumber } = req.body;
+    log(`📲 Pairing code request received (status=${whatsappStatus}, ready=${isWhatsAppReady})`);
 
     if (!phoneNumber) {
         return res.status(400).json({ success: false, message: 'Missing "phoneNumber" parameter' });
@@ -314,6 +315,7 @@ app.post('/pairing-code', async (req, res) => {
         return res.status(503).json({ success: false, message: 'Socket not initialized yet. Wait and retry.' });
     }
     if (whatsappStatus !== 'qr_ready' && whatsappStatus !== 'initializing') {
+        log(`⚠️ Pairing rejected due to worker status: ${whatsappStatus}`);
         return res.status(503).json({
             success: false,
             message: `Not ready for pairing. Status: "${whatsappStatus}". Try /restart first.`
@@ -351,6 +353,13 @@ app.post('/pairing-code', async (req, res) => {
         whatsappStatus = 'error';
         isInitializing = false;
         destroySocket();
+        // requestPairingCode mutates creds.me before sendNode; purge partial creds so next init gets a clean QR
+        try {
+            if (fs.existsSync(sessionDir)) {
+                fs.rmSync(sessionDir, { recursive: true, force: true });
+                fs.mkdirSync(sessionDir, { recursive: true });
+            }
+        } catch (_) {}
         // Auto-recover
         setTimeout(() => {
             connectionAttempts = 0;
