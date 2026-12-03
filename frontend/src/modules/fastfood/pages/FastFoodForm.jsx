@@ -336,6 +336,15 @@ const FastFoodForm = ({
         // Append all form data using the ref
         Object.keys(currentFormData).forEach(key => {
           if (key === 'galleryImages' || key === 'newGalleryFiles' || key === 'mainImage') return;
+          if (key === 'marketingDuration') {
+            const dur = parseInt(currentFormData[key], 10);
+            submitData.append(key, String(dur >= 1 ? dur : 30));
+            return;
+          }
+          if (['preparationTimeMinutes'].includes(key) && (!currentFormData[key] || Number(currentFormData[key]) <= 0)) {
+            submitData.append(key, currentFormData.preparationType === 'ready' ? '5' : '20');
+            return;
+          }
           // Handle complex objects
           if (typeof currentFormData[key] === 'object' && currentFormData[key] !== null) {
             if (Array.isArray(currentFormData[key])) {
@@ -649,6 +658,7 @@ const FastFoodForm = ({
 
 
   const hasResetNewForm = useRef(false);
+  const hydratedEditKeyRef = useRef(null);
   useEffect(() => {
     console.log('🔄 useEffect [id, isEditMode, isViewMode, foodSubcategories] TRIGGERED:', {
       id, isEditMode, isViewMode,
@@ -656,6 +666,10 @@ const FastFoodForm = ({
       hasInitialProduct: !!initialProduct
     });
     if (isEditMode || isViewMode) {
+      const hydrationKey = `${id || 'none'}:${mode}:${initialProduct?.id || 'none'}`;
+      if (hydratedEditKeyRef.current === hydrationKey) {
+        return;
+      }
       const fetchItem = async () => {
         try {
           // If initialProduct is provided, we still check for vendorDetail
@@ -793,7 +807,7 @@ const FastFoodForm = ({
             marketingEnabled: item.marketingEnabled || false,
             marketingStartDate: item.marketingStartDate || '',
             marketingEndDate: item.marketingEndDate || '',
-            marketingDuration: item.marketingDuration || 0,
+            marketingDuration: item.marketingDuration && Number(item.marketingDuration) >= 1 ? item.marketingDuration : 30,
             // Calculate duration if dates are present
             ...(() => {
               if (item.marketingStartDate && item.marketingEndDate) {
@@ -814,6 +828,7 @@ const FastFoodForm = ({
             isEditOperation: true
           };
 
+          hydratedEditKeyRef.current = hydrationKey;
           setFormData(formDataObject);
           setOriginalData({ ...formDataObject }); // Store original data for change tracking
           if (item.mainImage) {

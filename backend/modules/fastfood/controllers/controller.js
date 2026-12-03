@@ -746,10 +746,12 @@ exports.updateFastFood = async (req, res, next) => {
             return res.status(404).json({ success: false, message: 'Fast food item not found' });
         }
 
-        // Check ownership or privileged role
-        const userRole = String(req.user?.role || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-        const isSuperAdmin = userRole === 'superadmin';
-        const isPrivileged = userRole === 'admin' || isSuperAdmin;
+        // Check ownership or privileged role (check both role and roles array)
+        const normalizeRole = (r) => String(r || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+        const userRole = normalizeRole(req.user?.role || '');
+        const userRoles = Array.isArray(req.user?.roles) ? req.user.roles.map(normalizeRole) : [userRole];
+        const isSuperAdmin = userRole === 'superadmin' || userRoles.includes('superadmin');
+        const isPrivileged = userRole === 'admin' || userRoles.includes('admin') || isSuperAdmin;
         if (!isPrivileged && fastFood.vendor !== req.user.id) {
             return res.status(403).json({ success: false, message: 'Not authorized to update this item' });
         }
@@ -793,8 +795,23 @@ exports.updateFastFood = async (req, res, next) => {
             }
         });
 
-        if (updateData.preparationType && ['ready', 'made_to_order'].includes(updateData.preparationType)) {
-            // Valid
+        if (updateData.preparationType !== undefined) {
+            const normalizedPrep = String(updateData.preparationType || '').toLowerCase().trim();
+            if (normalizedPrep === 'ready' || normalizedPrep === 'ready_to_order' || normalizedPrep === 'ready_food') {
+                updateData.preparationType = 'ready';
+            } else if (normalizedPrep === 'made_to_order' || normalizedPrep === 'cook_on_order') {
+                updateData.preparationType = 'made_to_order';
+            } else {
+                delete updateData.preparationType;
+            }
+        }
+
+        if (updateData.preparationTimeMinutes === null || (updateData.preparationType === 'ready' && updateData.preparationTimeMinutes === undefined && !fastFood.preparationTimeMinutes)) {
+            updateData.preparationTimeMinutes = fastFood.preparationTimeMinutes || 5;
+        }
+
+        if (updateData.marketingDuration !== undefined && (!updateData.marketingDuration || Number(updateData.marketingDuration) < 1)) {
+            updateData.marketingDuration = fastFood.marketingDuration && fastFood.marketingDuration >= 1 ? fastFood.marketingDuration : 30;
         }
 
         // Ensure subcategoryId is an integer or null
@@ -902,9 +919,16 @@ exports.updateFastFood = async (req, res, next) => {
                 // We only run this validation if the item is GOING TO BE approved or IS approved.
                 const newApprovalStatus = updateData.approved !== undefined ? updateData.approved : fastFood.approved;
 
-                // Only run full approval location/pricing validation if approving for the first time or if pricing/location is being modified
+                // Only run full approval location/pricing validation if approving for the first time or if pricing/location actually changed
                 const isFirstTimeApproval = updateData.approved === true && fastFood.approved !== true;
-                const isModifyingPricingOrLocation = updateData.displayPrice !== undefined || updateData.basePrice !== undefined || updateData.vendorLocation !== undefined;
+                const priceChangedForValidation = (
+                    (updateData.basePrice !== undefined && !Number.isNaN(parseFloat(updateData.basePrice)) && parseFloat(updateData.basePrice) !== parseFloat(fastFood.basePrice)) ||
+                    (updateData.displayPrice !== undefined && !Number.isNaN(parseFloat(updateData.displayPrice)) && parseFloat(updateData.displayPrice) !== parseFloat(fastFood.displayPrice || 0))
+                );
+                const locationChangedForValidation = (
+                    updateData.vendorLocation !== undefined && String(updateData.vendorLocation || '').trim() !== String(fastFood.vendorLocation || '').trim()
+                );
+                const isModifyingPricingOrLocation = priceChangedForValidation || locationChangedForValidation;
 
                 if (newApprovalStatus === true && (isFirstTimeApproval || isModifyingPricingOrLocation)) {
                     const finalDisplayPriceForValidation = updateData.displayPrice !== undefined ? parseFloat(updateData.displayPrice) : parseFloat(fastFood.displayPrice || 0);
@@ -1005,11 +1029,19 @@ exports.updateFastFood = async (req, res, next) => {
             fastFood.reviewStatus === 'approved';
 
         // Check if any price or discount field has actually changed compared to the database values
+        const numChanged = (nextVal, prevVal) => {
+            if (nextVal === undefined || nextVal === null || nextVal === '') return false;
+            const nNext = parseFloat(nextVal);
+            const nPrev = parseFloat(prevVal);
+            if (Number.isNaN(nNext)) return false;
+            if (Number.isNaN(nPrev)) return true;
+            return nNext !== nPrev;
+        };
         const hasPriceChanged = (
-            (updateData.basePrice !== undefined && parseFloat(updateData.basePrice) !== parseFloat(fastFood.basePrice)) ||
-            (updateData.displayPrice !== undefined && parseFloat(updateData.displayPrice) !== parseFloat(fastFood.displayPrice)) ||
-            (updateData.discountPercentage !== undefined && parseInt(updateData.discountPercentage, 10) !== parseInt(fastFood.discountPercentage, 10)) ||
-            (updateData.discountPrice !== undefined && parseFloat(updateData.discountPrice) !== parseFloat(fastFood.discountPrice))
+            numChanged(updateData.basePrice, fastFood.basePrice) ||
+            numChanged(updateData.displayPrice, fastFood.displayPrice) ||
+            numChanged(updateData.discountPercentage, fastFood.discountPercentage) ||
+            numChanged(updateData.discountPrice, fastFood.discountPrice)
         );
 
         if (isDraft) {
@@ -1101,7 +1133,7 @@ exports.updateFastFood = async (req, res, next) => {
             // ...
             const fieldsToTrack = [
                 'name', 'shortDescription', 'description', 'category', 'subcategoryId',
-                'basePrice', 'displayPrice', 'preparationTimeMinutes', 'ingredients', 'tags',
+                'basePrice', 'displayPrice', 'preparationType', 'readyQuantity', 'preparationTimeMinutes', 'ingredients', 'tags',
                 'deliveryTimeEstimateMinutes', 'deliveryFee', 'deliveryFeeType', 'deliveryAreaLimits', 'deliveryCoverageZones',
                 'vendorLocation', 'vendorLat', 'vendorLng', 'kitchenVendor',
                 'isActive', 'isAvailable', 'availabilityMode', 'availabilityDays',

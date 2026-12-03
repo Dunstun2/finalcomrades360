@@ -782,7 +782,8 @@ const FastFoodManagement = () => {
     actionDescription: '',
     requiresReason: false,
     reasonLabel: 'Reason',
-    onConfirm: null
+    onConfirm: null,
+    onCancel: null
   });
 
   // Confirmation Dialog State
@@ -818,7 +819,8 @@ const FastFoodManagement = () => {
         actionDescription,
         requiresReason,
         reasonLabel,
-        onConfirm: resolve
+        onConfirm: resolve,
+        onCancel: reject
       });
     });
   };
@@ -868,6 +870,13 @@ const FastFoodManagement = () => {
       const payload = reason ? { ...updates, reason } : updates;
       const response = await fastFoodService.updateFastFood(id, payload);
       console.log(`[OPTIMISTIC DEBUG] Server Success for: ${itemName}`, response);
+
+      if (response && response.success === false) {
+        throw new Error(response.message || 'Server failed to update item.');
+      }
+      if (response?.data) {
+        setFastFoods(prev => prev.map(f => f.id === id ? { ...f, ...response.data } : f));
+      }
 
       // Show success confirmation dialog
       setConfirmationDialog({
@@ -2463,16 +2472,24 @@ const FastFoodManagement = () => {
         {/* Admin Password Dialog */}
         <AdminPasswordDialog
           isOpen={passwordDialog.isOpen}
-          onClose={() => setPasswordDialog({
-            isOpen: false,
-            actionDescription: '',
-            requiresReason: false,
-            reasonLabel: 'Reason',
-            onConfirm: null
-          })}
+          onClose={() => {
+            if (passwordDialog.onCancel) {
+              passwordDialog.onCancel(new Error('Cancelled'));
+            }
+            setPasswordDialog({
+              isOpen: false,
+              actionDescription: '',
+              requiresReason: false,
+              reasonLabel: 'Reason',
+              onConfirm: null,
+              onCancel: null
+            });
+          }}
           onConfirm={async (reason) => {
-            if (passwordDialog.onConfirm) {
-              await passwordDialog.onConfirm(reason);
+            const confirmFn = passwordDialog.onConfirm;
+            setPasswordDialog(prev => ({ ...prev, onCancel: null }));
+            if (confirmFn) {
+              await confirmFn(reason);
             }
           }}
           actionDescription={passwordDialog.actionDescription}

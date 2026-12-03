@@ -32,8 +32,17 @@ class FastFoodService {
     // Use PATCH for simple field updates (no files), PUT for full updates with files
     const hasFiles = formData instanceof FormData;
     const method = hasFiles ? 'put' : 'patch';
-    const response = await api[method](`/fast-food/${id}`, formData);
-    return response.data;
+    try {
+      const response = await api[method](`/fast-food/${id}`, formData);
+      return response.data;
+    } catch (error) {
+      // Fallback to PUT if an upstream proxy/WAF rejects PATCH with 405/501
+      if (!hasFiles && [405, 501].includes(error?.response?.status)) {
+        const fallbackResponse = await api.put(`/fast-food/${id}`, formData);
+        return fallbackResponse.data;
+      }
+      throw error;
+    }
   }
 
   // Delete fast food item (moves to recycle bin)
