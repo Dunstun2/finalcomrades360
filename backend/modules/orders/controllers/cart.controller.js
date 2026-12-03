@@ -456,7 +456,7 @@ const getCartDataInternal = async (userId, cartType = 'personal') => {
       const parsed = typeof routeFeesConfig.value === 'string' ? JSON.parse(routeFeesConfig.value) : routeFeesConfig.value;
       systemRouteFee = Number(parsed?.seller_to_customer?.fee || 0);
     }
-  } catch (e) {}
+  } catch (e) { }
 
   totalDeliveryFee = calculateGroupedDeliveryFee(validItems, { systemDeliveryFee: systemRouteFee });
 
@@ -829,7 +829,7 @@ const updateCartItem = async (req, res) => {
       query.variantId = variantId || null;
     }
 
-    const { FastFood, Service } = require('../../../database/models.registry');
+    const { Cart, Product, FastFood, Service } = require('../../../database/models.registry');
 
     const cartItem = await Cart.findOne({
       where: query,
