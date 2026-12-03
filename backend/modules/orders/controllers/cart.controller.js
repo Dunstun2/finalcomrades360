@@ -707,7 +707,7 @@ const addToCart = async (req, res) => {
 
       const cartData = await getCartDataInternal(userId, cartType);
 
-      return res.json({
+      return res.status(200).json({
         success: true,
         message: 'Quantity updated in cart',
         items: cartData.items,
@@ -745,7 +745,7 @@ const addToCart = async (req, res) => {
 
       const cartData = await getCartDataInternal(userId, cartType);
 
-      return res.status(201).json({
+      return res.status(200).json({
         success: true,
         message: 'Item added to cart successfully',
         // Return full cart data to update frontend immediately
