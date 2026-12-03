@@ -598,8 +598,28 @@ const testConnection = async () => {
         await qi.addColumn('Order', 'voucherAmount', { type: Sequelize.FLOAT, defaultValue: 0 });
         console.log('✅ [Self-Healing] Added Order.voucherAmount');
       }
+
+      if (dbConfig.dialect === 'mysql') {
+        const [ptCol] = await sequelize.query("SHOW COLUMNS FROM `Order` LIKE 'paymentType'");
+        const ptType = String(ptCol?.[0]?.Type || '');
+        if (ptType.startsWith('enum(') && !ptType.includes("'voucher'")) {
+          await sequelize.query(
+            "ALTER TABLE `Order` MODIFY COLUMN `paymentType` ENUM('cash_on_delivery', 'prepay', 'voucher') NULL"
+          );
+          console.log('✅ [Self-Healing] Expanded Order.paymentType ENUM');
+        }
+
+        const [pstCol] = await sequelize.query("SHOW COLUMNS FROM `Order` LIKE 'paymentSubType'");
+        const pstType = String(pstCol?.[0]?.Type || '');
+        if (pstType.startsWith('enum(') && (!pstType.includes("'mpesa_till'") || !pstType.includes("'wallet'") || !pstType.includes("'voucher'"))) {
+          await sequelize.query(
+            "ALTER TABLE `Order` MODIFY COLUMN `paymentSubType` ENUM('cash', 'mpesa', 'mpesa_till', 'mpesa_paybill', 'stk_push', 'wallet', 'voucher', 'bank_transfer', 'paypal', 'mpesa_prepay', 'airtel_money_prepay', 'bank_transfer_prepay', 'lipa_mdogo_mdogo') NULL"
+          );
+          console.log('✅ [Self-Healing] Expanded Order.paymentSubType ENUM');
+        }
+      }
     } catch (orderColErr) {
-      console.warn('⚠️ Warning: Order voucher columns self-healing check:', orderColErr.message);
+      console.warn('⚠️ Warning: Order schema self-healing check:', orderColErr.message);
     }
 
   } catch (error) {

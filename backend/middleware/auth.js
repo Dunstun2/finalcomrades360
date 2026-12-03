@@ -485,23 +485,32 @@ const rolePermissions = {
 };
 
 const requirePermission = (permission) => {
+  const normalizePermRole = (r) => {
+    const cleaned = String(r || '').toLowerCase().trim().replace(/[\s-]+/g, '_');
+    return cleaned === 'superadmin' ? 'super_admin' : cleaned;
+  };
   return (req, res, next) => {
-    if (!req.user || !req.user.role) {
+    if (!req.user || (!req.user.role && !req.user.roles)) {
       return res.status(401).json({ message: 'Unauthorized' });
     }
     const userRole = req.user.role;
-    const userRoles = Array.isArray(req.user.roles) ? req.user.roles : [userRole];
+    let parsedRoles = req.user.roles;
+    if (typeof parsedRoles === 'string') {
+      try { parsedRoles = JSON.parse(parsedRoles); } catch (_) { parsedRoles = [parsedRoles]; }
+    }
+    const userRoles = Array.isArray(parsedRoles) && parsedRoles.length > 0 ? parsedRoles : [userRole];
 
-    // Collect all permissions from all roles
+    // Collect all permissions from all normalized roles
     let allPerms = [];
     userRoles.forEach(role => {
-      const perms = rolePermissions[role] || [];
+      const norm = normalizePermRole(role);
+      const perms = rolePermissions[role] || rolePermissions[norm] || [];
       allPerms = [...allPerms, ...perms];
     });
 
     if (allPerms.includes('*') || allPerms.includes(permission)) {
       // Check for delivery agent suspension if the permission is delivery-related
-      const isDeliveryRole = userRoles.some(r => ['delivery', 'delivery_agent', 'driver'].includes(r));
+      const isDeliveryRole = userRoles.some(r => ['delivery', 'delivery_agent', 'driver'].includes(normalizePermRole(r)));
       if (isDeliveryRole && isRoleSuspended(req.user, 'delivery_agent')) {
         return res.status(403).json({ message: 'Your delivery portal access has been suspended. You can still use the platform as a customer.' });
       }

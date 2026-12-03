@@ -1119,8 +1119,7 @@ const createOrderFromCart = async (req, res) => {
 
         if (payment.status === 'completed') {
           await order.update({ 
-            paymentConfirmed: true, 
-            status: 'paid' 
+            paymentConfirmed: true 
           }, { transaction: t });
           
           // Emit socket update if possible
@@ -1385,7 +1384,7 @@ const createOrderFromCart = async (req, res) => {
       ...(isDirectlyPaid && {
         paymentConfirmed: true,
         paymentMethod: isFullyCoveredByVoucher ? 'voucher' : 'wallet',
-        status: isFastFoodOnly ? 'placed' : 'paid'
+        status: isFastFoodOnly ? 'super_admin_confirmed' : 'order_placed'
       })
     }, { transaction: t });
 

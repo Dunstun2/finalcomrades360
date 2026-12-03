@@ -517,8 +517,7 @@ const handleAirtelCallback = async (req, res) => {
 
       if (payment.order) {
         await payment.order.update({
-          paymentConfirmed: true,
-          status: 'paid'
+          paymentConfirmed: true
         });
       }
 
@@ -654,7 +653,7 @@ const handleMpesaCallback = async (req, res) => {
             const routePolicy = await getOrderRoutePolicy(ord.id, t);
             const nextStatus = (routePolicy.isFastFoodOnlyOrder && ['order_placed', 'super_admin_confirmed'].includes(ord.status)) 
               ? 'awaiting_delivery_assignment' 
-              : (['order_placed', 'super_admin_confirmed'].includes(ord.status) ? 'paid' : ord.status);
+              : ord.status;
 
             await ord.update({
               paymentConfirmed: true,
@@ -689,7 +688,7 @@ const handleMpesaCallback = async (req, res) => {
           const routePolicy = await getOrderRoutePolicy(payment.order.id, t);
           const nextStatus = (routePolicy.isFastFoodOnlyOrder && ['order_placed', 'super_admin_confirmed'].includes(payment.order.status)) 
             ? 'awaiting_delivery_assignment' 
-            : (['order_placed', 'super_admin_confirmed'].includes(payment.order.status) ? 'paid' : payment.order.status);
+            : payment.order.status;
 
           await payment.order.update({
             paymentConfirmed: true,
