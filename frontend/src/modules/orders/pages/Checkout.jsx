@@ -870,6 +870,20 @@ function Checkout() {
     }
   }, [cart, cartLoading, navigate, isSuccessDialogOpen, scopedItems.length, cartScope]);
 
+  useEffect(() => {
+    const fetchAutoApplyPromo = async () => {
+      try {
+        const { data } = await api.get(`/promo-codes/auto-apply?orderType=${cartScope}`);
+        if (data?.success && data?.data) {
+          setPromoCodeInput(data.data.code);
+        }
+      } catch (error) {
+        console.error('Failed to fetch auto-apply promo code:', error);
+      }
+    };
+    fetchAutoApplyPromo();
+  }, [cartScope]);
+
   if (cartLoading) {
     return (
       <div className="min-h-screen flex items-center justify-center">
@@ -1049,20 +1063,6 @@ function Checkout() {
       setApplyingPromo(false);
     }
   };
-
-  useEffect(() => {
-    const fetchAutoApplyPromo = async () => {
-      try {
-        const { data } = await api.get(`/promo-codes/auto-apply?orderType=${cartScope}`);
-        if (data?.success && data?.data) {
-          setPromoCodeInput(data.data.code);
-        }
-      } catch (error) {
-        console.error('Failed to fetch auto-apply promo code:', error);
-      }
-    };
-    fetchAutoApplyPromo();
-  }, [cartScope]);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
