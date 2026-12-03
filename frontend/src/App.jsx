@@ -41,7 +41,7 @@ const Navbar = lazy(() => import('./shared/components/Navbar'));
 const MarketingNavbar = lazy(() => import('./modules/marketing/components/MarketingNavbar'));
 import MarketingBottomNav from './modules/marketing/components/MarketingBottomNav';
 const Login = lazy(() => import('./modules/auth/pages/Login'));
-
+const RoleSelection = lazy(() => import('./modules/auth/pages/RoleSelection'));
 
 const DashboardLogin = lazy(() => import('./modules/auth/pages/DashboardLogin'));
 const StationLogin = lazy(() => import('./modules/auth/pages/StationLogin'));
@@ -498,6 +498,7 @@ const AppContent = () => {
                 <Route path="/register" element={!user ? <><Home /><AuthModal /></> : <Navigate to="/" />} />
                 <Route path="/forgot-password" element={<><Home /><AuthModal /></>} />
                 <Route path="/station/login" element={<StationLogin />} />
+                <Route path="/auth/role-selection" element={<RoleSelection />} />
 
                 {/* Cart & Checkout */}
                 <Route path="/cart" element={<Cart />} />

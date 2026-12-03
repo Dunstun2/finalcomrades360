@@ -52,13 +52,13 @@ export default function LoginForm({ onSuccess, isModal = false, initialMode = 'u
                         try {
                             const cart = JSON.parse(saved);
                             if (cart && cart.items && cart.items.length > 0) {
-                                return cart.items.some(item => 
-                                    item.itemType === 'fastfood' || 
-                                    item.fastFoodId || 
+                                return cart.items.some(item =>
+                                    item.itemType === 'fastfood' ||
+                                    item.fastFoodId ||
                                     (item.product && item.product.itemType === 'fastfood')
                                 );
                             }
-                        } catch (e) {}
+                        } catch (e) { }
                     }
                 }
                 return false;
@@ -91,7 +91,17 @@ export default function LoginForm({ onSuccess, isModal = false, initialMode = 'u
                 } else if (hasGuestFastFood) {
                     navigate('/fastfood');
                 } else {
-                    navigate('/');
+                    // Check if user has multiple roles (excluding customer)
+                    const userRoles = Array.isArray(loggedInUser?.roles)
+                        ? loggedInUser.roles.filter(r => r !== 'customer')
+                        : [];
+
+                    // If user has multiple roles, show role selection page
+                    if (userRoles.length > 1) {
+                        navigate('/auth/role-selection', { replace: true });
+                    } else {
+                        navigate('/');
+                    }
                 }
             }
         } catch (err) {
@@ -99,11 +109,11 @@ export default function LoginForm({ onSuccess, isModal = false, initialMode = 'u
 
             if (err.response?.data?.needsVerification) {
                 // Account exists but email is not verified — send them to the OTP verification screen
-                navigate('/register', { 
-                    state: { 
-                        emailToVerify: err.response.data.email, 
-                        message: err.response.data.message 
-                    } 
+                navigate('/register', {
+                    state: {
+                        emailToVerify: err.response.data.email,
+                        message: err.response.data.message
+                    }
                 });
                 return;
             }
@@ -111,7 +121,7 @@ export default function LoginForm({ onSuccess, isModal = false, initialMode = 'u
             if (err.response) {
                 const data = err.response.data
                 errorMessage = data?.message || data?.error || `Server responded with status ${err.response.status}`
-                
+
                 if (data?.details?.fields) {
                     errorMessage = `Missing fields: ${data.details.fields.join(', ')}`
                 } else if (data?.errors && Array.isArray(data.errors)) {
@@ -231,10 +241,10 @@ export default function LoginForm({ onSuccess, isModal = false, initialMode = 'u
                             className="flex items-center gap-3 px-6 py-2.5 rounded-full bg-[#4285F4] text-white font-medium text-sm hover:bg-[#357abd] disabled:opacity-50 disabled:cursor-not-allowed transition-colors shadow-md"
                         >
                             <svg width="18" height="18" viewBox="0 0 18 18" xmlns="http://www.w3.org/2000/svg">
-                                <path d="M17.64 9.2c0-.637-.057-1.251-.164-1.84H9v3.481h4.844c-.209 1.125-.843 2.078-1.796 2.717v2.258h2.908c1.702-1.567 2.684-3.874 2.684-6.615z" fill="#fff"/>
-                                <path d="M9 18c2.43 0 4.467-.806 5.956-2.184l-2.908-2.258c-.806.54-1.837.86-3.048.86-2.344 0-4.328-1.584-5.036-3.711H.957v2.332A8.997 8.997 0 0 0 9 18z" fill="#fff" opacity=".9"/>
-                                <path d="M3.964 10.707A5.41 5.41 0 0 1 3.682 9c0-.593.102-1.17.282-1.707V4.961H.957A8.996 8.996 0 0 0 0 9c0 1.452.348 2.827.957 4.039l3.007-2.332z" fill="#fff" opacity=".8"/>
-                                <path d="M9 3.58c1.321 0 2.508.454 3.44 1.345l2.582-2.58C13.463.891 11.426 0 9 0A8.997 8.997 0 0 0 .957 4.961L3.964 7.293C4.672 5.163 6.656 3.58 9 3.58z" fill="#fff" opacity=".7"/>
+                                <path d="M17.64 9.2c0-.637-.057-1.251-.164-1.84H9v3.481h4.844c-.209 1.125-.843 2.078-1.796 2.717v2.258h2.908c1.702-1.567 2.684-3.874 2.684-6.615z" fill="#fff" />
+                                <path d="M9 18c2.43 0 4.467-.806 5.956-2.184l-2.908-2.258c-.806.54-1.837.86-3.048.86-2.344 0-4.328-1.584-5.036-3.711H.957v2.332A8.997 8.997 0 0 0 9 18z" fill="#fff" opacity=".9" />
+                                <path d="M3.964 10.707A5.41 5.41 0 0 1 3.682 9c0-.593.102-1.17.282-1.707V4.961H.957A8.996 8.996 0 0 0 0 9c0 1.452.348 2.827.957 4.039l3.007-2.332z" fill="#fff" opacity=".8" />
+                                <path d="M9 3.58c1.321 0 2.508.454 3.44 1.345l2.582-2.58C13.463.891 11.426 0 9 0A8.997 8.997 0 0 0 .957 4.961L3.964 7.293C4.672 5.163 6.656 3.58 9 3.58z" fill="#fff" opacity=".7" />
                             </svg>
                             Continue with Google
                         </button>
@@ -244,15 +254,15 @@ export default function LoginForm({ onSuccess, isModal = false, initialMode = 'u
 
             <div className="mt-6 text-center space-y-3">
                 {location.state?.from === '/checkout' && (
-                  <div className="mb-4">
-                    <button
-                      type="button"
-                      onClick={() => navigate('/checkout')}
-                      className="w-full py-2.5 px-6 rounded-lg border-2 border-orange-500 text-orange-600 font-bold hover:bg-orange-50 transition-colors"
-                    >
-                      Continue as Guest
-                    </button>
-                  </div>
+                    <div className="mb-4">
+                        <button
+                            type="button"
+                            onClick={() => navigate('/checkout')}
+                            className="w-full py-2.5 px-6 rounded-lg border-2 border-orange-500 text-orange-600 font-bold hover:bg-orange-50 transition-colors"
+                        >
+                            Continue as Guest
+                        </button>
+                    </div>
                 )}
                 <p className="text-gray-600">
                     Don't have an account?
