@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useNavigate, Link, useLocation } from 'react-router-dom';
 import { useCart } from '@/contexts/CartContext';
 import { useAuth } from '@/contexts/AuthContext';
@@ -138,9 +138,33 @@ function Checkout() {
   const [promoError, setPromoError] = useState('');
 
   // ── Voucher Credit & 2FA State ──────────────────────────────────────────────
-  const [voucherCodeInput, setVoucherCodeInput] = useState('');
-  const [appliedVoucher, setAppliedVoucher] = useState(null);
-  const [applyingVoucher, setApplyingVoucher] = useState(false);
+  const initialVerifiedVoucher = typeof window !== 'undefined'
+    ? (() => {
+      try {
+        const raw = sessionStorage.getItem('verifiedAppliedVoucher');
+        return raw ? JSON.parse(raw) : null;
+      } catch {
+        return null;
+      }
+    })()
+    : null;
+  const initialPendingVoucher = typeof window !== 'undefined' && sessionStorage.getItem('autoApplyVoucher') === 'true'
+    ? (sessionStorage.getItem('pendingVoucherCode') || '').trim().toUpperCase()
+    : '';
+  const initialVoucherInfo = typeof window !== 'undefined' && sessionStorage.getItem('autoApplyVoucher') === 'true'
+    ? (() => {
+      try {
+        const raw = sessionStorage.getItem('voucherInfo');
+        return raw ? JSON.parse(raw) : null;
+      } catch {
+        return null;
+      }
+    })()
+    : null;
+
+  const [voucherCodeInput, setVoucherCodeInput] = useState(initialVerifiedVoucher?.code || initialPendingVoucher);
+  const [appliedVoucher, setAppliedVoucher] = useState(initialVerifiedVoucher);
+  const [applyingVoucher, setApplyingVoucher] = useState(Boolean(initialPendingVoucher && !initialVerifiedVoucher));
   const [voucherError, setVoucherError] = useState('');
   const [userVouchers, setUserVouchers] = useState([]);
   const [voucherOtpSent, setVoucherOtpSent] = useState(false);
@@ -150,28 +174,12 @@ function Checkout() {
   const [voucherOtpMethod, setVoucherOtpMethod] = useState('whatsapp');
   const [voucherCooldown, setVoucherCooldown] = useState(0);
   const [voucherOtpError, setVoucherOtpError] = useState('');
-  const [pendingVoucherCode, setPendingVoucherCode] = useState('');
+  const [pendingVoucherCode, setPendingVoucherCode] = useState(initialVerifiedVoucher?.code || initialPendingVoucher);
+  const autoTriggeredVoucherRef = useRef(false);
 
-  // Check if user came from voucher redemption page
-  const [isVoucherRedemptionFlow, setIsVoucherRedemptionFlow] = useState(false);
-  const [voucherInfo, setVoucherInfo] = useState(null);
-
-  useEffect(() => {
-    const autoApply = sessionStorage.getItem('autoApplyVoucher');
-    if (autoApply === 'true') {
-      setIsVoucherRedemptionFlow(true);
-
-      // Try to get voucher info from sessionStorage if available
-      const voucherInfoStr = sessionStorage.getItem('voucherInfo');
-      if (voucherInfoStr) {
-        try {
-          setVoucherInfo(JSON.parse(voucherInfoStr));
-        } catch (e) {
-          console.error('Failed to parse voucher info:', e);
-        }
-      }
-    }
-  }, []);
+  // Check if user came from voucher redemption link
+  const [isVoucherRedemptionFlow, setIsVoucherRedemptionFlow] = useState(Boolean(initialPendingVoucher || initialVerifiedVoucher));
+  const [voucherInfo, setVoucherInfo] = useState(initialVoucherInfo);
   const checkoutGroupId = useMemo(() => `GRP-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`, []);
   const fileBase = useMemo(() => (api.defaults.baseURL || '').replace(/\/?api\/?$/, ''), []);
   const cartScope = useMemo(() => {
@@ -283,45 +291,22 @@ function Checkout() {
     }
   }, [user]);
 
-  // Auto-apply voucher from redemption page
+  // Trigger voucher OTP once immediately when arriving with an auto-apply voucher
   useEffect(() => {
-    // Debug logging
-    const autoApply = sessionStorage.getItem('autoApplyVoucher');
-    const pendingCode = sessionStorage.getItem('pendingVoucherCode');
-    const preferredMethod = sessionStorage.getItem('preferredPaymentMethod');
-
-    console.log('🔍 [Auto-Apply Check]', {
-      loadingPaymentMethods,
-      appliedVoucher: !!appliedVoucher,
-      autoApply,
-      pendingCode,
-      preferredMethod,
-      availablePaymentMethodsCount: availablePaymentMethods.length
-    });
-
-    // Wait for payment methods to load first
-    if (loadingPaymentMethods) {
-      console.log('⏳ Waiting for payment methods to load...');
+    if (
+      autoTriggeredVoucherRef.current ||
+      !isVoucherRedemptionFlow ||
+      !pendingVoucherCode ||
+      appliedVoucher ||
+      cartLoading ||
+      scopedItems.length === 0
+    ) {
       return;
     }
 
-    // Only proceed if we have the auto-apply flag and haven't applied yet
-    if (autoApply === 'true' && pendingCode && !appliedVoucher && !voucherCodeInput) {
-      console.log('🎫 Auto-applying voucher from redemption page:', pendingCode);
-
-      // Set voucher code input
-      setVoucherCodeInput(pendingCode);
-
-      // Trigger voucher application by calling the handler
-      // We need to do this in a setTimeout to ensure the state is updated first
-      setTimeout(() => {
-        handleApplyVoucher(pendingCode);
-      }, 100);
-
-      // Clear session flags ONLY after voucher is successfully applied
-      // Don't clear here - will clear after OTP verification
-    }
-  }, [appliedVoucher, loadingPaymentMethods, availablePaymentMethods, voucherCodeInput]);
+    autoTriggeredVoucherRef.current = true;
+    handleApplyVoucher(pendingVoucherCode);
+  }, [isVoucherRedemptionFlow, pendingVoucherCode, appliedVoucher, cartLoading, scopedItems.length]);
 
 
   const [internalWalletBalance, setInternalWalletBalance] = useState(null);
@@ -373,7 +358,16 @@ function Checkout() {
           const fetched = res.data.data;
           setAvailablePaymentMethods(fetched);
           if (fetched.length > 0) {
+            const preferredVoucher = sessionStorage.getItem('preferredPaymentMethod') === 'voucher';
+            const voucherOption = preferredVoucher ? fetched.find(m => m.code === 'voucher') : null;
             setFormData(prev => {
+              if (voucherOption) {
+                return {
+                  ...prev,
+                  paymentMethod: 'voucher',
+                  paymentSubMethod: 'voucher'
+                };
+              }
               const currentValid = fetched.some(m => m.code === prev.paymentMethod);
               if (!currentValid) {
                 const def = fetched[0];
@@ -463,18 +457,30 @@ function Checkout() {
       });
 
       if (res.data?.success) {
-        setAppliedVoucher(res.data.data);
-        setVoucherCodeInput(res.data.data.code);
+        const verifiedData = res.data.data;
+        setAppliedVoucher(verifiedData);
+        setVoucherCodeInput(verifiedData.code);
         setVoucherOtpSent(false);
         setVoucherOtpCode('');
         setVoucherOtpError('');
-        showAlert('Voucher successfully verified and applied to your order!', 'success');
+        setIsGuestVerified(true);
 
-        // Clear session flags after successful voucher application
+        // Pre-fill guest contact fields from verified voucher holder when available
+        setFormData(prev => ({
+          ...prev,
+          customerName: prev.customerName?.trim() ? prev.customerName : (verifiedData.holderName || prev.customerName),
+          customerPhone: prev.customerPhone?.trim()
+            ? prev.customerPhone
+            : (verifiedData.holderPhone ? formatKenyanPhoneInput(verifiedData.holderPhone) : prev.customerPhone)
+        }));
+
+        // Persist verified voucher in sessionStorage so logging in from Checkout preserves it
+        sessionStorage.setItem('verifiedAppliedVoucher', JSON.stringify(verifiedData));
+        sessionStorage.setItem('preferredPaymentMethod', 'voucher');
         sessionStorage.removeItem('autoApplyVoucher');
         sessionStorage.removeItem('pendingVoucherCode');
-        sessionStorage.removeItem('preferredPaymentMethod');
-        console.log('✅ Voucher applied successfully, session flags cleared');
+
+        showAlert('Voucher successfully verified and applied to your order!', 'success');
       } else {
         setVoucherOtpError(res.data?.message || 'Invalid verification code.');
       }
@@ -485,11 +491,22 @@ function Checkout() {
     }
   };
 
-  const handleCancelVoucherOtp = () => {
+  const handleCancelVoucherOtp = (dismissFlow = false) => {
     setVoucherOtpSent(false);
     setVoucherOtpCode('');
     setVoucherOtpError('');
-    setPendingVoucherCode('');
+    setVoucherError('');
+    if (dismissFlow) {
+      setIsVoucherRedemptionFlow(false);
+      setPendingVoucherCode('');
+      sessionStorage.removeItem('autoApplyVoucher');
+      sessionStorage.removeItem('pendingVoucherCode');
+      sessionStorage.removeItem('preferredPaymentMethod');
+      sessionStorage.removeItem('voucherInfo');
+      sessionStorage.removeItem('verifiedAppliedVoucher');
+    } else {
+      setPendingVoucherCode('');
+    }
   };
 
   // Auto-select voucher payment method when voucher is applied and covers full order
@@ -525,10 +542,10 @@ function Checkout() {
   const [selectedStation, setSelectedStation] = useState(null);
   const [isReferralLocked, setIsReferralLocked] = useState(!!localStorage.getItem('referrerCode'));
 
-  // Guest Verification States
+  // Guest Verification States (satisfied automatically if a verified voucher is already restored)
   const [otpSent, setOtpSent] = useState(false);
   const [isVerifyingOtp, setIsVerifyingOtp] = useState(false);
-  const [isGuestVerified, setIsGuestVerified] = useState(false);
+  const [isGuestVerified, setIsGuestVerified] = useState(Boolean(initialVerifiedVoucher));
   const [otpCode, setOtpCode] = useState('');
   const [otpError, setOtpError] = useState('');
   const [isSendingOtp, setIsSendingOtp] = useState(false);
@@ -704,7 +721,7 @@ function Checkout() {
             ].filter(Boolean);
             setFormData(prev => ({
               ...prev,
-              deliveryAddress: addressParts.join(', '),
+              deliveryAddress: prev.deliveryAddress?.trim() || prev.customerAddress?.trim() || addressParts.join(', '),
               editedCounty: profile.county || '',
               editedTown: profile.town || '',
               editedEstate: profile.estate || '',
@@ -922,7 +939,7 @@ function Checkout() {
               🛍️ Start Shopping
             </Link>
             <Link
-              to="/cart?scope=${cartScope}"
+              to={`/cart?scope=${cartScope}`}
               className="inline-block text-sm text-slate-600 hover:text-emerald-600 font-semibold"
             >
               View Cart
@@ -1123,39 +1140,12 @@ function Checkout() {
     }
 
     if (formData.deliveryMethod === 'home_delivery') {
-      if (isMarketingMode || !user) {
-        // Marketing mode or Guest checkout: require customer address text
-        if (!formData.customerAddress || !formData.customerAddress.trim()) {
-          showAlert('Please enter your complete delivery address to continue.', 'warning', 'Customer Delivery Address Required');
-          const addressField = document.querySelector('textarea[name="customerAddress"]');
-          if (addressField) { addressField.focus(); addressField.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
-          return;
-        }
-      } else {
-        // Normal mode: BOTH the combined address string AND all individual components are required
-        if (!formData.deliveryAddress || !formData.deliveryAddress.trim()) {
-          showAlert('A delivery address is essential for us to deliver your order. Please click "Edit Address" to enter your location details.', 'warning', 'Delivery Address Required');
-          const addressField = document.querySelector('textarea[name="deliveryAddress"]');
-          if (addressField) { addressField.focus(); addressField.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
-          return;
-        }
-        // Validate each address component is present
-        if (!formData.editedCounty || !formData.editedCounty.trim()) {
-          showAlert('Please select your county. Click "Edit Address" to update your location details.', 'warning', 'County Required');
-          setFormData(prev => ({ ...prev, isEditingAddress: true }));
-          return;
-        }
-        if (!formData.editedTown || !formData.editedTown.trim()) {
-          showAlert('Please enter your town or city. Click "Edit Address" to update your location details.', 'warning', 'Town/City Required');
-          setFormData(prev => ({ ...prev, isEditingAddress: true }));
-          return;
-        }
-        if (!formData.editedEstate || !formData.editedEstate.trim()) {
-          showAlert('Please enter your estate or building name. Click "Edit Address" to update your location details.', 'warning', 'Estate/Building Required');
-          setFormData(prev => ({ ...prev, isEditingAddress: true }));
-          return;
-        }
-        // House Number is now optional - no validation check required here
+      const effectiveAddress = (isMarketingMode ? formData.customerAddress : (formData.deliveryAddress || formData.customerAddress)).trim();
+      if (!effectiveAddress) {
+        showAlert('Please enter your place of delivery to continue.', 'warning', 'Place of Delivery Required');
+        const addressField = document.querySelector('textarea[name="customerAddress"], textarea[name="deliveryAddress"], input[name="deliveryAddress"]');
+        if (addressField) { addressField.focus(); addressField.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
+        return;
       }
     }
 
@@ -1214,8 +1204,8 @@ function Checkout() {
         return;
       }
 
-      // Enforcement: Guest must be verified
-      if (!isGuestVerified) {
+      // Enforcement: Guest must be verified (unless already verified via voucher OTP)
+      if (!isGuestVerified && !appliedVoucher) {
         showAlert('Please verify your phone number via OTP before placing the order.', 'warning');
         const verifyBtn = document.getElementById('request-otp-btn');
         if (verifyBtn) verifyBtn.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -1285,13 +1275,9 @@ function Checkout() {
         const orderData = {
           checkoutGroupId,
           deliveryMethod: formData.deliveryMethod,
-          deliveryAddress: formData.deliveryMethod === 'home_delivery' ? (
-            (isMarketingMode || !user) ? formData.customerAddress.trim() : (
-              formData.isEditingAddress ?
-                [formData.editedCounty, formData.editedTown, formData.editedEstate, formData.editedHouseNumber].filter(Boolean).join(', ') :
-                formData.deliveryAddress.trim()
-            )
-          ) : null,
+          deliveryAddress: formData.deliveryMethod === 'home_delivery'
+            ? (isMarketingMode ? formData.customerAddress.trim() : (formData.deliveryAddress || formData.customerAddress).trim())
+            : null,
           pickStation: formData.deliveryMethod === 'pick_station' ? formData.pickStation : null,
           pickStationId: formData.deliveryMethod === 'pick_station' ? (formData.pickStationId || null) : null,
           paymentMethod: formData.paymentMethod === 'voucher'
@@ -1410,6 +1396,13 @@ function Checkout() {
           // Step 6: Clear cart (handles both backend and local storage)
           await clearCart();
 
+          // Clear persisted voucher flow state now that the order succeeded
+          sessionStorage.removeItem('verifiedAppliedVoucher');
+          sessionStorage.removeItem('autoApplyVoucher');
+          sessionStorage.removeItem('pendingVoucherCode');
+          sessionStorage.removeItem('preferredPaymentMethod');
+          sessionStorage.removeItem('voucherInfo');
+
           // Reset payment states
           setPaymentCompleted(false);
           setPaymentId(null);
@@ -1466,1630 +1459,1626 @@ function Checkout() {
           )}
         </div>
 
-        {/* Voucher Verification Banner - Prominent when coming from redemption link */}
-        {isVoucherRedemptionFlow && voucherOtpSent && !appliedVoucher && (
-          <div className="max-w-2xl mx-auto mb-6 px-4">
-            <div className="bg-gradient-to-br from-emerald-500 to-emerald-600 rounded-2xl shadow-2xl p-6 md:p-8 text-white">
-              <div className="flex items-center gap-3 mb-4">
-                <div className="w-12 h-12 bg-white/20 backdrop-blur-sm rounded-full flex items-center justify-center">
-                  <span className="text-2xl">🔐</span>
-                </div>
-                <div>
-                  <h2 className="text-2xl font-black">Verify Your Voucher</h2>
-                  <p className="text-emerald-100 text-sm">We sent a code to {voucherMaskedPhone}</p>
-                </div>
+        <form onSubmit={handleSubmit} className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          {/* Column 1: Order Summary */}
+          <div className="space-y-6 order-1 lg:order-1">
+            <div className="bg-white md:rounded-lg shadow-sm border-0 md:border border-gray-100 p-4 md:p-6 sticky top-4">
+              <h2 className="text-xl font-semibold mb-4">Order Summary</h2>
+
+              {/* Order Items */}
+              <div className="space-y-4 mb-6 max-h-[400px] overflow-y-auto pr-2 custom-scrollbar">
+                {scopedItems.map((item) => {
+                  // Unified Variant/Combo Resolution
+                  let variantName = (item.variantName && !isSku(item.variantName)) ? item.variantName : null;
+                  let comboName = item.comboName || null;
+
+                  if ((item.itemType === 'fastfood' || item.type === 'fastfood') && item.fastFood) {
+                    if (item.variantId && !variantName) {
+                      const variants = typeof item.fastFood.sizeVariants === 'string'
+                        ? JSON.parse(item.fastFood.sizeVariants || '[]')
+                        : (item.fastFood.sizeVariants || []);
+                      const v = variants.find(v => (String(v.id) === String(item.variantId) || v.name === item.variantId || v.size === item.variantId));
+                      variantName = v?.size || v?.name || item.variantId;
+                    }
+                    if (item.comboId && !comboName) {
+                      const combos = typeof item.fastFood.comboOptions === 'string'
+                        ? JSON.parse(item.fastFood.comboOptions || '[]')
+                        : (item.fastFood.comboOptions || []);
+                      const c = combos.find(c => (String(c.id) === String(item.comboId) || c.name === item.comboId));
+                      comboName = c?.name || item.comboId;
+                    }
+                  } else if ((item.itemType === 'product' || item.type === 'product' || !item.itemType) && item.product) {
+                    if (item.variantId && !variantName) {
+                      const variant = findVariant(item.product, item.variantId);
+                      variantName = getVariantLabel(variant);
+                    }
+                  }
+
+                  const getSafeImageUrl = (it) => {
+                    if (it.itemImage) return it.itemImage;
+                    const prod = it.product || it.fastFood || it.service || {};
+
+                    if (prod.coverImage) return prod.coverImage;
+                    if (prod.mainImage) return prod.mainImage;
+                    if (prod.image) return prod.image;
+
+                    const parseImageArray = (value) => {
+                      if (Array.isArray(value)) return value;
+                      if (typeof value !== 'string') return [];
+                      try {
+                        const parsed = JSON.parse(value.replace(/'/g, '"'));
+                        return Array.isArray(parsed) ? parsed : [];
+                      } catch (_) {
+                        return [];
+                      }
+                    };
+
+                    const imgs = parseImageArray(prod.images || prod.galleryImages);
+                    if (imgs.length > 0) return imgs[0]?.url || imgs[0]?.imageUrl || imgs[0];
+
+                    return null;
+                  };
+
+                  return (
+                    <div key={item.id} className="flex items-center space-x-3 sm:space-x-4 border-b border-gray-100 pb-4 last:border-b-0 last:pb-0">
+                      <div className="w-16 h-16 sm:w-20 sm:h-20 bg-gray-100 rounded-lg overflow-hidden flex-shrink-0">
+                        <img
+                          src={resolveImageUrl(getSafeImageUrl(item), fileBase)}
+                          alt={item.itemName || item.product?.name || item.fastFood?.name || item.name}
+                          className="w-full h-full object-cover"
+                          onError={(e) => { e.currentTarget.src = '/placeholder.jpg'; }}
+                        />
+                      </div>
+                      <div className="flex-1">
+                        <h3 className="font-bold text-gray-900 text-[11px] sm:text-xs leading-tight mb-0.5">
+                          {item.itemName || item.product?.name || item.fastFood?.name || item.service?.title || item.name || 'Unnamed Item'}
+                        </h3>
+                        <p className="text-[9px] text-gray-500 mb-1">
+                          Seller: <span className="font-semibold text-gray-700">{item.sellerBusinessName || 'Direct Seller'}</span>
+                        </p>
+                        {/* Display variant/combo names for all items */}
+                        {(variantName || comboName || item.variantName) && (
+                          <div className="flex flex-wrap gap-1 mt-0.5">
+                            {(variantName || item.variantName) && item.variantName !== '0-0' && variantName !== '0-0' && (
+                              <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-medium bg-blue-50 text-blue-700 border border-blue-100">
+                                {item.variantName || variantName}
+                              </span>
+                            )}
+                            {comboName && (
+                              <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-medium bg-purple-50 text-purple-700 border border-purple-100">
+                                {comboName}
+                              </span>
+                            )}
+                          </div>
+                        )}
+
+                        <div className="flex justify-between items-baseline mt-1">
+                          <p className="text-xs text-gray-600">Qty: {item.quantity}</p>
+                          <p className="text-xs font-bold text-gray-900">{formatPrice(item.total)}</p>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
 
-              <div className="bg-white/10 backdrop-blur-sm rounded-xl p-4 mb-4">
-                <div className="flex items-center justify-between mb-2">
-                  <span className="text-sm font-semibold text-emerald-100">Voucher Code:</span>
-                  <span className="text-lg font-black font-mono">{pendingVoucherCode || voucherCodeInput}</span>
-                </div>
-                {voucherInfo && (
-                  <div className="flex items-center justify-between">
-                    <span className="text-sm font-semibold text-emerald-100">Balance:</span>
-                    <span className="text-lg font-black">KES {Number(voucherInfo.balance || 0).toLocaleString()}</span>
-                  </div>
-                )}
-              </div>
 
-              <form onSubmit={handleVerifyVoucherOtp} className="space-y-4">
-                <div>
-                  <label className="block text-sm font-bold text-emerald-100 mb-2 text-center">
-                    Enter 6-Digit Verification Code
-                  </label>
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    maxLength={6}
-                    autoFocus
-                    placeholder="000000"
-                    value={voucherOtpCode}
-                    onChange={(e) => setVoucherOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                    className="w-full px-6 py-4 text-center font-mono font-black text-3xl tracking-[0.5em] rounded-xl focus:ring-4 focus:ring-white/50 outline-none bg-white text-emerald-900"
-                    disabled={isVerifyingVoucherOtp}
-                  />
+              {/* Order Totals */}
+              <div className="border-t pt-4 space-y-3">
+                <div className="flex justify-between text-sm">
+                  <span className="text-gray-600">Subtotal</span>
+                  <span className="font-medium">{formatPrice(scopedSummary.subtotal || 0)}</span>
                 </div>
 
-                {voucherOtpError && (
-                  <div className="bg-red-500 text-white p-3 rounded-lg text-sm font-semibold text-center">
-                    {voucherOtpError}
+                <div className="flex justify-between text-sm">
+                  <span className="text-gray-600">Delivery Fee</span>
+                  <span className="font-medium">
+                    {formData.deliveryMethod === 'pick_station' ? (
+                      selectedStation?.price > 0
+                        ? formatPrice(isFastFoodScope
+                          ? calculateFastFoodPickupPointTotal(scopedItems, selectedStation?.price || 0)
+                          : selectedStation.price * totalQuantity)
+                        : <span className="text-green-600">FREE</span>
+                    ) : formData.deliveryMethod === 'home_delivery' ? (
+                      scopedSummary.deliveryFee === 0
+                        ? <span className="text-green-600">FREE</span>
+                        : formatPrice(scopedSummary.deliveryFee || 0)
+                    ) : (
+                      <span className="text-green-600">FREE</span>
+                    )}
+                  </span>
+                </div>
+
+                {appliedPromo && scopedSummary.discountAmount > 0 && (
+                  <div className="flex justify-between text-sm text-green-600 font-bold">
+                    <span>Discount ({appliedPromo.discountPercentage}%)</span>
+                    <span>-{formatPrice(scopedSummary.discountAmount)}</span>
                   </div>
                 )}
 
-                <button
-                  type="submit"
-                  disabled={!voucherOtpCode || voucherOtpCode.length < 4 || isVerifyingVoucherOtp}
-                  className="w-full px-6 py-4 bg-white text-emerald-600 rounded-xl text-lg font-black hover:bg-emerald-50 disabled:opacity-50 disabled:cursor-not-allowed transition-all shadow-lg flex items-center justify-center gap-2"
-                >
-                  {isVerifyingVoucherOtp ? (
-                    <>
-                      <span className="animate-spin">⏳</span>
-                      <span>Verifying...</span>
-                    </>
-                  ) : (
-                    <>
-                      <span>✓</span>
-                      <span>Verify & Continue</span>
-                    </>
+                {appliedVoucher && voucherCoverageAmount > 0 && (
+                  <div className="flex justify-between text-sm text-emerald-600 font-bold">
+                    <span>Voucher Credit ({appliedVoucher.code})</span>
+                    <span>-{formatPrice(voucherCoverageAmount)}</span>
+                  </div>
+                )}
+
+                <div className="border-t border-gray-100 pt-3">
+                  <div className="flex justify-between text-xl font-bold text-blue-900 leading-none">
+                    <span>Total Due</span>
+                    <span>{formatPrice(
+                      Math.max(0, ((formData.deliveryMethod === 'home_delivery'
+                        ? (scopedSummary.subtotal + scopedSummary.deliveryFee)
+                        : formData.deliveryMethod === 'pick_station'
+                          ? (scopedSummary.subtotal + (isFastFoodScope
+                            ? calculateFastFoodPickupPointTotal(scopedItems, selectedStation?.price || 0)
+                            : (selectedStation?.price || 0) * totalQuantity))
+                          : scopedSummary.subtotal) - (appliedPromo ? scopedSummary.discountAmount : 0)) - voucherCoverageAmount)
+                    )}</span>
+                  </div>
+                  {isOrderFullyCoveredByVoucher && (
+                    <p className="text-[11px] text-emerald-600 font-semibold mt-1 text-right">
+                      ✓ 100% Covered by Voucher Balance
+                    </p>
                   )}
-                </button>
-
-                <div className="flex items-center justify-between text-xs text-emerald-100 pt-2 border-t border-white/20">
-                  <button
-                    type="button"
-                    onClick={() => handleApplyVoucher(pendingVoucherCode || voucherCodeInput, voucherOtpMethod)}
-                    disabled={voucherCooldown > 0 || applyingVoucher}
-                    className="hover:text-white font-semibold disabled:opacity-50"
-                  >
-                    {voucherCooldown > 0 ? `Resend Code (${voucherCooldown}s)` : 'Resend Code'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const nextMethod = voucherOtpMethod === 'whatsapp' ? 'sms' : 'whatsapp';
-                      handleApplyVoucher(pendingVoucherCode || voucherCodeInput, nextMethod);
-                    }}
-                    disabled={applyingVoucher}
-                    className="hover:text-white font-semibold"
-                  >
-                    Try {voucherOtpMethod === 'whatsapp' ? 'SMS' : 'WhatsApp'}
-                  </button>
                 </div>
-              </form>
+              </div>
 
-              <p className="text-xs text-emerald-100 text-center mt-4">
-                <span className="mr-1">📱</span>
-                Check your {voucherOtpMethod === 'whatsapp' ? 'WhatsApp messages' : 'SMS messages'}
-              </p>
+              {/* Batch selection visibility fixed */}
+              {isFastFoodScope && batchSystemEnabled && (activeBatches.length > 0 || loadingBatches) && (
+                <div className="mt-6 pt-6 border-t border-gray-100 transition-all animate-in fade-in slide-in-from-top-2">
+                  <h3 className="text-[11px] font-bold text-gray-700 uppercase tracking-wider mb-2">
+                    Select Order Batch *
+                  </h3>
+                  <p className="text-[10px] text-gray-500 mb-3">
+                    Choose one active batch for this fastfood order.
+                  </p>
+
+                  {loadingBatches ? (
+                    <div className="text-[10px] text-gray-500 italic">Loading active batches...</div>
+                  ) : activeBatches.length === 0 ? (
+                    <div className="text-[10px] text-red-600 bg-red-50 border border-red-100 rounded p-2 font-medium">
+                      No active batches are available right now.
+                    </div>
+                  ) : (
+                    <div className="space-y-1.5">
+                      {activeBatches.map((batch) => {
+                        const checked = String(selectedOrderBatchId) === String(batch.id);
+                        return (
+                          <label
+                            key={batch.id}
+                            className={`flex items-start gap-2 p-2.5 border rounded-md cursor-pointer transition-all select-none ${checked ? 'border-orange-400 bg-orange-50/50 shadow-sm' : 'border-gray-100 bg-white hover:border-gray-200'}`}
+                          >
+                            <input
+                              type="radio"
+                              name="orderBatch"
+                              checked={checked}
+                              onChange={() => {
+                                setSelectedOrderBatchId(String(batch.id));
+                                if (batch.expectedDelivery && /^([01]\d|2[0-3]):([0-5]\d)$/.test(batch.expectedDelivery)) {
+                                  setFormData(prev => ({ ...prev, deliveryTimePreference: batch.expectedDelivery }));
+                                }
+                              }}
+                              className="mt-0.5 h-3.5 w-3.5 accent-orange-500"
+                            />
+                            <div className="flex-1">
+                              <div className="font-bold text-[11px] text-gray-900 leading-tight">{batch.name || `Batch #${batch.id}`}</div>
+                              <div className="flex flex-col gap-0 mt-0.5">
+                                <div className="text-[9px] text-gray-500 font-medium">Within: {batch.startTime} - {batch.endTime}</div>
+                                {batch.expectedDelivery && (
+                                  <div className="text-[9px] text-orange-600 font-bold uppercase tracking-tight">Delivery by {batch.expectedDelivery}</div>
+                                )}
+                              </div>
+                            </div>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {selectedOrderBatch ? (
+                    <p className="mt-2 text-[10px] text-green-700 font-medium">
+                      Selected: <span className="font-bold">{selectedOrderBatch.name || `Batch #${selectedOrderBatch.id}`}</span>
+                    </p>
+                  ) : null}
+                </div>
+              )}
+
+              {isFastFoodScope && (
+                <div className="mt-6 pt-6 border-t border-gray-100 transition-all animate-in fade-in slide-in-from-top-2">
+                  <label className="block text-[11px] font-bold text-gray-700 uppercase tracking-wider mb-2">
+                    Preferred Delivery Time (Optional)
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <div className="relative flex-1">
+                      <input
+                        type="time"
+                        name="deliveryTimePreference"
+                        value={formData.deliveryTimePreference}
+                        onChange={(e) => {
+                          const newTime = e.target.value;
+                          if (newTime) {
+                            // Clear batch selection if user types a custom time
+                            setSelectedOrderBatchId(null);
+                          }
+                          handleInputChange(e);
+                        }}
+                        className="w-full border border-gray-300 rounded-md px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all bg-white"
+                      />
+                    </div>
+                    {activeBatches.length === 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setFormData(prev => ({ ...prev, deliveryTimePreference: '' }))}
+                        className="text-[10px] text-gray-400 hover:text-red-500 font-bold uppercase transition-colors px-2"
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </div>
+                  <p className="text-[9px] text-gray-500 mt-2 italic leading-tight">
+                    {activeBatches.length > 0
+                      ? `* You must select either an active batch above OR specify a custom time here (must be beyond the earliest batch).`
+                      : `* We'll do our best to deliver around this time. Please choose a future time.`
+                    }
+                  </p>
+                </div>
+              )}
             </div>
           </div>
-        )}
 
-        <form onSubmit={handleSubmit} className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          {/* Hide complex form when in voucher redemption flow and waiting for OTP */}
-          {!(isVoucherRedemptionFlow && voucherOtpSent && !appliedVoucher) && (
-            <>
-              {/* Column 1: Order Summary */}
-              <div className="space-y-6 order-1 lg:order-1">
-                <div className="bg-white md:rounded-lg shadow-sm border-0 md:border border-gray-100 p-4 md:p-6 sticky top-4">
-                  <h2 className="text-xl font-semibold mb-4">Order Summary</h2>
+          {/* Column 2: Delivery Information */}
+          <div className="space-y-6 order-2 lg:order-2">
+            <div className="bg-white md:rounded-lg shadow-sm border-0 md:border border-gray-100 p-4 md:p-6">
+              <h2 className="text-xl font-semibold mb-4 text-gray-800">Delivery Information</h2>
+              <div className="space-y-4">
+                {/* Delivery Method Selection */}
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-4">
+                    Delivery Method *
+                  </label>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div
+                      onClick={() => setFormData(prev => ({ ...prev, deliveryMethod: 'home_delivery' }))}
+                      className={`relative p-4 border-2 rounded-lg cursor-pointer transition-all duration-200 ${formData.deliveryMethod === 'home_delivery'
+                        ? 'border-blue-500 bg-blue-50 ring-2 ring-blue-200'
+                        : 'border-gray-200 hover:border-gray-300 hover:bg-gray-50'
+                        }`}
+                    >
+                      <div className="flex items-center">
+                        <div className={`w-4 h-4 rounded-full border-2 mr-3 flex items-center justify-center ${formData.deliveryMethod === 'home_delivery'
+                          ? 'border-blue-500 bg-blue-500'
+                          : 'border-gray-300'
+                          }`}>
+                          {formData.deliveryMethod === 'home_delivery' && (
+                            <div className="w-2 h-2 rounded-full bg-white"></div>
+                          )}
+                        </div>
+                        <FaMapMarkerAlt className="text-blue-600 mr-3" size={18} />
+                        <div>
+                          <div className="font-medium text-gray-900">Home Delivery</div>
+                          <div className="text-sm text-gray-600">Delivered to your door</div>
+                        </div>
+                      </div>
+                    </div>
 
-                  {/* Order Items */}
-                  <div className="space-y-4 mb-6 max-h-[400px] overflow-y-auto pr-2 custom-scrollbar">
-                    {scopedItems.map((item) => {
-                      // Unified Variant/Combo Resolution
-                      let variantName = (item.variantName && !isSku(item.variantName)) ? item.variantName : null;
-                      let comboName = item.comboName || null;
-
-                      if ((item.itemType === 'fastfood' || item.type === 'fastfood') && item.fastFood) {
-                        if (item.variantId && !variantName) {
-                          const variants = typeof item.fastFood.sizeVariants === 'string'
-                            ? JSON.parse(item.fastFood.sizeVariants || '[]')
-                            : (item.fastFood.sizeVariants || []);
-                          const v = variants.find(v => (String(v.id) === String(item.variantId) || v.name === item.variantId || v.size === item.variantId));
-                          variantName = v?.size || v?.name || item.variantId;
-                        }
-                        if (item.comboId && !comboName) {
-                          const combos = typeof item.fastFood.comboOptions === 'string'
-                            ? JSON.parse(item.fastFood.comboOptions || '[]')
-                            : (item.fastFood.comboOptions || []);
-                          const c = combos.find(c => (String(c.id) === String(item.comboId) || c.name === item.comboId));
-                          comboName = c?.name || item.comboId;
-                        }
-                      } else if ((item.itemType === 'product' || item.type === 'product' || !item.itemType) && item.product) {
-                        if (item.variantId && !variantName) {
-                          const variant = findVariant(item.product, item.variantId);
-                          variantName = getVariantLabel(variant);
-                        }
-                      }
-
-                      const getSafeImageUrl = (it) => {
-                        if (it.itemImage) return it.itemImage;
-                        const prod = it.product || it.fastFood || it.service || {};
-
-                        if (prod.coverImage) return prod.coverImage;
-                        if (prod.mainImage) return prod.mainImage;
-                        if (prod.image) return prod.image;
-
-                        const parseImageArray = (value) => {
-                          if (Array.isArray(value)) return value;
-                          if (typeof value !== 'string') return [];
-                          try {
-                            const parsed = JSON.parse(value.replace(/'/g, '"'));
-                            return Array.isArray(parsed) ? parsed : [];
-                          } catch (_) {
-                            return [];
-                          }
-                        };
-
-                        const imgs = parseImageArray(prod.images || prod.galleryImages);
-                        if (imgs.length > 0) return imgs[0]?.url || imgs[0]?.imageUrl || imgs[0];
-
-                        return null;
-                      };
-
-                      return (
-                        <div key={item.id} className="flex items-center space-x-3 sm:space-x-4 border-b border-gray-100 pb-4 last:border-b-0 last:pb-0">
-                          <div className="w-16 h-16 sm:w-20 sm:h-20 bg-gray-100 rounded-lg overflow-hidden flex-shrink-0">
-                            <img
-                              src={resolveImageUrl(getSafeImageUrl(item), fileBase)}
-                              alt={item.itemName || item.product?.name || item.fastFood?.name || item.name}
-                              className="w-full h-full object-cover"
-                              onError={(e) => { e.currentTarget.src = '/placeholder.jpg'; }}
-                            />
+                    <div
+                      onClick={() => setFormData(prev => ({ ...prev, deliveryMethod: 'pick_station' }))}
+                      className={`relative p-4 border-2 rounded-lg cursor-pointer transition-all duration-200 ${formData.deliveryMethod === 'pick_station'
+                        ? 'border-blue-500 bg-blue-50 ring-2 ring-blue-200'
+                        : 'border-gray-200 hover:border-gray-300 hover:bg-gray-50'
+                        }`}
+                    >
+                      <div className="flex items-center">
+                        <div className={`w-4 h-4 rounded-full border-2 mr-3 flex items-center justify-center ${formData.deliveryMethod === 'pick_station'
+                          ? 'border-blue-500 bg-blue-500'
+                          : 'border-gray-300'
+                          }`}>
+                          {formData.deliveryMethod === 'pick_station' && (
+                            <div className="w-2 h-2 rounded-full bg-white"></div>
+                          )}
+                        </div>
+                        <FaStore className="text-green-600 mr-3" size={18} />
+                        <div>
+                          <div className="font-medium text-gray-900">{pickupLabel}</div>
+                          <div className="text-sm text-gray-600">
+                            {isFastFoodScope ? 'Collect from fast food pickup points' : 'Collect from our pickup stations'}
                           </div>
-                          <div className="flex-1">
-                            <h3 className="font-bold text-gray-900 text-[11px] sm:text-xs leading-tight mb-0.5">
-                              {item.itemName || item.product?.name || item.fastFood?.name || item.service?.title || item.name || 'Unnamed Item'}
-                            </h3>
-                            <p className="text-[9px] text-gray-500 mb-1">
-                              Seller: <span className="font-semibold text-gray-700">{item.sellerBusinessName || 'Direct Seller'}</span>
-                            </p>
-                            {/* Display variant/combo names for all items */}
-                            {(variantName || comboName || item.variantName) && (
-                              <div className="flex flex-wrap gap-1 mt-0.5">
-                                {(variantName || item.variantName) && item.variantName !== '0-0' && variantName !== '0-0' && (
-                                  <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-medium bg-blue-50 text-blue-700 border border-blue-100">
-                                    {item.variantName || variantName}
-                                  </span>
-                                )}
-                                {comboName && (
-                                  <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-medium bg-purple-50 text-purple-700 border border-purple-100">
-                                    {comboName}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Pick Station Selection */}
+                {formData.deliveryMethod === 'pick_station' && (
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-2">
+                      Select {pickupLabel} *
+                    </label>
+                    <select
+                      name="pickStation"
+                      value={selectedStation ? String(selectedStation.id) : ''}
+                      onChange={(e) => {
+                        const stationId = e.target.value;
+                        const station = pickStations.find(s => String(s.id) === stationId) || null;
+                        setSelectedStation(station);
+                        setFormData(prev => ({
+                          ...prev,
+                          pickStation: station ? `${station.name} - ${station.location}` : '',
+                          pickStationId: stationId || null,
+                        }));
+                      }}
+                      className="w-full border border-gray-300 rounded-md px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                      required={formData.deliveryMethod === 'pick_station'}
+                      disabled={loadingStations}
+                    >
+                      <option value="">{loadingStations ? `Loading ${pickupLabelPlural.toLowerCase()}...` : `Choose a ${pickupLabel.toLowerCase()}`}</option>
+                      {pickStations.map(station => (
+                        <option key={station.id} value={String(station.id)}>
+                          {station.name} - {station.location} {station.price > 0 ? `(KES ${station.price})` : '(Free)'}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+
+
+                {/* Home Delivery Address */}
+                {formData.deliveryMethod === 'home_delivery' && (() => {
+                  const isMarketingModeActive = localStorage.getItem('marketing_mode') === 'true';
+                  const isVoucherMode = Boolean(isVoucherRedemptionFlow || appliedVoucher);
+
+                  return (
+                    <div>
+                      <div className="flex items-center justify-between mb-2">
+                        <label className="block text-sm font-medium text-gray-700">
+                          {isVoucherMode && !isMarketingModeActive ? 'Place of Delivery *' : 'Delivery Address *'}{' '}
+                          <span className="text-red-500 text-xs font-normal">(Required)</span>
+                        </label>
+                        {!isMarketingModeActive && user && !isVoucherMode && (
+                          <button
+                            type="button"
+                            onClick={() => setFormData(prev => ({ ...prev, isEditingAddress: !prev.isEditingAddress }))}
+                            className="text-sm text-blue-600 hover:text-blue-800 flex items-center"
+                          >
+                            <FaEdit className="mr-1" size={12} />
+                            {formData.isEditingAddress ? 'Use Simple Input' : 'Edit Saved Profile Address'}
+                          </button>
+                        )}
+                        {!isMarketingModeActive && !user && (
+                          <Link
+                            to="/login"
+                            state={{ from: { pathname: location.pathname, search: location.search } }}
+                            className="text-xs font-bold text-blue-600 hover:underline"
+                          >
+                            Have an account? Login
+                          </Link>
+                        )}
+                      </div>
+
+                      {/* Simple Voucher Checkout Flow: Compact Recipient + Single Place of Delivery Only */}
+                      {isVoucherMode && !isMarketingModeActive ? (
+                        <div className="space-y-4">
+                          {!user && (
+                            <div className="p-4 rounded-xl bg-emerald-50/60 border border-emerald-200 space-y-3">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="text-xs font-bold text-emerald-900 uppercase tracking-wider">
+                                  Recipient Contact Details
+                                </span>
+                                {(appliedVoucher || isGuestVerified) && (
+                                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800">
+                                    <FaCheckCircle className="w-3 h-3" />
+                                    Verified via Voucher (No extra OTP needed)
                                   </span>
                                 )}
                               </div>
-                            )}
-
-                            <div className="flex justify-between items-baseline mt-1">
-                              <p className="text-xs text-gray-600">Qty: {item.quantity}</p>
-                              <p className="text-xs font-bold text-gray-900">{formatPrice(item.total)}</p>
+                              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                                <div>
+                                  <label className="block text-xs font-medium text-gray-700 mb-1">Recipient Full Name *</label>
+                                  <input
+                                    type="text"
+                                    name="customerName"
+                                    value={formData.customerName}
+                                    onChange={handleInputChange}
+                                    placeholder="Enter your full name"
+                                    className="w-full border border-gray-300 rounded-md px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500 bg-white"
+                                    required
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-xs font-medium text-gray-700 mb-1">Contact Phone Number *</label>
+                                  <input
+                                    type="tel"
+                                    name="customerPhone"
+                                    value={formData.customerPhone}
+                                    onInput={(e) => e.target.value = formatKenyanPhoneInput(e.target.value)}
+                                    onChange={handleInputChange}
+                                    placeholder="e.g. 0712345678"
+                                    className="w-full border border-gray-300 rounded-md px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500 bg-white"
+                                    required
+                                  />
+                                </div>
+                              </div>
                             </div>
+                          )}
+
+                          <div>
+                            <label className="block text-xs font-medium text-gray-700 mb-1">
+                              Place of Delivery *
+                            </label>
+                            <textarea
+                              name={!user ? 'customerAddress' : 'deliveryAddress'}
+                              value={!user ? formData.customerAddress : formData.deliveryAddress}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setFormData(prev => ({
+                                  ...prev,
+                                  deliveryAddress: val,
+                                  customerAddress: val
+                                }));
+                              }}
+                              placeholder="Enter where we should deliver (e.g. Gate A, Nyayo Hostels Room 12, Kahawa West)"
+                              rows="2"
+                              className="w-full border border-gray-300 rounded-lg px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500 bg-white"
+                              required
+                            />
                           </div>
                         </div>
-                      );
-                    })}
-                  </div>
-
-
-                  {/* Order Totals */}
-                  <div className="border-t pt-4 space-y-3">
-                    <div className="flex justify-between text-sm">
-                      <span className="text-gray-600">Subtotal</span>
-                      <span className="font-medium">{formatPrice(scopedSummary.subtotal || 0)}</span>
-                    </div>
-
-                    <div className="flex justify-between text-sm">
-                      <span className="text-gray-600">Delivery Fee</span>
-                      <span className="font-medium">
-                        {formData.deliveryMethod === 'pick_station' ? (
-                          selectedStation?.price > 0
-                            ? formatPrice(isFastFoodScope
-                              ? calculateFastFoodPickupPointTotal(scopedItems, selectedStation?.price || 0)
-                              : selectedStation.price * totalQuantity)
-                            : <span className="text-green-600">FREE</span>
-                        ) : formData.deliveryMethod === 'home_delivery' ? (
-                          scopedSummary.deliveryFee === 0
-                            ? <span className="text-green-600">FREE</span>
-                            : formatPrice(scopedSummary.deliveryFee || 0)
-                        ) : (
-                          <span className="text-green-600">FREE</span>
-                        )}
-                      </span>
-                    </div>
-
-                    {appliedPromo && scopedSummary.discountAmount > 0 && (
-                      <div className="flex justify-between text-sm text-green-600 font-bold">
-                        <span>Discount ({appliedPromo.discountPercentage}%)</span>
-                        <span>-{formatPrice(scopedSummary.discountAmount)}</span>
-                      </div>
-                    )}
-
-                    {appliedVoucher && voucherCoverageAmount > 0 && (
-                      <div className="flex justify-between text-sm text-emerald-600 font-bold">
-                        <span>Voucher Credit ({appliedVoucher.code})</span>
-                        <span>-{formatPrice(voucherCoverageAmount)}</span>
-                      </div>
-                    )}
-
-                    <div className="border-t border-gray-100 pt-3">
-                      <div className="flex justify-between text-xl font-bold text-blue-900 leading-none">
-                        <span>Total Due</span>
-                        <span>{formatPrice(
-                          Math.max(0, ((formData.deliveryMethod === 'home_delivery'
-                            ? (scopedSummary.subtotal + scopedSummary.deliveryFee)
-                            : formData.deliveryMethod === 'pick_station'
-                              ? (scopedSummary.subtotal + (isFastFoodScope
-                                ? calculateFastFoodPickupPointTotal(scopedItems, selectedStation?.price || 0)
-                                : (selectedStation?.price || 0) * totalQuantity))
-                              : scopedSummary.subtotal) - (appliedPromo ? scopedSummary.discountAmount : 0)) - voucherCoverageAmount)
-                        )}</span>
-                      </div>
-                      {isOrderFullyCoveredByVoucher && (
-                        <p className="text-[11px] text-emerald-600 font-semibold mt-1 text-right">
-                          ✓ 100% Covered by Voucher Balance
-                        </p>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Batch selection visibility fixed */}
-                  {isFastFoodScope && batchSystemEnabled && (activeBatches.length > 0 || loadingBatches) && (
-                    <div className="mt-6 pt-6 border-t border-gray-100 transition-all animate-in fade-in slide-in-from-top-2">
-                      <h3 className="text-[11px] font-bold text-gray-700 uppercase tracking-wider mb-2">
-                        Select Order Batch *
-                      </h3>
-                      <p className="text-[10px] text-gray-500 mb-3">
-                        Choose one active batch for this fastfood order.
-                      </p>
-
-                      {loadingBatches ? (
-                        <div className="text-[10px] text-gray-500 italic">Loading active batches...</div>
-                      ) : activeBatches.length === 0 ? (
-                        <div className="text-[10px] text-red-600 bg-red-50 border border-red-100 rounded p-2 font-medium">
-                          No active batches are available right now.
-                        </div>
                       ) : (
-                        <div className="space-y-1.5">
-                          {activeBatches.map((batch) => {
-                            const checked = String(selectedOrderBatchId) === String(batch.id);
-                            return (
-                              <label
-                                key={batch.id}
-                                className={`flex items-start gap-2 p-2.5 border rounded-md cursor-pointer transition-all select-none ${checked ? 'border-orange-400 bg-orange-50/50 shadow-sm' : 'border-gray-100 bg-white hover:border-gray-200'}`}
+                        <>
+                          {/* Address requirement hint */}
+                          <div className="mb-3 p-2 bg-blue-50 border-l-4 border-blue-500 rounded">
+                            <p className="text-xs text-blue-800">
+                              <strong>📍 Required:</strong> Please provide your delivery place to ensure accurate delivery of your order.
+                            </p>
+                          </div>
+
+                          {/* Guest Checkout Indicator (standard non-voucher checkout) */}
+                          {!user && (
+                            <div className="mb-4 p-4 bg-orange-50 border border-orange-200 rounded-lg flex items-center justify-between">
+                              <div>
+                                <p className="text-sm font-bold text-orange-800">Checkout as Guest</p>
+                                <p className="text-xs text-orange-700">You don't need an account to place this order.</p>
+                              </div>
+                              <Link
+                                to="/login"
+                                state={{ from: { pathname: location.pathname, search: location.search } }}
+                                className="text-xs font-bold text-blue-600 underline"
                               >
+                                Login instead?
+                              </Link>
+                            </div>
+                          )}
+
+                          {/* Marketing Mode Lookup Section */}
+                          {localStorage.getItem('marketing_mode') === 'true' && (
+                            <div className={`bg-orange-50 p-4 rounded-lg border border-orange-100 mb-4 transition-all ${(!isLookupUsed && (formData.customerName || formData.customerPhone || formData.customerAddress)) ? 'opacity-50 grayscale pointer-events-none' : ''}`}>
+                              <div className="flex justify-between items-center mb-2">
+                                <label className="block text-xs font-bold text-orange-800 uppercase tracking-wider">
+                                  Lookup Existing Customer
+                                </label>
+                                {isLookupUsed && (
+                                  <button
+                                    type="button"
+                                    onClick={handleResetCustomerDetails}
+                                    className="text-[10px] font-bold text-orange-600 hover:text-orange-800 underline underline-offset-2"
+                                  >
+                                    Clear & Search Another
+                                  </button>
+                                )}
+                              </div>
+                              <div className="flex gap-2">
                                 <input
-                                  type="radio"
-                                  name="orderBatch"
-                                  checked={checked}
-                                  onChange={() => {
-                                    setSelectedOrderBatchId(String(batch.id));
-                                    if (batch.expectedDelivery && /^([01]\d|2[0-3]):([0-5]\d)$/.test(batch.expectedDelivery)) {
-                                      setFormData(prev => ({ ...prev, deliveryTimePreference: batch.expectedDelivery }));
+                                  type="text"
+                                  id="customer-lookup-input"
+                                  placeholder="Enter Name, Phone, or Email..."
+                                  disabled={!isLookupUsed && (formData.customerName || formData.customerPhone || formData.customerAddress)}
+                                  className="flex-1 border border-orange-200 rounded-md px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-orange-500 bg-white disabled:bg-gray-100 disabled:cursor-not-allowed"
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                      e.preventDefault();
+                                      handleCustomerLookup(e.target.value);
                                     }
                                   }}
-                                  className="mt-0.5 h-3.5 w-3.5 accent-orange-500"
                                 />
-                                <div className="flex-1">
-                                  <div className="font-bold text-[11px] text-gray-900 leading-tight">{batch.name || `Batch #${batch.id}`}</div>
-                                  <div className="flex flex-col gap-0 mt-0.5">
-                                    <div className="text-[9px] text-gray-500 font-medium">Within: {batch.startTime} - {batch.endTime}</div>
-                                    {batch.expectedDelivery && (
-                                      <div className="text-[9px] text-orange-600 font-bold uppercase tracking-tight">Delivery by {batch.expectedDelivery}</div>
-                                    )}
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const val = document.getElementById('customer-lookup-input').value;
+                                    handleCustomerLookup(val);
+                                  }}
+                                  disabled={isSearchingCustomer || (!isLookupUsed && (formData.customerName || formData.customerPhone || formData.customerAddress))}
+                                  className="px-4 py-2 bg-orange-600 text-white rounded-md hover:bg-orange-700 disabled:opacity-50 text-sm font-bold flex items-center gap-2 transition-all shadow-sm"
+                                >
+                                  {isSearchingCustomer ? (
+                                    <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                                  ) : (
+                                    <FaSearch size={14} />
+                                  )}
+                                  <span>{isSearchingCustomer ? 'Searching...' : 'Search'}</span>
+                                </button>
+                              </div>
+                            </div>
+                          )}
+
+                          {/* Address Display - In Marketing mode, only show if searched and found */}
+                          {((localStorage.getItem('marketing_mode') !== 'true' && userProfile && (userProfile.name || userProfile.phone || userProfile.county)) ||
+                            (localStorage.getItem('marketing_mode') === 'true' && isLookupUsed && searchedCustomer)) && (
+                              <div className="border border-gray-200 rounded-md overflow-hidden mb-4">
+                                <table className="w-full">
+                                  <tbody>
+                                    {/* Use searchedCustomer if available (marketing mode), otherwise use userProfile */}
+                                    {(() => {
+                                      const displayData = (localStorage.getItem('marketing_mode') === 'true' ? searchedCustomer : userProfile) || {};
+                                      return (
+                                        <>
+                                          <tr className="border-b border-gray-100">
+                                            <td className="px-4 py-2 bg-gray-50 text-sm font-medium text-gray-700 w-1/3">Name</td>
+                                            <td className="px-4 py-2 text-sm text-gray-900 font-bold">{displayData.name}</td>
+                                          </tr>
+                                          <tr className="border-b border-gray-100">
+                                            <td className="px-4 py-2 bg-gray-50 text-sm font-medium text-gray-700">Phone</td>
+                                            <td className="px-4 py-2 text-sm text-gray-900">{displayData.phone}</td>
+                                          </tr>
+                                          {displayData.email && (
+                                            <tr className="border-b border-gray-100">
+                                              <td className="px-4 py-2 bg-gray-50 text-sm font-medium text-gray-700">Email</td>
+                                              <td className="px-4 py-2 text-sm text-gray-900">{displayData.email}</td>
+                                            </tr>
+                                          )}
+                                          {displayData.county && (
+                                            <tr className="border-b border-gray-100">
+                                              <td className="px-4 py-2 bg-gray-50 text-sm font-medium text-gray-700">Location</td>
+                                              <td className="px-4 py-2 text-sm text-gray-900">
+                                                {[displayData.county, displayData.town, displayData.estate, displayData.houseNumber].filter(Boolean).join(', ')}
+                                              </td>
+                                            </tr>
+                                          )}
+                                        </>
+                                      );
+                                    })()}
+                                  </tbody>
+                                </table>
+                                <p className="text-[11px] text-orange-700 bg-orange-50 px-4 py-2 italic font-medium">
+                                  {localStorage.getItem('marketing_mode') === 'true'
+                                    ? "Customer found! You can still refine their details below if needed."
+                                    : "This is your saved address. Click \"Edit Address\" to modify if needed."}
+                                </p>
+                              </div>
+                            )}
+
+                          {/* Integrated Manual Entry for Marketing Mode or Guest (Consolidated) */}
+                          {(localStorage.getItem('marketing_mode') === 'true' || !user) && (
+                            <div className="mt-4 space-y-4 bg-orange-50/30 p-4 rounded-lg border border-orange-100 mb-6">
+                              <div className="flex justify-between items-center">
+                                <h3 className="text-sm font-bold text-orange-800 uppercase tracking-wider">
+                                  {!user ? 'Guest Contact Details' : (isLookupUsed ? 'Refine Customer Details' : 'Manual Customer Details')}
+                                </h3>
+                                {(formData.customerName || formData.customerPhone || formData.customerAddress) && (
+                                  <button
+                                    type="button"
+                                    onClick={handleResetCustomerDetails}
+                                    className="text-[10px] font-bold text-orange-600 hover:text-orange-800 underline underline-offset-2"
+                                  >
+                                    Clear All
+                                  </button>
+                                )}
+                              </div>
+                              <p className="text-xs font-medium text-gray-500 italic">
+                                {isLookupUsed ? 'Details auto-filled from lookup. Edit below if needed.' : (formData.customerName || formData.customerPhone || formData.customerAddress) ? 'Lookup disabled (manual entry started)' : 'Fill details below or use lookup above'}
+                              </p>
+                              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                <div>
+                                  <label className="block text-xs font-medium text-gray-700 mb-1">Customer Full Name *</label>
+                                  <input
+                                    type="text"
+                                    name="customerName"
+                                    value={formData.customerName}
+                                    onChange={handleInputChange}
+                                    placeholder="Full name"
+                                    className="w-full border border-gray-300 rounded-md px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-orange-500 bg-white"
+                                    required={(localStorage.getItem('marketing_mode') === 'true' || !user)}
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-xs font-medium text-gray-700 mb-1">Customer Phone Number *</label>
+                                  <input
+                                    type="tel"
+                                    name="customerPhone"
+                                    value={formData.customerPhone}
+                                    onInput={(e) => e.target.value = formatKenyanPhoneInput(e.target.value)}
+                                    onChange={handleInputChange}
+                                    placeholder="e.g., 0712345678, 0123456789, or +254712345678"
+                                    className="w-full border border-gray-300 rounded-md px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-orange-500 bg-white"
+                                    required={(localStorage.getItem('marketing_mode') === 'true' || !user)}
+                                  />
+                                </div>
+                              </div>
+
+                              {/* Guest OTP Verification UI */}
+                              {!user && localStorage.getItem('marketing_mode') !== 'true' && (
+                                <div className="mt-4 p-4 bg-white rounded-lg border-2 border-orange-400 shadow-lg animate-pulse-subtle">
+                                  {!isGuestVerified ? (
+                                    <div className="space-y-4">
+                                      <div className="flex items-center justify-between">
+                                        <div className="flex items-center gap-2">
+                                          <div className="w-2 h-2 rounded-full bg-orange-500 animate-ping"></div>
+                                          <label className="text-[11px] font-black text-orange-800 uppercase tracking-wider">Phone Verification Required</label>
+                                        </div>
+                                        {otpSent && (
+                                          <button
+                                            type="button"
+                                            onClick={handleRequestGuestOtp}
+                                            disabled={isSendingOtp}
+                                            className="text-[10px] text-blue-600 font-bold hover:underline"
+                                          >
+                                            Resend Code
+                                          </button>
+                                        )}
+                                      </div>
+
+                                      <p className="text-[10px] text-gray-600 font-medium leading-relaxed">
+                                        To ensure secure delivery and prevent fraudulent orders, guest customers must verify their phone number.
+                                      </p>
+
+                                      {!otpSent ? (
+                                        <div className="space-y-3">
+                                          <div className="flex gap-2 p-1 bg-gray-100 rounded-lg">
+                                            <button
+                                              type="button"
+                                              onClick={() => setVerificationMethod('sms')}
+                                              className={`flex-1 py-1.5 px-3 rounded-md text-[10px] font-bold uppercase transition-all ${verificationMethod === 'sms' ? 'bg-white text-blue-600 shadow-sm' : 'text-gray-500 hover:bg-gray-200'
+                                                }`}
+                                            >
+                                              SMS
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() => setVerificationMethod('whatsapp')}
+                                              className={`flex-1 py-1.5 px-3 rounded-md text-[10px] font-bold uppercase transition-all ${verificationMethod === 'whatsapp' ? 'bg-white text-green-600 shadow-sm' : 'text-gray-500 hover:bg-gray-200'
+                                                }`}
+                                            >
+                                              WhatsApp
+                                            </button>
+                                          </div>
+                                          <button
+                                            type="button"
+                                            id="request-otp-btn"
+                                            onClick={handleRequestGuestOtp}
+                                            disabled={isSendingOtp || !formData.customerPhone}
+                                            className={`w-full py-3 text-white rounded-md font-black text-xs shadow-md disabled:opacity-50 transition-all flex items-center justify-center gap-2 uppercase tracking-widest ${verificationMethod === 'whatsapp' ? 'bg-green-600 hover:bg-green-700 hover:shadow-green-200' : 'bg-orange-600 hover:bg-orange-700 hover:shadow-orange-200'
+                                              }`}
+                                          >
+                                            {isSendingOtp ? <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" /> : null}
+                                            Verify My Number
+                                          </button>
+                                        </div>
+                                      ) : (
+                                        <div className="space-y-3">
+                                          <div className="bg-blue-50 p-3 rounded text-[11px] text-blue-800 leading-relaxed border border-blue-100">
+                                            We've sent a 6-digit code to <strong>{formData.customerPhone}</strong>. Please enter it below.
+                                          </div>
+                                          <div className="flex gap-2">
+                                            <input
+                                              type="text"
+                                              value={otpCode}
+                                              onChange={(e) => setOtpCode(e.target.value)}
+                                              placeholder="000000"
+                                              maxLength={6}
+                                              className="flex-1 border-2 border-orange-200 rounded-md px-3 py-2 text-center font-black text-lg tracking-[0.5em] focus:border-orange-500 focus:ring-0 transition-colors placeholder:tracking-normal placeholder:font-normal placeholder:text-gray-300"
+                                            />
+                                            <button
+                                              type="button"
+                                              onClick={handleVerifyGuestOtp}
+                                              disabled={isVerifyingOtp || otpCode.length < 4}
+                                              className="px-6 py-2 bg-green-600 text-white rounded-md font-black text-xs hover:bg-green-700 disabled:opacity-50 transition-all flex items-center justify-center min-w-[100px] uppercase tracking-widest shadow-md"
+                                            >
+                                              {isVerifyingOtp ? <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" /> : 'Confirm'}
+                                            </button>
+                                          </div>
+                                        </div>
+                                      )}
+                                      {otpError && <p className="text-[10px] text-red-600 font-bold bg-red-50 p-2 rounded border border-red-100">{otpError}</p>}
+                                    </div>
+                                  ) : (
+                                    <div className="flex items-center gap-3 text-green-700 bg-green-50 p-3 rounded-lg border border-green-200">
+                                      <div className="w-8 h-8 bg-green-100 rounded-full flex items-center justify-center text-green-600 shrink-0">
+                                        <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="3" d="M5 13l4 4L19 7"></path>
+                                        </svg>
+                                      </div>
+                                      <div>
+                                        <p className="text-xs font-black uppercase tracking-tight">Number Verified</p>
+                                        <p className="text-[10px] opacity-80 font-medium">You can now proceed to place your order securely.</p>
+                                      </div>
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+                              <div>
+                                <label className="block text-xs font-medium text-gray-700 mb-1">Customer Email (Optional)</label>
+                                <input
+                                  type="email"
+                                  name="customerEmail"
+                                  value={formData.customerEmail}
+                                  onChange={handleInputChange}
+                                  placeholder="Email address"
+                                  className="w-full border border-gray-300 rounded-md px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-orange-500 bg-white"
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-xs font-medium text-gray-700 mb-1">Customer Delivery Address *</label>
+                                <textarea
+                                  name="customerAddress"
+                                  value={formData.customerAddress}
+                                  onChange={handleInputChange}
+                                  placeholder="Precise delivery details (Estate, House No, Town)"
+                                  rows="2"
+                                  className="w-full border border-gray-300 rounded-md px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-orange-500 bg-white"
+                                  required={(localStorage.getItem('marketing_mode') === 'true' || !user)}
+                                />
+                              </div>
+                            </div>
+                          )}
+
+                          {localStorage.getItem('marketing_mode') !== 'true' && user && (
+                            formData.isEditingAddress ? (
+                              <div className="space-y-4">
+                                {/* Basic info (read-only) */}
+                                {userProfile?.name && (
+                                  <div>
+                                    <label className="block text-sm font-medium text-gray-700 mb-1">Name</label>
+                                    <input
+                                      type="text"
+                                      value={userProfile.name}
+                                      readOnly
+                                      className="w-full px-3 py-2 border border-gray-300 rounded-md bg-gray-50 text-gray-600"
+                                    />
+                                  </div>
+                                )}
+                                {userProfile?.phone && (
+                                  <div>
+                                    <label className="block text-sm font-medium text-gray-700 mb-1">Phone</label>
+                                    <input
+                                      type="tel"
+                                      value={userProfile.phone}
+                                      readOnly
+                                      className="w-full px-3 py-2 border border-gray-300 rounded-md bg-gray-50 text-gray-600"
+                                    />
+                                  </div>
+                                )}
+                                {userProfile?.additionalPhone && (
+                                  <div>
+                                    <label className="block text-sm font-medium text-gray-700 mb-1">Additional Phone</label>
+                                    <input
+                                      type="tel"
+                                      value={userProfile.additionalPhone}
+                                      readOnly
+                                      className="w-full px-3 py-2 border border-gray-300 rounded-md bg-gray-50 text-gray-600"
+                                    />
+                                  </div>
+                                )}
+
+                                {/* Editable customer address fields */}
+                                <div>
+                                  <label className="block text-sm font-medium text-gray-700 mb-1">County *</label>
+                                  <select
+                                    value={formData.editedCounty}
+                                    onChange={(e) => setFormData(prev => ({ ...prev, editedCounty: e.target.value }))}
+                                    className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                                    required
+                                  >
+                                    <option value="">Select County</option>
+                                    {[
+                                      'Baringo', 'Bomet', 'Bungoma', 'Busia', 'Elgeyo-Marakwet', 'Embu', 'Garissa', 'Homa Bay',
+                                      'Isiolo', 'Kajiado', 'Kakamega', 'Kericho', 'Kiambu', 'Kilifi', 'Kirinyaga', 'Kisii',
+                                      'Kisumu', 'Kitui', 'Kwale', 'Laikipia', 'Lamu', 'Machakos', 'Makueni', 'Mandera',
+                                      'Marsabit', 'Meru', 'Migori', 'Mombasa', 'Murang\'a', 'Nairobi City', 'Nakuru',
+                                      'Nandi', 'Narok', 'Nyamira', 'Nyandarua', 'Nyeri', 'Samburu', 'Siaya', 'Taita-Taveta',
+                                      'Tana River', 'Tharaka-Nithi', 'Trans Nzoia', 'Turkana', 'Uasin Gishu', 'Vihiga',
+                                      'Wajir', 'West Pokot'
+                                    ].map(county => (
+                                      <option key={county} value={county}>{county}</option>
+                                    ))}
+                                  </select>
+                                </div>
+
+                                <div>
+                                  <label className="block text-sm font-medium text-gray-700 mb-1">Town/City/Institution *</label>
+                                  <input
+                                    type="text"
+                                    value={formData.editedTown}
+                                    onChange={(e) => setFormData(prev => ({ ...prev, editedTown: e.target.value }))}
+                                    className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                                    placeholder="Enter town, city, or institution name"
+                                    required
+                                  />
+                                </div>
+
+                                <div>
+                                  <label className="block text-sm font-medium text-gray-700 mb-1">Estate/Building/Hostel *</label>
+                                  <input
+                                    type="text"
+                                    value={formData.editedEstate}
+                                    onChange={(e) => setFormData(prev => ({ ...prev, editedEstate: e.target.value }))}
+                                    className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                                    placeholder="Enter estate, building, or hostel name"
+                                    required
+                                  />
+                                </div>
+
+                                <div>
+                                  <label className="block text-sm font-medium text-gray-700 mb-1">House/Room Number (Optional)</label>
+                                  <input
+                                    type="text"
+                                    value={formData.editedHouseNumber}
+                                    onChange={(e) => setFormData(prev => ({ ...prev, editedHouseNumber: e.target.value }))}
+                                    className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                                    placeholder="e.g. House 12, Room 4, or Door B"
+                                  />
+                                </div>
+
+                                {/* Save Button */}
+                                <div className="flex justify-end pt-4 border-t">
+                                  <button
+                                    type="button"
+                                    disabled={isSavingAddress}
+                                    onClick={async () => {
+                                      try {
+                                        setIsSavingAddress(true);
+                                        const addressData = {
+                                          county: formData.editedCounty,
+                                          town: formData.editedTown,
+                                          estate: formData.editedEstate,
+                                          houseNumber: formData.editedHouseNumber
+                                        };
+
+                                        await userService.updateAddress(addressData);
+
+                                        // Update local user profile state
+                                        setUserProfile(prev => ({
+                                          ...prev,
+                                          county: formData.editedCounty,
+                                          town: formData.editedTown,
+                                          estate: formData.editedEstate,
+                                          houseNumber: formData.editedHouseNumber
+                                        }));
+
+                                        // Update delivery address
+                                        const addressParts = [
+                                          userProfile?.name,
+                                          userProfile?.phone,
+                                          userProfile?.additionalPhone,
+                                          formData.editedCounty,
+                                          formData.editedTown,
+                                          formData.editedEstate,
+                                          formData.editedHouseNumber
+                                        ].filter(Boolean);
+
+                                        setFormData(prev => ({
+                                          ...prev,
+                                          deliveryAddress: addressParts.join(', '),
+                                          isEditingAddress: false // Automatically close edit mode on success
+                                        }));
+
+                                        showAlert('Address saved successfully!', 'success');
+                                      } catch (error) {
+                                        console.error('Error saving address:', error);
+                                        showAlert('Failed to save address. Please try again.', 'error');
+                                      } finally {
+                                        setIsSavingAddress(false);
+                                      }
+                                    }}
+                                    className="px-6 py-2 bg-blue-600 text-white rounded-md hover:bg-blue-700 transition-colors font-medium disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"
+                                  >
+                                    {isSavingAddress && <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />}
+                                    <span>{isSavingAddress ? 'Saving...' : 'Save Address'}</span>
+                                  </button>
+                                </div>
+                              </div>
+                            ) : (
+                              <div className="relative">
+                                <textarea
+                                  name="deliveryAddress"
+                                  value={formData.deliveryAddress}
+                                  onChange={(e) => {
+                                    const val = e.target.value;
+                                    setFormData(prev => ({ ...prev, deliveryAddress: val, customerAddress: val }));
+                                  }}
+                                  placeholder="Enter your place of delivery (e.g. Gate A, Kahawa West)"
+                                  className="w-full border border-gray-300 rounded-md px-3 py-2 bg-white text-gray-800 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                                  rows="2"
+                                  required={formData.deliveryMethod === 'home_delivery'}
+                                />
+                              </div>
+                            )
+                          )}
+                        </>
+                      )}
+                    </div>
+                  );
+                })()}
+
+                {/* Contact & Phone Verification Section for Logged-in Users (only if phone is missing or unverified) */}
+                {user && !userHasVerifiedPhone && localStorage.getItem('marketing_mode') !== 'true' && (
+                  <div
+                    id="checkout-phone-verification-section"
+                    className="bg-white md:rounded-lg shadow-sm border-2 border-orange-400 p-4 md:p-6 mt-6 transition-all animate-in fade-in slide-in-from-top-2"
+                  >
+                    <div className="flex items-start gap-3 mb-4">
+                      <div className="w-9 h-9 rounded-full bg-orange-100 flex items-center justify-center text-orange-600 shrink-0 mt-0.5">
+                        <FaPhone className="text-base" />
+                      </div>
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <h3 className="text-sm font-bold text-gray-900 uppercase tracking-wide">
+                            Phone Number Required
+                          </h3>
+                          <span className="text-[10px] bg-orange-100 text-orange-800 font-bold px-2 py-0.5 rounded-full uppercase">
+                            Required
+                          </span>
+                        </div>
+                        <p className="text-xs text-gray-600 mt-1">
+                          To receive real-time delivery tracking and dispatch updates, please add and verify your phone number.
+                        </p>
+                      </div>
+                    </div>
+                    <PhoneVerification
+                      mode="authenticated"
+                      currentPhone={userProfile?.phone || user?.phone || ''}
+                      onVerified={async (verifiedPhone) => {
+                        try {
+                          const updated = await userService.getProfile();
+                          setUserProfile(updated);
+                          setFormData(prev => ({
+                            ...prev,
+                            customerPhone: verifiedPhone || updated?.phone || prev.customerPhone
+                          }));
+                        } catch (e) {
+                          console.error('Failed to refresh profile after verification:', e);
+                        }
+                      }}
+                    />
+                  </div>
+                )}
+
+                {/* Pickup Station Guest Contact Details (if guest selected pick_station) */}
+                {!user && localStorage.getItem('marketing_mode') !== 'true' && formData.deliveryMethod === 'pick_station' && (
+                  <div className="bg-white md:rounded-lg shadow-sm border-0 md:border border-gray-100 p-4 md:p-6 mt-6 transition-all animate-in fade-in slide-in-from-top-2">
+                    <h3 className="text-sm font-bold text-gray-800 uppercase tracking-wider mb-2">
+                      Pickup Contact Details
+                    </h3>
+                    <p className="text-xs text-gray-500 mb-4">
+                      Enter the name and phone number of the person collecting this package from the pickup station.
+                    </p>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
+                      <div>
+                        <label className="block text-xs font-medium text-gray-700 mb-1">Collector Name *</label>
+                        <input
+                          type="text"
+                          name="customerName"
+                          value={formData.customerName}
+                          onChange={handleInputChange}
+                          placeholder="Full name"
+                          className="w-full border border-gray-300 rounded-md px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-orange-500 bg-white"
+                          required
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-gray-700 mb-1">Collector Phone Number *</label>
+                        <input
+                          type="tel"
+                          name="customerPhone"
+                          value={formData.customerPhone}
+                          onInput={(e) => e.target.value = formatKenyanPhoneInput(e.target.value)}
+                          onChange={handleInputChange}
+                          placeholder="e.g., 0712345678 or +254712345678"
+                          className="w-full border border-gray-300 rounded-md px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-orange-500 bg-white"
+                          required
+                        />
+                      </div>
+                    </div>
+                    {/* Phone already verified via main guest form above */}
+                    {isGuestVerified && (
+                      <div className="flex items-center gap-2 text-green-700 p-2 bg-green-50 rounded-lg border border-green-200">
+                        <FaCheckCircle className="text-green-600" />
+                        <span className="text-xs font-bold uppercase tracking-tight">Phone Verified</span>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Promo Code UI */}
+                <div className="bg-white md:rounded-lg shadow-sm border-0 md:border border-gray-100 p-4 md:p-6 mt-6 transition-all animate-in fade-in slide-in-from-top-2">
+                  <h3 className="text-sm font-bold text-gray-700 uppercase tracking-wider mb-3">Promo Code</h3>
+                  <div className="flex space-x-2">
+                    <input
+                      type="text"
+                      className="flex-1 w-full px-3 py-2 border rounded text-sm uppercase focus:ring-2 focus:ring-orange-500 outline-none"
+                      placeholder="Enter promo code"
+                      value={promoCodeInput}
+                      onChange={(e) => setPromoCodeInput(e.target.value.toUpperCase())}
+                      disabled={appliedPromo || applyingPromo}
+                    />
+                    {!appliedPromo ? (
+                      <button
+                        type="button"
+                        onClick={handleApplyPromo}
+                        disabled={!promoCodeInput || applyingPromo}
+                        className="px-6 py-2 bg-blue-600 text-white rounded text-sm font-bold hover:bg-blue-700 disabled:opacity-50"
+                      >
+                        {applyingPromo ? 'Applying...' : 'Apply'}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAppliedPromo(null);
+                          setPromoCodeInput('');
+                        }}
+                        className="px-6 py-2 bg-red-600 text-white rounded text-sm font-bold hover:bg-red-700"
+                      >
+                        Remove
+                      </button>
+                    )}
+                  </div>
+                  {promoError && (
+                    <p className="text-xs text-red-500 mt-2 font-medium">
+                      {promoError}
+                    </p>
+                  )}
+                </div>
+
+                {/* Special Instructions for Fast Food */}
+                {isFastFoodScope && (
+                  <div className="bg-white md:rounded-lg shadow-sm border-0 md:border border-gray-100 p-4 md:p-6 mt-6 transition-all animate-in fade-in slide-in-from-top-2">
+                    <h3 className="text-sm font-bold text-gray-700 uppercase tracking-wider mb-3">
+                      Special Prep Instructions
+                    </h3>
+                    <div className="p-3 bg-blue-50 border-l-4 border-blue-500 rounded mb-3">
+                      <p className="text-xs text-blue-800">
+                        <strong>💡 Tip:</strong> Any specific prep notes? e.g., "less salt", "no onions", "extra napkins", or "separate sauce".
+                      </p>
+                    </div>
+                    <textarea
+                      name="specialInstructions"
+                      value={formData.specialInstructions}
+                      onChange={handleInputChange}
+                      placeholder="Enter any special instructions for the kitchen or delivery agent..."
+                      rows="3"
+                      maxLength={280}
+                      className="w-full border border-gray-300 rounded-md px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all"
+                    />
+                    <div className="flex justify-between mt-1">
+                      <p className="text-[10px] text-gray-500">Visible to both the seller and delivery agent.</p>
+                      <p className="text-[10px] text-gray-400">{formData.specialInstructions?.length || 0}/280</p>
+                    </div>
+
+
+                  </div>
+                )}
+
+              </div>
+            </div>
+          </div>
+
+          {/* Column 3: Payment Method & Bottom Actions */}
+          <div className="space-y-6 order-3 lg:order-3">
+            <div className="bg-white md:rounded-lg shadow-sm border-0 md:border border-gray-100 p-4 md:p-6">
+              <h2 className="text-xl font-semibold mb-4 text-gray-800">Payment Method</h2>
+              {isOrderFullyCoveredByVoucher ? (
+                <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-lg text-emerald-800 text-sm font-medium flex items-center gap-2">
+                  <span className="text-lg">✅</span>
+                  <span>This order is 100% covered by your voucher. No payment method required!</span>
+                </div>
+              ) : (
+                <div className="space-y-6">
+                  {appliedVoucher && finalPayableTotal > 0 && (
+                    <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-300 text-xs text-emerald-950 space-y-1.5 shadow-sm">
+                      <div className="flex justify-between font-bold text-emerald-900">
+                        <span>🎟️ Voucher Applied ({appliedVoucher.code}):</span>
+                        <span className="text-emerald-700 font-mono">-KES {Number(voucherCoverageAmount).toLocaleString()}</span>
+                      </div>
+                      <div className="flex justify-between font-extrabold text-sm pt-1 border-t border-emerald-200">
+                        <span>Remaining Balance to Pay:</span>
+                        <span className="text-blue-900 font-mono">KES {Number(finalPayableTotal).toLocaleString()}</span>
+                      </div>
+                      <p className="text-[11px] text-emerald-800 pt-0.5 leading-relaxed">
+                        Please select how you want to pay the remaining <strong>KES {Number(finalPayableTotal).toLocaleString()}</strong>: either before delivery (Prepay via M-Pesa) or upon delivery (Cash / M-Pesa to the delivery rider).
+                      </p>
+                    </div>
+                  )}
+
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-4">
+                      {appliedVoucher ? `Remaining Balance Payment Method (KES ${Number(finalPayableTotal).toLocaleString()}) *` : 'Payment Method *'}
+                    </label>
+
+                    {/* Dynamic Payment Method Selection */}
+                    {loadingPaymentMethods ? (
+                      <div className="p-6 text-center bg-gray-50 rounded-xl border border-gray-200 mb-6">
+                        <div className="inline-block animate-spin w-5 h-5 border-2 border-emerald-600 border-t-transparent rounded-full mb-2"></div>
+                        <p className="text-xs text-gray-500 font-medium">Checking available payment options...</p>
+                      </div>
+                    ) : availablePaymentMethods.length === 0 ? (
+                      <div className="p-4 bg-amber-50 border border-amber-200 rounded-lg text-amber-800 text-xs mb-6">
+                        No payment options are currently configured or active for this order. Please contact support.
+                      </div>
+                    ) : (
+                      <div className="space-y-4 mb-6">
+                        {/* Dynamic Grid of All Enabled Payment Methods */}
+                        <div className={`grid grid-cols-1 ${availablePaymentMethods.length > 1 ? 'sm:grid-cols-2' : ''} gap-3`}>
+                          {availablePaymentMethods.map((method) => {
+                            const isSelected = formData.paymentMethod === method.code;
+                            return (
+                              <div
+                                key={method.id || method.code}
+                                onClick={() => setFormData(prev => ({
+                                  ...prev,
+                                  paymentMethod: method.code,
+                                  paymentSubMethod: method.code === 'cash_on_delivery' ? 'cash' : method.code
+                                }))}
+                                className={`relative p-4 border-2 rounded-xl cursor-pointer transition-all duration-200 ${isSelected
+                                  ? 'border-emerald-500 bg-emerald-50/70 ring-2 ring-emerald-200 shadow-xs'
+                                  : 'border-gray-200 hover:border-gray-300 hover:bg-gray-50'
+                                  }`}
+                              >
+                                <div className="flex items-start space-x-3">
+                                  <div className={`w-4 h-4 rounded-full border-2 mt-0.5 flex items-center justify-center shrink-0 ${isSelected ? 'border-emerald-600 bg-emerald-600' : 'border-gray-300'
+                                    }`}>
+                                    {isSelected && <div className="w-1.5 h-1.5 rounded-full bg-white"></div>}
+                                  </div>
+                                  <div className="flex-1 min-w-0">
+                                    <div className="flex items-center gap-2 flex-wrap">
+                                      <span className="font-bold text-gray-900 text-sm">{method.name}</span>
+                                      {method.badgeText && (
+                                        <span className="px-2 py-0.2 text-[10px] bg-amber-100 text-amber-800 font-semibold rounded-md">
+                                          {method.badgeText}
+                                        </span>
+                                      )}
+                                    </div>
                                   </div>
                                 </div>
-                              </label>
+                              </div>
                             );
                           })}
                         </div>
-                      )}
 
-                      {selectedOrderBatch ? (
-                        <p className="mt-2 text-[10px] text-green-700 font-medium">
-                          Selected: <span className="font-bold">{selectedOrderBatch.name || `Batch #${selectedOrderBatch.id}`}</span>
-                        </p>
-                      ) : null}
-                    </div>
-                  )}
-
-                  {isFastFoodScope && (
-                    <div className="mt-6 pt-6 border-t border-gray-100 transition-all animate-in fade-in slide-in-from-top-2">
-                      <label className="block text-[11px] font-bold text-gray-700 uppercase tracking-wider mb-2">
-                        Preferred Delivery Time (Optional)
-                      </label>
-                      <div className="flex items-center gap-2">
-                        <div className="relative flex-1">
-                          <input
-                            type="time"
-                            name="deliveryTimePreference"
-                            value={formData.deliveryTimePreference}
-                            onChange={(e) => {
-                              const newTime = e.target.value;
-                              if (newTime) {
-                                // Clear batch selection if user types a custom time
-                                setSelectedOrderBatchId(null);
-                              }
-                              handleInputChange(e);
-                            }}
-                            className="w-full border border-gray-300 rounded-md px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all bg-white"
-                          />
-                        </div>
-                        {activeBatches.length === 0 && (
-                          <button
-                            type="button"
-                            onClick={() => setFormData(prev => ({ ...prev, deliveryTimePreference: '' }))}
-                            className="text-[10px] text-gray-400 hover:text-red-500 font-bold uppercase transition-colors px-2"
-                          >
-                            Clear
-                          </button>
-                        )}
-                      </div>
-                      <p className="text-[9px] text-gray-500 mt-2 italic leading-tight">
-                        {activeBatches.length > 0
-                          ? `* You must select either an active batch above OR specify a custom time here (must be beyond the earliest batch).`
-                          : `* We'll do our best to deliver around this time. Please choose a future time.`
-                        }
-                      </p>
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              {/* Column 2: Delivery Information */}
-              <div className="space-y-6 order-2 lg:order-2">
-                <div className="bg-white md:rounded-lg shadow-sm border-0 md:border border-gray-100 p-4 md:p-6">
-                  <h2 className="text-xl font-semibold mb-4 text-gray-800">Delivery Information</h2>
-                  <div className="space-y-4">
-                    {/* Delivery Method Selection */}
-                    <div>
-                      <label className="block text-sm font-medium text-gray-700 mb-4">
-                        Delivery Method *
-                      </label>
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                        <div
-                          onClick={() => setFormData(prev => ({ ...prev, deliveryMethod: 'home_delivery' }))}
-                          className={`relative p-4 border-2 rounded-lg cursor-pointer transition-all duration-200 ${formData.deliveryMethod === 'home_delivery'
-                            ? 'border-blue-500 bg-blue-50 ring-2 ring-blue-200'
-                            : 'border-gray-200 hover:border-gray-300 hover:bg-gray-50'
-                            }`}
-                        >
-                          <div className="flex items-center">
-                            <div className={`w-4 h-4 rounded-full border-2 mr-3 flex items-center justify-center ${formData.deliveryMethod === 'home_delivery'
-                              ? 'border-blue-500 bg-blue-500'
-                              : 'border-gray-300'
-                              }`}>
-                              {formData.deliveryMethod === 'home_delivery' && (
-                                <div className="w-2 h-2 rounded-full bg-white"></div>
-                              )}
-                            </div>
-                            <FaMapMarkerAlt className="text-blue-600 mr-3" size={18} />
-                            <div>
-                              <div className="font-medium text-gray-900">Home Delivery</div>
-                              <div className="text-sm text-gray-600">Delivered to your door</div>
-                            </div>
-                          </div>
-                        </div>
-
-                        <div
-                          onClick={() => setFormData(prev => ({ ...prev, deliveryMethod: 'pick_station' }))}
-                          className={`relative p-4 border-2 rounded-lg cursor-pointer transition-all duration-200 ${formData.deliveryMethod === 'pick_station'
-                            ? 'border-blue-500 bg-blue-50 ring-2 ring-blue-200'
-                            : 'border-gray-200 hover:border-gray-300 hover:bg-gray-50'
-                            }`}
-                        >
-                          <div className="flex items-center">
-                            <div className={`w-4 h-4 rounded-full border-2 mr-3 flex items-center justify-center ${formData.deliveryMethod === 'pick_station'
-                              ? 'border-blue-500 bg-blue-500'
-                              : 'border-gray-300'
-                              }`}>
-                              {formData.deliveryMethod === 'pick_station' && (
-                                <div className="w-2 h-2 rounded-full bg-white"></div>
-                              )}
-                            </div>
-                            <FaStore className="text-green-600 mr-3" size={18} />
-                            <div>
-                              <div className="font-medium text-gray-900">{pickupLabel}</div>
-                              <div className="text-sm text-gray-600">
-                                {isFastFoodScope ? 'Collect from fast food pickup points' : 'Collect from our pickup stations'}
-                              </div>
-                            </div>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Pick Station Selection */}
-                    {formData.deliveryMethod === 'pick_station' && (
-                      <div>
-                        <label className="block text-sm font-medium text-gray-700 mb-2">
-                          Select {pickupLabel} *
-                        </label>
-                        <select
-                          name="pickStation"
-                          value={selectedStation ? String(selectedStation.id) : ''}
-                          onChange={(e) => {
-                            const stationId = e.target.value;
-                            const station = pickStations.find(s => String(s.id) === stationId) || null;
-                            setSelectedStation(station);
-                            setFormData(prev => ({
-                              ...prev,
-                              pickStation: station ? `${station.name} - ${station.location}` : '',
-                              pickStationId: stationId || null,
-                            }));
-                          }}
-                          className="w-full border border-gray-300 rounded-md px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                          required={formData.deliveryMethod === 'pick_station'}
-                          disabled={loadingStations}
-                        >
-                          <option value="">{loadingStations ? `Loading ${pickupLabelPlural.toLowerCase()}...` : `Choose a ${pickupLabel.toLowerCase()}`}</option>
-                          {pickStations.map(station => (
-                            <option key={station.id} value={String(station.id)}>
-                              {station.name} - {station.location} {station.price > 0 ? `(KES ${station.price})` : '(Free)'}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                    )}
-
-
-
-                    {/* Home Delivery Address */}
-                    {formData.deliveryMethod === 'home_delivery' && (
-                      <div>
-                        <div className="flex items-center justify-between mb-2">
-                          <label className="block text-sm font-medium text-gray-700">
-                            Delivery Address * <span className="text-red-500 text-xs font-normal">(Required)</span>
-                          </label>
-                          {localStorage.getItem('marketing_mode') !== 'true' && (
-                            <button
-                              type="button"
-                              onClick={() => setFormData(prev => ({ ...prev, isEditingAddress: !prev.isEditingAddress }))}
-                              className="text-sm text-blue-600 hover:text-blue-800 flex items-center"
-                            >
-                              <FaEdit className="mr-1" size={12} />
-                              {formData.isEditingAddress ? 'Cancel Edit' : 'Edit Address'}
-                            </button>
-                          )}
-                        </div>
-                        {/* Address requirement hint */}
-                        <div className="mb-3 p-2 bg-blue-50 border-l-4 border-blue-500 rounded">
-                          <p className="text-xs text-blue-800">
-                            <strong>📍 Required:</strong> Please provide your complete delivery location to ensure accurate delivery of your order.
-                          </p>
-                        </div>
-
-                        {/* Guest Checkout Indicator */}
-                        {!user && (
-                          <div className="mb-4 p-4 bg-orange-50 border border-orange-200 rounded-lg flex items-center justify-between">
-                            <div>
-                              <p className="text-sm font-bold text-orange-800">Checkout as Guest</p>
-                              <p className="text-xs text-orange-700">You don't need an account to place this order.</p>
-                            </div>
-                            <Link to="/login" state={{ from: '/checkout' }} className="text-xs font-bold text-blue-600 underline">Login instead?</Link>
-                          </div>
-                        )}
-
-                        {/* Marketing Mode Lookup Section */}
-                        {localStorage.getItem('marketing_mode') === 'true' && (
-                          <div className={`bg-orange-50 p-4 rounded-lg border border-orange-100 mb-4 transition-all ${(!isLookupUsed && (formData.customerName || formData.customerPhone || formData.customerAddress)) ? 'opacity-50 grayscale pointer-events-none' : ''}`}>
-                            <div className="flex justify-between items-center mb-2">
-                              <label className="block text-xs font-bold text-orange-800 uppercase tracking-wider">
-                                Lookup Existing Customer
-                              </label>
-                              {isLookupUsed && (
-                                <button
-                                  type="button"
-                                  onClick={handleResetCustomerDetails}
-                                  className="text-[10px] font-bold text-orange-600 hover:text-orange-800 underline underline-offset-2"
-                                >
-                                  Clear & Search Another
-                                </button>
-                              )}
-                            </div>
-                            <div className="flex gap-2">
-                              <input
-                                type="text"
-                                id="customer-lookup-input"
-                                placeholder="Enter Name, Phone, or Email..."
-                                disabled={!isLookupUsed && (formData.customerName || formData.customerPhone || formData.customerAddress)}
-                                className="flex-1 border border-orange-200 rounded-md px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-orange-500 bg-white disabled:bg-gray-100 disabled:cursor-not-allowed"
-                                onKeyDown={(e) => {
-                                  if (e.key === 'Enter') {
-                                    e.preventDefault();
-                                    handleCustomerLookup(e.target.value);
-                                  }
-                                }}
-                              />
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const val = document.getElementById('customer-lookup-input').value;
-                                  handleCustomerLookup(val);
-                                }}
-                                disabled={isSearchingCustomer || (!isLookupUsed && (formData.customerName || formData.customerPhone || formData.customerAddress))}
-                                className="px-4 py-2 bg-orange-600 text-white rounded-md hover:bg-orange-700 disabled:opacity-50 text-sm font-bold flex items-center gap-2 transition-all shadow-sm"
-                              >
-                                {isSearchingCustomer ? (
-                                  <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                                ) : (
-                                  <FaSearch size={14} />
+                        {/* Selected Method Details / Instructions Panel */}
+                        {selectedPaymentMethodObj && (
+                          <div className="mt-4">
+                            {/* Case 1: Cash on Delivery */}
+                            {selectedPaymentMethodObj.code === 'cash_on_delivery' && (
+                              <div className="bg-green-50 border border-green-200 rounded-xl p-4">
+                                <h4 className="font-semibold text-green-900 mb-3 text-xs uppercase tracking-wider">
+                                  Cash on Delivery Preferences
+                                </h4>
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                  <div
+                                    onClick={() => setFormData(prev => ({ ...prev, paymentSubMethod: 'cash' }))}
+                                    className={`p-3 border rounded-xl cursor-pointer transition-all ${formData.paymentSubMethod === 'cash' ? 'border-green-600 bg-white font-semibold shadow-xs' : 'border-gray-200 bg-white/50'
+                                      }`}
+                                  >
+                                    <span className="text-sm">💵 Cash to Delivery Agent</span>
+                                  </div>
+                                  <div
+                                    onClick={() => setFormData(prev => ({ ...prev, paymentSubMethod: 'mpesa' }))}
+                                    className={`p-3 border rounded-xl cursor-pointer transition-all ${formData.paymentSubMethod === 'mpesa' ? 'border-green-600 bg-white font-semibold shadow-xs' : 'border-gray-200 bg-white/50'
+                                      }`}
+                                  >
+                                    <span className="text-sm">📱 Mobile Money (Pay to Rider)</span>
+                                  </div>
+                                </div>
+                                {formData.paymentSubMethod === 'mpesa' && (
+                                  <div className="mt-4">
+                                    <MpesaManualInstructions
+                                      amount={finalPayableTotal}
+                                      tillNumber={selectedPaymentMethodObj.paybillOrTill || '174379'}
+                                      accountName={selectedPaymentMethodObj.accountName || 'COMRADES360'}
+                                      onScreenshotUpload={(url) => setFormData(prev => ({ ...prev, paymentProofUrl: url }))}
+                                    />
+                                  </div>
                                 )}
-                                <span>{isSearchingCustomer ? 'Searching...' : 'Search'}</span>
-                              </button>
-                            </div>
-                          </div>
-                        )}
-
-                        {/* Address Display - In Marketing mode, only show if searched and found */}
-                        {((localStorage.getItem('marketing_mode') !== 'true' && userProfile && (userProfile.name || userProfile.phone || userProfile.county)) ||
-                          (localStorage.getItem('marketing_mode') === 'true' && isLookupUsed && searchedCustomer)) && (
-                            <div className="border border-gray-200 rounded-md overflow-hidden mb-4">
-                              <table className="w-full">
-                                <tbody>
-                                  {/* Use searchedCustomer if available (marketing mode), otherwise use userProfile */}
-                                  {(() => {
-                                    const displayData = (localStorage.getItem('marketing_mode') === 'true' ? searchedCustomer : userProfile) || {};
-                                    return (
-                                      <>
-                                        <tr className="border-b border-gray-100">
-                                          <td className="px-4 py-2 bg-gray-50 text-sm font-medium text-gray-700 w-1/3">Name</td>
-                                          <td className="px-4 py-2 text-sm text-gray-900 font-bold">{displayData.name}</td>
-                                        </tr>
-                                        <tr className="border-b border-gray-100">
-                                          <td className="px-4 py-2 bg-gray-50 text-sm font-medium text-gray-700">Phone</td>
-                                          <td className="px-4 py-2 text-sm text-gray-900">{displayData.phone}</td>
-                                        </tr>
-                                        {displayData.email && (
-                                          <tr className="border-b border-gray-100">
-                                            <td className="px-4 py-2 bg-gray-50 text-sm font-medium text-gray-700">Email</td>
-                                            <td className="px-4 py-2 text-sm text-gray-900">{displayData.email}</td>
-                                          </tr>
-                                        )}
-                                        {displayData.county && (
-                                          <tr className="border-b border-gray-100">
-                                            <td className="px-4 py-2 bg-gray-50 text-sm font-medium text-gray-700">Location</td>
-                                            <td className="px-4 py-2 text-sm text-gray-900">
-                                              {[displayData.county, displayData.town, displayData.estate, displayData.houseNumber].filter(Boolean).join(', ')}
-                                            </td>
-                                          </tr>
-                                        )}
-                                      </>
-                                    );
-                                  })()}
-                                </tbody>
-                              </table>
-                              <p className="text-[11px] text-orange-700 bg-orange-50 px-4 py-2 italic font-medium">
-                                {localStorage.getItem('marketing_mode') === 'true'
-                                  ? "Customer found! You can still refine their details below if needed."
-                                  : "This is your saved address. Click \"Edit Address\" to modify if needed."}
-                              </p>
-                            </div>
-                          )}
-
-                        {/* Integrated Manual Entry for Marketing Mode or Guest (Consolidated) */}
-                        {(localStorage.getItem('marketing_mode') === 'true' || !user) && (
-                          <div className="mt-4 space-y-4 bg-orange-50/30 p-4 rounded-lg border border-orange-100 mb-6">
-                            <div className="flex justify-between items-center">
-                              <h3 className="text-sm font-bold text-orange-800 uppercase tracking-wider">
-                                {!user ? 'Guest Contact Details' : (isLookupUsed ? 'Refine Customer Details' : 'Manual Customer Details')}
-                              </h3>
-                              {(formData.customerName || formData.customerPhone || formData.customerAddress) && (
-                                <button
-                                  type="button"
-                                  onClick={handleResetCustomerDetails}
-                                  className="text-[10px] font-bold text-orange-600 hover:text-orange-800 underline underline-offset-2"
-                                >
-                                  Clear All
-                                </button>
-                              )}
-                            </div>
-                            <p className="text-xs font-medium text-gray-500 italic">
-                              {isLookupUsed ? 'Details auto-filled from lookup. Edit below if needed.' : (formData.customerName || formData.customerPhone || formData.customerAddress) ? 'Lookup disabled (manual entry started)' : 'Fill details below or use lookup above'}
-                            </p>
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                              <div>
-                                <label className="block text-xs font-medium text-gray-700 mb-1">Customer Full Name *</label>
-                                <input
-                                  type="text"
-                                  name="customerName"
-                                  value={formData.customerName}
-                                  onChange={handleInputChange}
-                                  placeholder="Full name"
-                                  className="w-full border border-gray-300 rounded-md px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-orange-500 bg-white"
-                                  required={(localStorage.getItem('marketing_mode') === 'true' || !user)}
-                                />
                               </div>
-                              <div>
-                                <label className="block text-xs font-medium text-gray-700 mb-1">Customer Phone Number *</label>
-                                <input
-                                  type="tel"
-                                  name="customerPhone"
-                                  value={formData.customerPhone}
-                                  onInput={(e) => e.target.value = formatKenyanPhoneInput(e.target.value)}
-                                  onChange={handleInputChange}
-                                  placeholder="e.g., 0712345678, 0123456789, or +254712345678"
-                                  className="w-full border border-gray-300 rounded-md px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-orange-500 bg-white"
-                                  required={(localStorage.getItem('marketing_mode') === 'true' || !user)}
-                                />
-                              </div>
-                            </div>
+                            )}
 
-                            {/* Guest OTP Verification UI */}
-                            {!user && localStorage.getItem('marketing_mode') !== 'true' && (
-                              <div className="mt-4 p-4 bg-white rounded-lg border-2 border-orange-400 shadow-lg animate-pulse-subtle">
-                                {!isGuestVerified ? (
-                                  <div className="space-y-4">
-                                    <div className="flex items-center justify-between">
-                                      <div className="flex items-center gap-2">
-                                        <div className="w-2 h-2 rounded-full bg-orange-500 animate-ping"></div>
-                                        <label className="text-[11px] font-black text-orange-800 uppercase tracking-wider">Phone Verification Required</label>
+                            {/* Case 2: STK Push (Express) */}
+                            {selectedPaymentMethodObj.code === 'stk_push' && (
+                              <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-4 space-y-3">
+                                <div className="flex items-center gap-2.5">
+                                  <span className="w-8 h-8 bg-emerald-600 text-white rounded-lg flex items-center justify-center font-bold text-xs">STK</span>
+                                  <div>
+                                    <h4 className="font-bold text-emerald-950 text-sm">Instant M-Pesa STK Prompt</h4>
+                                    <p className="text-xs text-emerald-800">An automatic PIN prompt will be sent directly to your phone when placing the order.</p>
+                                  </div>
+                                </div>
+                                <div className="bg-white p-3.5 rounded-xl border border-emerald-200 space-y-2">
+                                  <label className="block text-xs font-semibold text-gray-700">M-Pesa Phone Number</label>
+                                  <input
+                                    type="tel"
+                                    value={formData.customerPhone}
+                                    onChange={(e) => setFormData(prev => ({ ...prev, customerPhone: e.target.value }))}
+                                    placeholder="07XXXXXXXX or 01XXXXXXXX"
+                                    className="w-full px-3.5 py-2 border border-gray-200 rounded-xl text-sm font-mono focus:ring-2 focus:ring-emerald-500"
+                                  />
+                                  <p className="text-[11px] text-gray-600">
+                                    Ensure this phone is unlocked. When you click <strong>Place Order</strong>, you will enter your PIN to pay <strong className="text-gray-900">KES {Number(finalPayableTotal).toLocaleString()}</strong> to <strong className="text-emerald-800">{selectedPaymentMethodObj.accountName || 'COMRADES360'}</strong>.
+                                  </p>
+                                </div>
+                              </div>
+                            )}
+
+                            {/* Case 3: Stored-Value Voucher */}
+                            {selectedPaymentMethodObj.code === 'voucher' && (
+                              <div className="bg-amber-50/70 border border-amber-200 rounded-xl p-4 space-y-3">
+                                <div className="flex items-center justify-between">
+                                  <div className="flex items-center gap-2.5">
+                                    <span className="w-8 h-8 bg-amber-500 text-white rounded-lg flex items-center justify-center font-bold text-sm">🎟️</span>
+                                    <div>
+                                      <h4 className="font-bold text-amber-950 text-sm">Stored-Value Voucher Payment</h4>
+                                      <p className="text-xs text-amber-800">Redeem stored credit from your Comrades360 voucher.</p>
+                                    </div>
+                                  </div>
+                                  <a
+                                    href="/vouchers"
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="text-xs font-semibold text-emerald-700 hover:underline"
+                                  >
+                                    Buy Voucher & Save
+                                  </a>
+                                </div>
+
+                                {appliedVoucher ? (
+                                  <div className="p-3.5 rounded-xl bg-white border border-emerald-300 shadow-xs space-y-1.5">
+                                    <div className="flex justify-between items-center">
+                                      <span className="text-xs font-bold text-emerald-900 flex items-center gap-1.5">
+                                        <span>✅</span>
+                                        <span>Voucher Applied: <strong className="font-mono text-emerald-950">{appliedVoucher.code}</strong></span>
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setAppliedVoucher(null);
+                                          setVoucherCodeInput('');
+                                          setVoucherOtpSent(false);
+                                          setVoucherOtpCode('');
+                                          sessionStorage.removeItem('verifiedAppliedVoucher');
+                                          sessionStorage.removeItem('autoApplyVoucher');
+                                          sessionStorage.removeItem('pendingVoucherCode');
+                                        }}
+                                        className="text-xs text-red-600 hover:text-red-700 font-semibold underline"
+                                      >
+                                        Change / Remove
+                                      </button>
+                                    </div>
+                                    <div className="flex justify-between text-xs text-gray-700 pt-1">
+                                      <span>Amount Deducted from Voucher:</span>
+                                      <strong className="text-emerald-700 font-mono">KES {Number(voucherCoverageAmount).toLocaleString()}</strong>
+                                    </div>
+                                    <div className="flex justify-between text-xs text-gray-700">
+                                      <span>Remaining Voucher Balance:</span>
+                                      <strong className="font-mono">KES {Number(appliedVoucher.remainingBalance || 0).toLocaleString()}</strong>
+                                    </div>
+                                    {finalPayableTotal === 0 ? (
+                                      <p className="text-xs font-bold text-emerald-800 pt-1 border-t border-emerald-100">
+                                        ✨ This order is 100% covered by your voucher! No extra payment required.
+                                      </p>
+                                    ) : (
+                                      <p className="text-xs text-amber-800 pt-1 border-t border-amber-100">
+                                        Remaining balance: <strong>KES {Number(finalPayableTotal).toLocaleString()}</strong>.
+                                      </p>
+                                    )}
+                                  </div>
+                                ) : applyingVoucher && !voucherOtpSent ? (
+                                  <div className="p-4 rounded-xl bg-white border border-emerald-300 shadow-xs flex items-center gap-2.5 text-xs text-emerald-800 font-semibold">
+                                    <span className="inline-block w-4 h-4 border-2 border-emerald-200 border-t-emerald-600 rounded-full animate-spin shrink-0" />
+                                    <span>Sending ownership verification code for <span className="font-mono font-bold">{pendingVoucherCode || voucherCodeInput}</span>...</span>
+                                  </div>
+                                ) : voucherOtpSent ? (
+                                  <div className="p-4 rounded-xl bg-white border border-emerald-300 shadow-xs space-y-3 animate-in fade-in slide-in-from-top-1">
+                                    <div className="flex items-start justify-between">
+                                      <div>
+                                        <h4 className="text-xs font-black text-emerald-900 uppercase tracking-wider flex items-center gap-1.5">
+                                          <span>🔐</span>
+                                          <span>Voucher Ownership Verification</span>
+                                        </h4>
+                                        <p className="text-xs text-emerald-800 mt-1 leading-relaxed">
+                                          A 6-digit code was sent to <span className="font-bold font-mono text-emerald-950">{voucherMaskedPhone}</span> (phone linked to voucher <span className="font-bold font-mono">{pendingVoucherCode || voucherCodeInput}</span>) via <span className="font-bold">{voucherOtpMethod === 'whatsapp' ? 'WhatsApp' : 'SMS'}</span>.
+                                        </p>
                                       </div>
-                                      {otpSent && (
-                                        <button
-                                          type="button"
-                                          onClick={handleRequestGuestOtp}
-                                          disabled={isSendingOtp}
-                                          className="text-[10px] text-blue-600 font-bold hover:underline"
-                                        >
-                                          Resend Code
-                                        </button>
-                                      )}
+                                      <button
+                                        type="button"
+                                        onClick={handleCancelVoucherOtp}
+                                        className="text-gray-400 hover:text-gray-600 text-xs font-bold px-1"
+                                        title="Cancel"
+                                      >
+                                        ✕
+                                      </button>
                                     </div>
 
-                                    <p className="text-[10px] text-gray-600 font-medium leading-relaxed">
-                                      To ensure secure delivery and prevent fraudulent orders, guest customers must verify their phone number.
-                                    </p>
-
-                                    {!otpSent ? (
-                                      <div className="space-y-3">
-                                        <div className="flex gap-2 p-1 bg-gray-100 rounded-lg">
-                                          <button
-                                            type="button"
-                                            onClick={() => setVerificationMethod('sms')}
-                                            className={`flex-1 py-1.5 px-3 rounded-md text-[10px] font-bold uppercase transition-all ${verificationMethod === 'sms' ? 'bg-white text-blue-600 shadow-sm' : 'text-gray-500 hover:bg-gray-200'
-                                              }`}
-                                          >
-                                            SMS
-                                          </button>
-                                          <button
-                                            type="button"
-                                            onClick={() => setVerificationMethod('whatsapp')}
-                                            className={`flex-1 py-1.5 px-3 rounded-md text-[10px] font-bold uppercase transition-all ${verificationMethod === 'whatsapp' ? 'bg-white text-green-600 shadow-sm' : 'text-gray-500 hover:bg-gray-200'
-                                              }`}
-                                          >
-                                            WhatsApp
-                                          </button>
-                                        </div>
+                                    <div className="space-y-3">
+                                      <div className="flex gap-2">
+                                        <input
+                                          type="text"
+                                          inputMode="numeric"
+                                          maxLength={6}
+                                          autoFocus
+                                          placeholder="Enter 6-digit code"
+                                          value={voucherOtpCode}
+                                          onChange={(e) => setVoucherOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                                          onKeyDown={(e) => {
+                                            if (e.key === 'Enter') {
+                                              e.preventDefault();
+                                              handleVerifyVoucherOtp(e);
+                                            }
+                                          }}
+                                          className="flex-1 px-3 py-2 border-2 border-emerald-400 rounded-lg text-center font-mono font-black text-base tracking-widest focus:ring-2 focus:ring-emerald-500 outline-none bg-white"
+                                          disabled={isVerifyingVoucherOtp}
+                                        />
                                         <button
                                           type="button"
-                                          id="request-otp-btn"
-                                          onClick={handleRequestGuestOtp}
-                                          disabled={isSendingOtp || !formData.customerPhone}
-                                          className={`w-full py-3 text-white rounded-md font-black text-xs shadow-md disabled:opacity-50 transition-all flex items-center justify-center gap-2 uppercase tracking-widest ${verificationMethod === 'whatsapp' ? 'bg-green-600 hover:bg-green-700 hover:shadow-green-200' : 'bg-orange-600 hover:bg-orange-700 hover:shadow-orange-200'
-                                            }`}
+                                          onClick={handleVerifyVoucherOtp}
+                                          disabled={!voucherOtpCode || voucherOtpCode.length < 4 || isVerifyingVoucherOtp}
+                                          className="px-4 py-2 bg-emerald-600 text-white rounded-lg text-xs font-bold hover:bg-emerald-700 disabled:opacity-50 whitespace-nowrap shadow-sm flex items-center gap-1.5"
                                         >
-                                          {isSendingOtp ? <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" /> : null}
-                                          Verify My Number
+                                          {isVerifyingVoucherOtp ? (
+                                            <>
+                                              <span className="animate-spin">⏳</span>
+                                              <span>Verifying...</span>
+                                            </>
+                                          ) : (
+                                            'Verify & Apply'
+                                          )}
                                         </button>
                                       </div>
-                                    ) : (
-                                      <div className="space-y-3">
-                                        <div className="bg-blue-50 p-3 rounded text-[11px] text-blue-800 leading-relaxed border border-blue-100">
-                                          We've sent a 6-digit code to <strong>{formData.customerPhone}</strong>. Please enter it below.
-                                        </div>
-                                        <div className="flex gap-2">
-                                          <input
-                                            type="text"
-                                            value={otpCode}
-                                            onChange={(e) => setOtpCode(e.target.value)}
-                                            placeholder="000000"
-                                            maxLength={6}
-                                            className="flex-1 border-2 border-orange-200 rounded-md px-3 py-2 text-center font-black text-lg tracking-[0.5em] focus:border-orange-500 focus:ring-0 transition-colors placeholder:tracking-normal placeholder:font-normal placeholder:text-gray-300"
-                                          />
+
+                                      {voucherOtpError && (
+                                        <p className="text-xs text-red-600 font-semibold bg-red-50 p-2 rounded border border-red-200">
+                                          {voucherOtpError}
+                                        </p>
+                                      )}
+
+                                      <div className="flex items-center justify-between text-xs text-gray-600 pt-1 border-t border-emerald-100">
+                                        <div className="flex items-center gap-2">
+                                          <span>Didn't get code?</span>
                                           <button
                                             type="button"
-                                            onClick={handleVerifyGuestOtp}
-                                            disabled={isVerifyingOtp || otpCode.length < 4}
-                                            className="px-6 py-2 bg-green-600 text-white rounded-md font-black text-xs hover:bg-green-700 disabled:opacity-50 transition-all flex items-center justify-center min-w-[100px] uppercase tracking-widest shadow-md"
+                                            onClick={() => handleApplyVoucher(pendingVoucherCode || voucherCodeInput, voucherOtpMethod)}
+                                            disabled={voucherCooldown > 0 || applyingVoucher}
+                                            className="text-emerald-700 font-bold hover:underline disabled:text-gray-400 disabled:no-underline"
                                           >
-                                            {isVerifyingOtp ? <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" /> : 'Confirm'}
+                                            {voucherCooldown > 0 ? `Resend (${voucherCooldown}s)` : 'Resend Code'}
                                           </button>
+                                        </div>
+
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            const nextMethod = voucherOtpMethod === 'whatsapp' ? 'sms' : 'whatsapp';
+                                            handleApplyVoucher(pendingVoucherCode || voucherCodeInput, nextMethod);
+                                          }}
+                                          disabled={applyingVoucher}
+                                          className="text-xs text-gray-500 hover:text-emerald-700 underline font-medium"
+                                        >
+                                          {voucherOtpMethod === 'whatsapp' ? 'Send via SMS instead' : 'Send via WhatsApp instead'}
+                                        </button>
+                                      </div>
+                                    </div>
+                                  </div>
+                                ) : (
+                                  <div className="space-y-3">
+                                    {userVouchers.length > 0 && !voucherOtpSent && (
+                                      <div className="p-3 rounded-xl bg-white border border-amber-200 space-y-2">
+                                        <p className="text-xs font-bold text-gray-800">
+                                          Select one of your active vouchers to pay:
+                                        </p>
+                                        <div className="space-y-1.5">
+                                          {userVouchers.map(uv => (
+                                            <div
+                                              key={uv.id}
+                                              className="flex items-center justify-between p-2.5 rounded-lg bg-amber-50/50 border border-amber-200 text-xs hover:border-amber-400 transition-colors"
+                                            >
+                                              <div>
+                                                <span className="font-mono font-bold text-emerald-900">{uv.code}</span>
+                                                <span className="text-gray-600 ml-2 font-medium">(Balance: KES {Number(uv.currentBalance).toLocaleString()})</span>
+                                              </div>
+                                              <button
+                                                type="button"
+                                                onClick={() => handleApplyVoucher(uv.code)}
+                                                disabled={applyingVoucher}
+                                                className="px-3.5 py-1 bg-emerald-600 text-white rounded-lg text-xs font-bold hover:bg-emerald-700 disabled:opacity-50 shadow-xs"
+                                              >
+                                                {applyingVoucher ? 'Applying...' : 'Use This Voucher'}
+                                              </button>
+                                            </div>
+                                          ))}
                                         </div>
                                       </div>
                                     )}
-                                    {otpError && <p className="text-[10px] text-red-600 font-bold bg-red-50 p-2 rounded border border-red-100">{otpError}</p>}
-                                  </div>
-                                ) : (
-                                  <div className="flex items-center gap-3 text-green-700 bg-green-50 p-3 rounded-lg border border-green-200">
-                                    <div className="w-8 h-8 bg-green-100 rounded-full flex items-center justify-center text-green-600 shrink-0">
-                                      <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="3" d="M5 13l4 4L19 7"></path>
-                                      </svg>
-                                    </div>
-                                    <div>
-                                      <p className="text-xs font-black uppercase tracking-tight">Number Verified</p>
-                                      <p className="text-[10px] opacity-80 font-medium">You can now proceed to place your order securely.</p>
+
+                                    <div className="bg-white p-3.5 rounded-xl border border-amber-200 space-y-2">
+                                      <label className="block text-xs font-semibold text-gray-700">
+                                        Enter Voucher Code (if not listed above)
+                                      </label>
+                                      <div className="flex gap-2">
+                                        <input
+                                          type="text"
+                                          className="flex-1 px-3 py-2 border rounded-lg text-sm uppercase font-mono focus:ring-2 focus:ring-emerald-500 outline-none"
+                                          placeholder="e.g. COM-XXXX-YYYY"
+                                          value={voucherCodeInput}
+                                          onChange={(e) => setVoucherCodeInput(e.target.value.toUpperCase())}
+                                          disabled={applyingVoucher || voucherOtpSent}
+                                        />
+                                        <button
+                                          type="button"
+                                          onClick={() => handleApplyVoucher()}
+                                          disabled={!voucherCodeInput || applyingVoucher}
+                                          className="px-4 py-2 bg-emerald-600 text-white rounded-lg text-xs font-bold hover:bg-emerald-700 disabled:opacity-50 whitespace-nowrap"
+                                        >
+                                          {applyingVoucher ? 'Sending...' : 'Apply Voucher'}
+                                        </button>
+                                      </div>
+                                      {voucherError && !voucherOtpSent && (
+                                        <p className="text-xs text-red-600 font-medium">{voucherError}</p>
+                                      )}
                                     </div>
                                   </div>
                                 )}
                               </div>
                             )}
-                            <div>
-                              <label className="block text-xs font-medium text-gray-700 mb-1">Customer Email (Optional)</label>
-                              <input
-                                type="email"
-                                name="customerEmail"
-                                value={formData.customerEmail}
-                                onChange={handleInputChange}
-                                placeholder="Email address"
-                                className="w-full border border-gray-300 rounded-md px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-orange-500 bg-white"
-                              />
-                            </div>
-                            <div>
-                              <label className="block text-xs font-medium text-gray-700 mb-1">Customer Delivery Address *</label>
-                              <textarea
-                                name="customerAddress"
-                                value={formData.customerAddress}
-                                onChange={handleInputChange}
-                                placeholder="Precise delivery details (Estate, House No, Town)"
-                                rows="2"
-                                className="w-full border border-gray-300 rounded-md px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-orange-500 bg-white"
-                                required={(localStorage.getItem('marketing_mode') === 'true' || !user)}
-                              />
-                            </div>
-                          </div>
-                        )}
 
-                        {localStorage.getItem('marketing_mode') !== 'true' && user && (
-                          formData.isEditingAddress ? (
-                            <div className="space-y-4">
-                              {/* Basic info (read-only) */}
-                              {userProfile?.name && (
-                                <div>
-                                  <label className="block text-sm font-medium text-gray-700 mb-1">Name</label>
-                                  <input
-                                    type="text"
-                                    value={userProfile.name}
-                                    readOnly
-                                    className="w-full px-3 py-2 border border-gray-300 rounded-md bg-gray-50 text-gray-600"
-                                  />
-                                </div>
-                              )}
-                              {userProfile?.phone && (
-                                <div>
-                                  <label className="block text-sm font-medium text-gray-700 mb-1">Phone</label>
-                                  <input
-                                    type="tel"
-                                    value={userProfile.phone}
-                                    readOnly
-                                    className="w-full px-3 py-2 border border-gray-300 rounded-md bg-gray-50 text-gray-600"
-                                  />
-                                </div>
-                              )}
-                              {userProfile?.additionalPhone && (
-                                <div>
-                                  <label className="block text-sm font-medium text-gray-700 mb-1">Additional Phone</label>
-                                  <input
-                                    type="tel"
-                                    value={userProfile.additionalPhone}
-                                    readOnly
-                                    className="w-full px-3 py-2 border border-gray-300 rounded-md bg-gray-50 text-gray-600"
-                                  />
-                                </div>
-                              )}
-
-                              {/* Editable customer address fields */}
-                              <div>
-                                <label className="block text-sm font-medium text-gray-700 mb-1">County *</label>
-                                <select
-                                  value={formData.editedCounty}
-                                  onChange={(e) => setFormData(prev => ({ ...prev, editedCounty: e.target.value }))}
-                                  className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                                  required
-                                >
-                                  <option value="">Select County</option>
-                                  {[
-                                    'Baringo', 'Bomet', 'Bungoma', 'Busia', 'Elgeyo-Marakwet', 'Embu', 'Garissa', 'Homa Bay',
-                                    'Isiolo', 'Kajiado', 'Kakamega', 'Kericho', 'Kiambu', 'Kilifi', 'Kirinyaga', 'Kisii',
-                                    'Kisumu', 'Kitui', 'Kwale', 'Laikipia', 'Lamu', 'Machakos', 'Makueni', 'Mandera',
-                                    'Marsabit', 'Meru', 'Migori', 'Mombasa', 'Murang\'a', 'Nairobi City', 'Nakuru',
-                                    'Nandi', 'Narok', 'Nyamira', 'Nyandarua', 'Nyeri', 'Samburu', 'Siaya', 'Taita-Taveta',
-                                    'Tana River', 'Tharaka-Nithi', 'Trans Nzoia', 'Turkana', 'Uasin Gishu', 'Vihiga',
-                                    'Wajir', 'West Pokot'
-                                  ].map(county => (
-                                    <option key={county} value={county}>{county}</option>
-                                  ))}
-                                </select>
-                              </div>
-
-                              <div>
-                                <label className="block text-sm font-medium text-gray-700 mb-1">Town/City/Institution *</label>
-                                <input
-                                  type="text"
-                                  value={formData.editedTown}
-                                  onChange={(e) => setFormData(prev => ({ ...prev, editedTown: e.target.value }))}
-                                  className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                                  placeholder="Enter town, city, or institution name"
-                                  required
-                                />
-                              </div>
-
-                              <div>
-                                <label className="block text-sm font-medium text-gray-700 mb-1">Estate/Building/Hostel *</label>
-                                <input
-                                  type="text"
-                                  value={formData.editedEstate}
-                                  onChange={(e) => setFormData(prev => ({ ...prev, editedEstate: e.target.value }))}
-                                  className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                                  placeholder="Enter estate, building, or hostel name"
-                                  required
-                                />
-                              </div>
-
-                              <div>
-                                <label className="block text-sm font-medium text-gray-700 mb-1">House/Room Number (Optional)</label>
-                                <input
-                                  type="text"
-                                  value={formData.editedHouseNumber}
-                                  onChange={(e) => setFormData(prev => ({ ...prev, editedHouseNumber: e.target.value }))}
-                                  className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                                  placeholder="e.g. House 12, Room 4, or Door B"
-                                />
-                              </div>
-
-                              {/* Save Button */}
-                              <div className="flex justify-end pt-4 border-t">
-                                <button
-                                  type="button"
-                                  disabled={isSavingAddress}
-                                  onClick={async () => {
-                                    try {
-                                      setIsSavingAddress(true);
-                                      const addressData = {
-                                        county: formData.editedCounty,
-                                        town: formData.editedTown,
-                                        estate: formData.editedEstate,
-                                        houseNumber: formData.editedHouseNumber
-                                      };
-
-                                      await userService.updateAddress(addressData);
-
-                                      // Update local user profile state
-                                      setUserProfile(prev => ({
-                                        ...prev,
-                                        county: formData.editedCounty,
-                                        town: formData.editedTown,
-                                        estate: formData.editedEstate,
-                                        houseNumber: formData.editedHouseNumber
-                                      }));
-
-                                      // Update delivery address
-                                      const addressParts = [
-                                        userProfile?.name,
-                                        userProfile?.phone,
-                                        userProfile?.additionalPhone,
-                                        formData.editedCounty,
-                                        formData.editedTown,
-                                        formData.editedEstate,
-                                        formData.editedHouseNumber
-                                      ].filter(Boolean);
-
-                                      setFormData(prev => ({
-                                        ...prev,
-                                        deliveryAddress: addressParts.join(', '),
-                                        isEditingAddress: false // Automatically close edit mode on success
-                                      }));
-
-                                      showAlert('Address saved successfully!', 'success');
-                                    } catch (error) {
-                                      console.error('Error saving address:', error);
-                                      showAlert('Failed to save address. Please try again.', 'error');
-                                    } finally {
-                                      setIsSavingAddress(false);
-                                    }
-                                  }}
-                                  className="px-6 py-2 bg-blue-600 text-white rounded-md hover:bg-blue-700 transition-colors font-medium disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"
-                                >
-                                  {isSavingAddress && <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />}
-                                  <span>{isSavingAddress ? 'Saving...' : 'Save Address'}</span>
-                                </button>
-                              </div>
-                            </div>
-                          ) : (
-                            <div className="relative">
-                              <textarea
-                                name="deliveryAddress"
-                                value={formData.deliveryAddress}
-                                placeholder="No delivery address set. Please use the 'Edit Address' button."
-                                className="w-full border border-gray-200 rounded-md px-3 py-2 bg-gray-50 text-gray-700 focus:outline-none cursor-not-allowed"
-                                rows="3"
-                                required={formData.deliveryMethod === 'home_delivery'}
-                                readOnly
-                              />
-                              {!formData.deliveryAddress.trim() && (
-                                <div className="absolute inset-0 flex items-center justify-center bg-white/50 rounded-md">
-                                  <button
-                                    type="button"
-                                    onClick={() => setFormData(prev => ({ ...prev, isEditingAddress: true }))}
-                                    className="px-4 py-2 bg-blue-600 text-white text-sm font-medium rounded-md shadow-sm hover:bg-blue-700 transition-colors"
-                                  >
-                                    + Set Delivery Address
-                                  </button>
-                                </div>
-                              )}
-                            </div>
-                          )
-                        )}
-                      </div>
-                    )}
-
-                    {/* Contact & Phone Verification Section for Logged-in Users (only if phone is missing or unverified) */}
-                    {user && !userHasVerifiedPhone && localStorage.getItem('marketing_mode') !== 'true' && (
-                      <div
-                        id="checkout-phone-verification-section"
-                        className="bg-white md:rounded-lg shadow-sm border-2 border-orange-400 p-4 md:p-6 mt-6 transition-all animate-in fade-in slide-in-from-top-2"
-                      >
-                        <div className="flex items-start gap-3 mb-4">
-                          <div className="w-9 h-9 rounded-full bg-orange-100 flex items-center justify-center text-orange-600 shrink-0 mt-0.5">
-                            <FaPhone className="text-base" />
-                          </div>
-                          <div>
-                            <div className="flex items-center gap-2">
-                              <h3 className="text-sm font-bold text-gray-900 uppercase tracking-wide">
-                                Phone Number Required
-                              </h3>
-                              <span className="text-[10px] bg-orange-100 text-orange-800 font-bold px-2 py-0.5 rounded-full uppercase">
-                                Required
-                              </span>
-                            </div>
-                            <p className="text-xs text-gray-600 mt-1">
-                              To receive real-time delivery tracking and dispatch updates, please add and verify your phone number.
-                            </p>
-                          </div>
-                        </div>
-                        <PhoneVerification
-                          mode="authenticated"
-                          currentPhone={userProfile?.phone || user?.phone || ''}
-                          onVerified={async (verifiedPhone) => {
-                            try {
-                              const updated = await userService.getProfile();
-                              setUserProfile(updated);
-                              setFormData(prev => ({
-                                ...prev,
-                                customerPhone: verifiedPhone || updated?.phone || prev.customerPhone
-                              }));
-                            } catch (e) {
-                              console.error('Failed to refresh profile after verification:', e);
-                            }
-                          }}
-                        />
-                      </div>
-                    )}
-
-                    {/* Pickup Station Guest Contact Details (if guest selected pick_station) */}
-                    {!user && localStorage.getItem('marketing_mode') !== 'true' && formData.deliveryMethod === 'pick_station' && (
-                      <div className="bg-white md:rounded-lg shadow-sm border-0 md:border border-gray-100 p-4 md:p-6 mt-6 transition-all animate-in fade-in slide-in-from-top-2">
-                        <h3 className="text-sm font-bold text-gray-800 uppercase tracking-wider mb-2">
-                          Pickup Contact Details
-                        </h3>
-                        <p className="text-xs text-gray-500 mb-4">
-                          Enter the name and phone number of the person collecting this package from the pickup station.
-                        </p>
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
-                          <div>
-                            <label className="block text-xs font-medium text-gray-700 mb-1">Collector Name *</label>
-                            <input
-                              type="text"
-                              name="customerName"
-                              value={formData.customerName}
-                              onChange={handleInputChange}
-                              placeholder="Full name"
-                              className="w-full border border-gray-300 rounded-md px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-orange-500 bg-white"
-                              required
-                            />
-                          </div>
-                          <div>
-                            <label className="block text-xs font-medium text-gray-700 mb-1">Collector Phone Number *</label>
-                            <input
-                              type="tel"
-                              name="customerPhone"
-                              value={formData.customerPhone}
-                              onInput={(e) => e.target.value = formatKenyanPhoneInput(e.target.value)}
-                              onChange={handleInputChange}
-                              placeholder="e.g., 0712345678 or +254712345678"
-                              className="w-full border border-gray-300 rounded-md px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-orange-500 bg-white"
-                              required
-                            />
-                          </div>
-                        </div>
-                        {/* Phone already verified via main guest form above */}
-                        {isGuestVerified && (
-                          <div className="flex items-center gap-2 text-green-700 p-2 bg-green-50 rounded-lg border border-green-200">
-                            <FaCheckCircle className="text-green-600" />
-                            <span className="text-xs font-bold uppercase tracking-tight">Phone Verified</span>
-                          </div>
-                        )}
-                      </div>
-                    )}
-
-                    {/* Promo Code UI */}
-                    <div className="bg-white md:rounded-lg shadow-sm border-0 md:border border-gray-100 p-4 md:p-6 mt-6 transition-all animate-in fade-in slide-in-from-top-2">
-                      <h3 className="text-sm font-bold text-gray-700 uppercase tracking-wider mb-3">Promo Code</h3>
-                      <div className="flex space-x-2">
-                        <input
-                          type="text"
-                          className="flex-1 w-full px-3 py-2 border rounded text-sm uppercase focus:ring-2 focus:ring-orange-500 outline-none"
-                          placeholder="Enter promo code"
-                          value={promoCodeInput}
-                          onChange={(e) => setPromoCodeInput(e.target.value.toUpperCase())}
-                          disabled={appliedPromo || applyingPromo}
-                        />
-                        {!appliedPromo ? (
-                          <button
-                            type="button"
-                            onClick={handleApplyPromo}
-                            disabled={!promoCodeInput || applyingPromo}
-                            className="px-6 py-2 bg-blue-600 text-white rounded text-sm font-bold hover:bg-blue-700 disabled:opacity-50"
-                          >
-                            {applyingPromo ? 'Applying...' : 'Apply'}
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setAppliedPromo(null);
-                              setPromoCodeInput('');
-                            }}
-                            className="px-6 py-2 bg-red-600 text-white rounded text-sm font-bold hover:bg-red-700"
-                          >
-                            Remove
-                          </button>
-                        )}
-                      </div>
-                      {promoError && (
-                        <p className="text-xs text-red-500 mt-2 font-medium">
-                          {promoError}
-                        </p>
-                      )}
-                    </div>
-
-                    {/* Special Instructions for Fast Food */}
-                    {isFastFoodScope && (
-                      <div className="bg-white md:rounded-lg shadow-sm border-0 md:border border-gray-100 p-4 md:p-6 mt-6 transition-all animate-in fade-in slide-in-from-top-2">
-                        <h3 className="text-sm font-bold text-gray-700 uppercase tracking-wider mb-3">
-                          Special Prep Instructions
-                        </h3>
-                        <div className="p-3 bg-blue-50 border-l-4 border-blue-500 rounded mb-3">
-                          <p className="text-xs text-blue-800">
-                            <strong>💡 Tip:</strong> Any specific prep notes? e.g., "less salt", "no onions", "extra napkins", or "separate sauce".
-                          </p>
-                        </div>
-                        <textarea
-                          name="specialInstructions"
-                          value={formData.specialInstructions}
-                          onChange={handleInputChange}
-                          placeholder="Enter any special instructions for the kitchen or delivery agent..."
-                          rows="3"
-                          maxLength={280}
-                          className="w-full border border-gray-300 rounded-md px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all"
-                        />
-                        <div className="flex justify-between mt-1">
-                          <p className="text-[10px] text-gray-500">Visible to both the seller and delivery agent.</p>
-                          <p className="text-[10px] text-gray-400">{formData.specialInstructions?.length || 0}/280</p>
-                        </div>
-
-
-                      </div>
-                    )}
-
-                  </div>
-                </div>
-              </div>
-
-              {/* Column 3: Payment Method & Bottom Actions */}
-              <div className="space-y-6 order-3 lg:order-3">
-                <div className="bg-white md:rounded-lg shadow-sm border-0 md:border border-gray-100 p-4 md:p-6">
-                  <h2 className="text-xl font-semibold mb-4 text-gray-800">Payment Method</h2>
-                  {isOrderFullyCoveredByVoucher ? (
-                    <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-lg text-emerald-800 text-sm font-medium flex items-center gap-2">
-                      <span className="text-lg">✅</span>
-                      <span>This order is 100% covered by your voucher. No payment method required!</span>
-                    </div>
-                  ) : (
-                    <div className="space-y-6">
-                      {appliedVoucher && finalPayableTotal > 0 && (
-                        <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-300 text-xs text-emerald-950 space-y-1.5 shadow-sm">
-                          <div className="flex justify-between font-bold text-emerald-900">
-                            <span>🎟️ Voucher Applied ({appliedVoucher.code}):</span>
-                            <span className="text-emerald-700 font-mono">-KES {Number(voucherCoverageAmount).toLocaleString()}</span>
-                          </div>
-                          <div className="flex justify-between font-extrabold text-sm pt-1 border-t border-emerald-200">
-                            <span>Remaining Balance to Pay:</span>
-                            <span className="text-blue-900 font-mono">KES {Number(finalPayableTotal).toLocaleString()}</span>
-                          </div>
-                          <p className="text-[11px] text-emerald-800 pt-0.5 leading-relaxed">
-                            Please select how you want to pay the remaining <strong>KES {Number(finalPayableTotal).toLocaleString()}</strong>: either before delivery (Prepay via M-Pesa) or upon delivery (Cash / M-Pesa to the delivery rider).
-                          </p>
-                        </div>
-                      )}
-
-                      <div>
-                        <label className="block text-sm font-medium text-gray-700 mb-4">
-                          {appliedVoucher ? `Remaining Balance Payment Method (KES ${Number(finalPayableTotal).toLocaleString()}) *` : 'Payment Method *'}
-                        </label>
-
-                        {/* Dynamic Payment Method Selection */}
-                        {loadingPaymentMethods ? (
-                          <div className="p-6 text-center bg-gray-50 rounded-xl border border-gray-200 mb-6">
-                            <div className="inline-block animate-spin w-5 h-5 border-2 border-emerald-600 border-t-transparent rounded-full mb-2"></div>
-                            <p className="text-xs text-gray-500 font-medium">Checking available payment options...</p>
-                          </div>
-                        ) : availablePaymentMethods.length === 0 ? (
-                          <div className="p-4 bg-amber-50 border border-amber-200 rounded-lg text-amber-800 text-xs mb-6">
-                            No payment options are currently configured or active for this order. Please contact support.
-                          </div>
-                        ) : (
-                          <div className="space-y-4 mb-6">
-                            {/* Dynamic Grid of All Enabled Payment Methods */}
-                            <div className={`grid grid-cols-1 ${availablePaymentMethods.length > 1 ? 'sm:grid-cols-2' : ''} gap-3`}>
-                              {availablePaymentMethods.map((method) => {
-                                const isSelected = formData.paymentMethod === method.code;
-                                return (
-                                  <div
-                                    key={method.id || method.code}
-                                    onClick={() => setFormData(prev => ({
-                                      ...prev,
-                                      paymentMethod: method.code,
-                                      paymentSubMethod: method.code === 'cash_on_delivery' ? 'cash' : method.code
-                                    }))}
-                                    className={`relative p-4 border-2 rounded-xl cursor-pointer transition-all duration-200 ${isSelected
-                                      ? 'border-emerald-500 bg-emerald-50/70 ring-2 ring-emerald-200 shadow-xs'
-                                      : 'border-gray-200 hover:border-gray-300 hover:bg-gray-50'
-                                      }`}
-                                  >
-                                    <div className="flex items-start space-x-3">
-                                      <div className={`w-4 h-4 rounded-full border-2 mt-0.5 flex items-center justify-center shrink-0 ${isSelected ? 'border-emerald-600 bg-emerald-600' : 'border-gray-300'
-                                        }`}>
-                                        {isSelected && <div className="w-1.5 h-1.5 rounded-full bg-white"></div>}
-                                      </div>
-                                      <div className="flex-1 min-w-0">
-                                        <div className="flex items-center gap-2 flex-wrap">
-                                          <span className="font-bold text-gray-900 text-sm">{method.name}</span>
-                                          {method.badgeText && (
-                                            <span className="px-2 py-0.2 text-[10px] bg-amber-100 text-amber-800 font-semibold rounded-md">
-                                              {method.badgeText}
-                                            </span>
-                                          )}
-                                        </div>
-                                      </div>
-                                    </div>
-                                  </div>
-                                );
-                              })}
-                            </div>
-
-                            {/* Selected Method Details / Instructions Panel */}
-                            {selectedPaymentMethodObj && (
-                              <div className="mt-4">
-                                {/* Case 1: Cash on Delivery */}
-                                {selectedPaymentMethodObj.code === 'cash_on_delivery' && (
-                                  <div className="bg-green-50 border border-green-200 rounded-xl p-4">
-                                    <h4 className="font-semibold text-green-900 mb-3 text-xs uppercase tracking-wider">
-                                      Cash on Delivery Preferences
-                                    </h4>
-                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                                      <div
-                                        onClick={() => setFormData(prev => ({ ...prev, paymentSubMethod: 'cash' }))}
-                                        className={`p-3 border rounded-xl cursor-pointer transition-all ${formData.paymentSubMethod === 'cash' ? 'border-green-600 bg-white font-semibold shadow-xs' : 'border-gray-200 bg-white/50'
-                                          }`}
-                                      >
-                                        <span className="text-sm">💵 Cash to Delivery Agent</span>
-                                      </div>
-                                      <div
-                                        onClick={() => setFormData(prev => ({ ...prev, paymentSubMethod: 'mpesa' }))}
-                                        className={`p-3 border rounded-xl cursor-pointer transition-all ${formData.paymentSubMethod === 'mpesa' ? 'border-green-600 bg-white font-semibold shadow-xs' : 'border-gray-200 bg-white/50'
-                                          }`}
-                                      >
-                                        <span className="text-sm">📱 Mobile Money (Pay to Rider)</span>
-                                      </div>
-                                    </div>
-                                    {formData.paymentSubMethod === 'mpesa' && (
-                                      <div className="mt-4">
-                                        <MpesaManualInstructions
-                                          amount={finalPayableTotal}
-                                          tillNumber={selectedPaymentMethodObj.paybillOrTill || '174379'}
-                                          accountName={selectedPaymentMethodObj.accountName || 'COMRADES360'}
-                                          onScreenshotUpload={(url) => setFormData(prev => ({ ...prev, paymentProofUrl: url }))}
-                                        />
-                                      </div>
-                                    )}
-                                  </div>
-                                )}
-
-                                {/* Case 2: STK Push (Express) */}
-                                {selectedPaymentMethodObj.code === 'stk_push' && (
-                                  <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-4 space-y-3">
-                                    <div className="flex items-center gap-2.5">
-                                      <span className="w-8 h-8 bg-emerald-600 text-white rounded-lg flex items-center justify-center font-bold text-xs">STK</span>
-                                      <div>
-                                        <h4 className="font-bold text-emerald-950 text-sm">Instant M-Pesa STK Prompt</h4>
-                                        <p className="text-xs text-emerald-800">An automatic PIN prompt will be sent directly to your phone when placing the order.</p>
-                                      </div>
-                                    </div>
-                                    <div className="bg-white p-3.5 rounded-xl border border-emerald-200 space-y-2">
-                                      <label className="block text-xs font-semibold text-gray-700">M-Pesa Phone Number</label>
-                                      <input
-                                        type="tel"
-                                        value={formData.customerPhone}
-                                        onChange={(e) => setFormData(prev => ({ ...prev, customerPhone: e.target.value }))}
-                                        placeholder="07XXXXXXXX or 01XXXXXXXX"
-                                        className="w-full px-3.5 py-2 border border-gray-200 rounded-xl text-sm font-mono focus:ring-2 focus:ring-emerald-500"
-                                      />
-                                      <p className="text-[11px] text-gray-600">
-                                        Ensure this phone is unlocked. When you click <strong>Place Order</strong>, you will enter your PIN to pay <strong className="text-gray-900">KES {Number(finalPayableTotal).toLocaleString()}</strong> to <strong className="text-emerald-800">{selectedPaymentMethodObj.accountName || 'COMRADES360'}</strong>.
+                            {/* Case 4: Comrades360 Internal Wallet */}
+                            {selectedPaymentMethodObj.code === 'wallet' && (
+                              <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-4 space-y-3">
+                                <div className="flex items-center justify-between flex-wrap gap-2">
+                                  <div className="flex items-center gap-2.5">
+                                    <span className="w-8 h-8 bg-emerald-600 text-white rounded-lg flex items-center justify-center font-bold text-xs">👛</span>
+                                    <div>
+                                      <h4 className="font-bold text-emerald-950 text-sm">Comrades360 Internal Wallet</h4>
+                                      <p className="text-xs text-emerald-800">
+                                        Payment will be deducted directly from your spendable internal wallet balance.
                                       </p>
                                     </div>
                                   </div>
-                                )}
-
-                                {/* Case 3: Stored-Value Voucher */}
-                                {selectedPaymentMethodObj.code === 'voucher' && (
-                                  <div className="bg-amber-50/70 border border-amber-200 rounded-xl p-4 space-y-3">
-                                    <div className="flex items-center justify-between">
-                                      <div className="flex items-center gap-2.5">
-                                        <span className="w-8 h-8 bg-amber-500 text-white rounded-lg flex items-center justify-center font-bold text-sm">🎟️</span>
-                                        <div>
-                                          <h4 className="font-bold text-amber-950 text-sm">Stored-Value Voucher Payment</h4>
-                                          <p className="text-xs text-amber-800">Redeem stored credit from your Comrades360 voucher.</p>
-                                        </div>
-                                      </div>
-                                      <a
-                                        href="/vouchers"
-                                        target="_blank"
-                                        rel="noopener noreferrer"
-                                        className="text-xs font-semibold text-emerald-700 hover:underline"
-                                      >
-                                        Buy Voucher & Save
-                                      </a>
-                                    </div>
-
-                                    {appliedVoucher ? (
-                                      <div className="p-3.5 rounded-xl bg-white border border-emerald-300 shadow-xs space-y-1.5">
-                                        <div className="flex justify-between items-center">
-                                          <span className="text-xs font-bold text-emerald-900 flex items-center gap-1.5">
-                                            <span>✅</span>
-                                            <span>Voucher Applied: <strong className="font-mono text-emerald-950">{appliedVoucher.code}</strong></span>
-                                          </span>
-                                          <button
-                                            type="button"
-                                            onClick={() => {
-                                              setAppliedVoucher(null);
-                                              setVoucherCodeInput('');
-                                              setVoucherOtpSent(false);
-                                              setVoucherOtpCode('');
-                                            }}
-                                            className="text-xs text-red-600 hover:text-red-700 font-semibold underline"
-                                          >
-                                            Change / Remove
-                                          </button>
-                                        </div>
-                                        <div className="flex justify-between text-xs text-gray-700 pt-1">
-                                          <span>Amount Deducted from Voucher:</span>
-                                          <strong className="text-emerald-700 font-mono">KES {Number(voucherCoverageAmount).toLocaleString()}</strong>
-                                        </div>
-                                        <div className="flex justify-between text-xs text-gray-700">
-                                          <span>Remaining Voucher Balance:</span>
-                                          <strong className="font-mono">KES {Number(appliedVoucher.remainingBalance || 0).toLocaleString()}</strong>
-                                        </div>
-                                        {finalPayableTotal === 0 ? (
-                                          <p className="text-xs font-bold text-emerald-800 pt-1 border-t border-emerald-100">
-                                            ✨ This order is 100% covered by your voucher! No extra payment required.
-                                          </p>
-                                        ) : (
-                                          <p className="text-xs text-amber-800 pt-1 border-t border-amber-100">
-                                            Remaining balance: <strong>KES {Number(finalPayableTotal).toLocaleString()}</strong>.
-                                          </p>
-                                        )}
-                                      </div>
-                                    ) : voucherOtpSent ? (
-                                      <div className="p-4 rounded-xl bg-white border border-emerald-300 shadow-xs space-y-3 animate-in fade-in slide-in-from-top-1">
-                                        <div className="flex items-start justify-between">
-                                          <div>
-                                            <h4 className="text-xs font-black text-emerald-900 uppercase tracking-wider flex items-center gap-1.5">
-                                              <span>🔐</span>
-                                              <span>Voucher Ownership Verification</span>
-                                            </h4>
-                                            <p className="text-xs text-emerald-800 mt-1 leading-relaxed">
-                                              A 6-digit code was sent to <span className="font-bold font-mono text-emerald-950">{voucherMaskedPhone}</span> (phone linked to voucher <span className="font-bold font-mono">{pendingVoucherCode || voucherCodeInput}</span>) via <span className="font-bold">{voucherOtpMethod === 'whatsapp' ? 'WhatsApp' : 'SMS'}</span>.
-                                            </p>
-                                          </div>
-                                          <button
-                                            type="button"
-                                            onClick={handleCancelVoucherOtp}
-                                            className="text-gray-400 hover:text-gray-600 text-xs font-bold px-1"
-                                            title="Cancel"
-                                          >
-                                            ✕
-                                          </button>
-                                        </div>
-
-                                        <form onSubmit={handleVerifyVoucherOtp} className="space-y-3">
-                                          <div className="flex gap-2">
-                                            <input
-                                              type="text"
-                                              inputMode="numeric"
-                                              maxLength={6}
-                                              autoFocus
-                                              placeholder="Enter 6-digit code"
-                                              value={voucherOtpCode}
-                                              onChange={(e) => setVoucherOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                                              className="flex-1 px-3 py-2 border-2 border-emerald-400 rounded-lg text-center font-mono font-black text-base tracking-widest focus:ring-2 focus:ring-emerald-500 outline-none bg-white"
-                                              disabled={isVerifyingVoucherOtp}
-                                            />
-                                            <button
-                                              type="submit"
-                                              disabled={!voucherOtpCode || voucherOtpCode.length < 4 || isVerifyingVoucherOtp}
-                                              className="px-4 py-2 bg-emerald-600 text-white rounded-lg text-xs font-bold hover:bg-emerald-700 disabled:opacity-50 whitespace-nowrap shadow-sm flex items-center gap-1.5"
-                                            >
-                                              {isVerifyingVoucherOtp ? (
-                                                <>
-                                                  <span className="animate-spin">⏳</span>
-                                                  <span>Verifying...</span>
-                                                </>
-                                              ) : (
-                                                'Verify & Apply'
-                                              )}
-                                            </button>
-                                          </div>
-
-                                          {voucherOtpError && (
-                                            <p className="text-xs text-red-600 font-semibold bg-red-50 p-2 rounded border border-red-200">
-                                              {voucherOtpError}
-                                            </p>
-                                          )}
-
-                                          <div className="flex items-center justify-between text-xs text-gray-600 pt-1 border-t border-emerald-100">
-                                            <div className="flex items-center gap-2">
-                                              <span>Didn't get code?</span>
-                                              <button
-                                                type="button"
-                                                onClick={() => handleApplyVoucher(pendingVoucherCode || voucherCodeInput, voucherOtpMethod)}
-                                                disabled={voucherCooldown > 0 || applyingVoucher}
-                                                className="text-emerald-700 font-bold hover:underline disabled:text-gray-400 disabled:no-underline"
-                                              >
-                                                {voucherCooldown > 0 ? `Resend (${voucherCooldown}s)` : 'Resend Code'}
-                                              </button>
-                                            </div>
-
-                                            <button
-                                              type="button"
-                                              onClick={() => {
-                                                const nextMethod = voucherOtpMethod === 'whatsapp' ? 'sms' : 'whatsapp';
-                                                handleApplyVoucher(pendingVoucherCode || voucherCodeInput, nextMethod);
-                                              }}
-                                              disabled={applyingVoucher}
-                                              className="text-xs text-gray-500 hover:text-emerald-700 underline font-medium"
-                                            >
-                                              {voucherOtpMethod === 'whatsapp' ? 'Send via SMS instead' : 'Send via WhatsApp instead'}
-                                            </button>
-                                          </div>
-                                        </form>
-                                      </div>
-                                    ) : (
-                                      <div className="space-y-3">
-                                        {userVouchers.length > 0 && !voucherOtpSent && (
-                                          <div className="p-3 rounded-xl bg-white border border-amber-200 space-y-2">
-                                            <p className="text-xs font-bold text-gray-800">
-                                              Select one of your active vouchers to pay:
-                                            </p>
-                                            <div className="space-y-1.5">
-                                              {userVouchers.map(uv => (
-                                                <div
-                                                  key={uv.id}
-                                                  className="flex items-center justify-between p-2.5 rounded-lg bg-amber-50/50 border border-amber-200 text-xs hover:border-amber-400 transition-colors"
-                                                >
-                                                  <div>
-                                                    <span className="font-mono font-bold text-emerald-900">{uv.code}</span>
-                                                    <span className="text-gray-600 ml-2 font-medium">(Balance: KES {Number(uv.currentBalance).toLocaleString()})</span>
-                                                  </div>
-                                                  <button
-                                                    type="button"
-                                                    onClick={() => handleApplyVoucher(uv.code)}
-                                                    disabled={applyingVoucher}
-                                                    className="px-3.5 py-1 bg-emerald-600 text-white rounded-lg text-xs font-bold hover:bg-emerald-700 disabled:opacity-50 shadow-xs"
-                                                  >
-                                                    {applyingVoucher ? 'Applying...' : 'Use This Voucher'}
-                                                  </button>
-                                                </div>
-                                              ))}
-                                            </div>
-                                          </div>
-                                        )}
-
-                                        <div className="bg-white p-3.5 rounded-xl border border-amber-200 space-y-2">
-                                          <label className="block text-xs font-semibold text-gray-700">
-                                            Enter Voucher Code (if not listed above)
-                                          </label>
-                                          <div className="flex gap-2">
-                                            <input
-                                              type="text"
-                                              className="flex-1 px-3 py-2 border rounded-lg text-sm uppercase font-mono focus:ring-2 focus:ring-emerald-500 outline-none"
-                                              placeholder="e.g. COM-XXXX-YYYY"
-                                              value={voucherCodeInput}
-                                              onChange={(e) => setVoucherCodeInput(e.target.value.toUpperCase())}
-                                              disabled={applyingVoucher || voucherOtpSent}
-                                            />
-                                            <button
-                                              type="button"
-                                              onClick={() => handleApplyVoucher()}
-                                              disabled={!voucherCodeInput || applyingVoucher}
-                                              className="px-4 py-2 bg-emerald-600 text-white rounded-lg text-xs font-bold hover:bg-emerald-700 disabled:opacity-50 whitespace-nowrap"
-                                            >
-                                              {applyingVoucher ? 'Sending...' : 'Apply Voucher'}
-                                            </button>
-                                          </div>
-                                          {voucherError && !voucherOtpSent && (
-                                            <p className="text-xs text-red-600 font-medium">{voucherError}</p>
-                                          )}
-                                        </div>
-                                      </div>
-                                    )}
-                                  </div>
-                                )}
-
-                                {/* Case 4: Comrades360 Internal Wallet */}
-                                {selectedPaymentMethodObj.code === 'wallet' && (
-                                  <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-4 space-y-3">
-                                    <div className="flex items-center justify-between flex-wrap gap-2">
-                                      <div className="flex items-center gap-2.5">
-                                        <span className="w-8 h-8 bg-emerald-600 text-white rounded-lg flex items-center justify-center font-bold text-xs">👛</span>
-                                        <div>
-                                          <h4 className="font-bold text-emerald-950 text-sm">Comrades360 Internal Wallet</h4>
-                                          <p className="text-xs text-emerald-800">
-                                            Payment will be deducted directly from your spendable internal wallet balance.
-                                          </p>
-                                        </div>
-                                      </div>
-                                      {user && internalWalletBalance != null && (
-                                        <div className={`px-3 py-1.5 rounded-lg text-xs font-bold border ${internalWalletBalance >= finalPayableTotal
-                                          ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
-                                          : 'bg-red-50 text-red-700 border-red-200'
-                                          }`}>
-                                          Available Balance: KES {internalWalletBalance.toLocaleString()}
-                                        </div>
-                                      )}
-                                    </div>
-
-                                    {!user ? (
-                                      <div className="bg-amber-50 border border-amber-200 rounded-lg p-3 text-xs text-amber-900 flex items-center gap-2">
-                                        <span>⚠️</span>
-                                        <span>You are checking out as a guest. Please sign in to pay using your Comrades360 Internal Wallet.</span>
-                                      </div>
-                                    ) : loadingWalletBalance ? (
-                                      <div className="text-xs text-gray-500 py-1">Checking wallet balance...</div>
-                                    ) : internalWalletBalance != null && internalWalletBalance < finalPayableTotal ? (
-                                      <div className="bg-amber-50 border border-amber-200 rounded-lg p-3 text-xs text-amber-900 space-y-1">
-                                        <div className="flex items-center gap-1.5 font-semibold">
-                                          <span>⚠️</span>
-                                          <span>Insufficient Wallet Balance</span>
-                                        </div>
-                                        <p>
-                                          You need <strong>KES {Number(finalPayableTotal).toLocaleString()}</strong>, but your wallet balance is <strong>KES {Number(internalWalletBalance).toLocaleString()}</strong>.
-                                        </p>
-                                        <p className="pt-1 text-[11px] text-gray-600">
-                                          You can <a href="/customer/wallet" target="_blank" rel="noreferrer" className="text-emerald-700 font-bold underline">fund your wallet</a> via M-Pesa deposit or by transferring your seller/marketer/delivery earnings, or choose another payment method.
-                                        </p>
-                                      </div>
-                                    ) : (
-                                      <div className="bg-emerald-100/70 border border-emerald-300 rounded-lg p-3 text-xs text-emerald-900 flex items-center gap-2">
-                                        <span>✅</span>
-                                        <span>
-                                          Instant confirmation. <strong>KES {Number(finalPayableTotal).toLocaleString()}</strong> will be debited from your wallet immediately when you click <strong>Place Order</strong>.
-                                        </span>
-                                      </div>
-                                    )}
-                                  </div>
-                                )}
-
-                                {/* Case 5: Manual Verification Methods (Till, Paybill, Bank Transfer) */}
-                                {selectedPaymentMethodObj.code !== 'cash_on_delivery' &&
-                                  selectedPaymentMethodObj.code !== 'stk_push' &&
-                                  selectedPaymentMethodObj.code !== 'voucher' &&
-                                  selectedPaymentMethodObj.code !== 'wallet' && (
-                                    <div className="bg-blue-50 border border-blue-200 rounded-xl p-4">
-                                      <h4 className="font-semibold text-blue-900 mb-2 text-xs uppercase tracking-wider">
-                                        {selectedPaymentMethodObj.name} Instructions
-                                      </h4>
-                                      <MpesaManualInstructions
-                                        amount={finalPayableTotal}
-                                        tillNumber={selectedPaymentMethodObj.paybillOrTill}
-                                        accountNumber={selectedPaymentMethodObj.accountNumber}
-                                        accountName={selectedPaymentMethodObj.accountName}
-                                        instructions={selectedPaymentMethodObj.instructions}
-                                        required={selectedPaymentMethodObj.requireProofUpload ?? true}
-                                        onScreenshotUpload={(url) => {
-                                          setFormData(prev => ({ ...prev, paymentProofUrl: url }));
-                                          setPaymentCompleted(true);
-                                        }}
-                                      />
+                                  {user && internalWalletBalance != null && (
+                                    <div className={`px-3 py-1.5 rounded-lg text-xs font-bold border ${internalWalletBalance >= finalPayableTotal
+                                      ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
+                                      : 'bg-red-50 text-red-700 border-red-200'
+                                      }`}>
+                                      Available Balance: KES {internalWalletBalance.toLocaleString()}
                                     </div>
                                   )}
+                                </div>
+
+                                {!user ? (
+                                  <div className="bg-amber-50 border border-amber-200 rounded-lg p-3 text-xs text-amber-900 flex items-center gap-2">
+                                    <span>⚠️</span>
+                                    <span>You are checking out as a guest. Please sign in to pay using your Comrades360 Internal Wallet.</span>
+                                  </div>
+                                ) : loadingWalletBalance ? (
+                                  <div className="text-xs text-gray-500 py-1">Checking wallet balance...</div>
+                                ) : internalWalletBalance != null && internalWalletBalance < finalPayableTotal ? (
+                                  <div className="bg-amber-50 border border-amber-200 rounded-lg p-3 text-xs text-amber-900 space-y-1">
+                                    <div className="flex items-center gap-1.5 font-semibold">
+                                      <span>⚠️</span>
+                                      <span>Insufficient Wallet Balance</span>
+                                    </div>
+                                    <p>
+                                      You need <strong>KES {Number(finalPayableTotal).toLocaleString()}</strong>, but your wallet balance is <strong>KES {Number(internalWalletBalance).toLocaleString()}</strong>.
+                                    </p>
+                                    <p className="pt-1 text-[11px] text-gray-600">
+                                      You can <a href="/customer/wallet" target="_blank" rel="noreferrer" className="text-emerald-700 font-bold underline">fund your wallet</a> via M-Pesa deposit or by transferring your seller/marketer/delivery earnings, or choose another payment method.
+                                    </p>
+                                  </div>
+                                ) : (
+                                  <div className="bg-emerald-100/70 border border-emerald-300 rounded-lg p-3 text-xs text-emerald-900 flex items-center gap-2">
+                                    <span>✅</span>
+                                    <span>
+                                      Instant confirmation. <strong>KES {Number(finalPayableTotal).toLocaleString()}</strong> will be debited from your wallet immediately when you click <strong>Place Order</strong>.
+                                    </span>
+                                  </div>
+                                )}
                               </div>
                             )}
+
+                            {/* Case 5: Manual Verification Methods (Till, Paybill, Bank Transfer) */}
+                            {selectedPaymentMethodObj.code !== 'cash_on_delivery' &&
+                              selectedPaymentMethodObj.code !== 'stk_push' &&
+                              selectedPaymentMethodObj.code !== 'voucher' &&
+                              selectedPaymentMethodObj.code !== 'wallet' && (
+                                <div className="bg-blue-50 border border-blue-200 rounded-xl p-4">
+                                  <h4 className="font-semibold text-blue-900 mb-2 text-xs uppercase tracking-wider">
+                                    {selectedPaymentMethodObj.name} Instructions
+                                  </h4>
+                                  <MpesaManualInstructions
+                                    amount={finalPayableTotal}
+                                    tillNumber={selectedPaymentMethodObj.paybillOrTill}
+                                    accountNumber={selectedPaymentMethodObj.accountNumber}
+                                    accountName={selectedPaymentMethodObj.accountName}
+                                    instructions={selectedPaymentMethodObj.instructions}
+                                    required={selectedPaymentMethodObj.requireProofUpload ?? true}
+                                    onScreenshotUpload={(url) => {
+                                      setFormData(prev => ({ ...prev, paymentProofUrl: url }));
+                                      setPaymentCompleted(true);
+                                    }}
+                                  />
+                                </div>
+                              )}
                           </div>
                         )}
                       </div>
-
-                      {/* Mobile Money Input Section */}
-                    </div>
-                  )}
-                </div>
-
-                {/* Bottom Actions: Referral & Submit */}
-                <div className="bg-orange-50 md:rounded-lg shadow-sm border border-orange-100 p-4 md:p-6 space-y-4">
-                  <div>
-                    <label className="block text-sm font-medium text-orange-800 mb-1">Referral Code (Optional)</label>
-                    <div className="relative">
-                      <input
-                        type="text"
-                        name="referralCode"
-                        value={formData.referralCode}
-                        onChange={handleInputChange}
-                        readOnly={isReferralLocked || localStorage.getItem('marketing_mode') === 'true'}
-                        placeholder={(isReferralLocked || localStorage.getItem('marketing_mode') === 'true') ? "Referral code locked" : "Enter code..."}
-                        className={`w-full border border-orange-200 rounded-md px-3 py-2 text-sm focus:ring-2 focus:ring-orange-500 transition-colors ${(isReferralLocked || localStorage.getItem('marketing_mode') === 'true') ? 'bg-gray-50 text-gray-500 cursor-not-allowed' : 'bg-white'
-                          }`}
-                      />
-                      {(isReferralLocked || localStorage.getItem('marketing_mode') === 'true') && formData.referralCode && (
-                        <div className="absolute inset-y-0 right-3 flex items-center pointer-events-none">
-                          <span className="text-[10px] uppercase font-black tracking-widest text-orange-400">Locked</span>
-                        </div>
-                      )}
-                    </div>
+                    )}
                   </div>
 
-                  {user && !userHasVerifiedPhone && (
-                    <div
-                      onClick={() => {
-                        const phoneSection = document.getElementById('checkout-phone-verification-section');
-                        if (phoneSection) phoneSection.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                      }}
-                      className="mb-3 p-3 bg-orange-50 border border-orange-200 rounded-lg flex items-center justify-between text-xs text-orange-800 cursor-pointer hover:bg-orange-100 transition-colors"
-                    >
-                      <div className="flex items-center gap-2">
-                        <FaPhone className="text-orange-500 shrink-0" />
-                        <span className="font-semibold">Phone verification required</span>
-                      </div>
-                      <span className="text-[10px] font-bold underline">Verify Above ↑</span>
+                  {/* Mobile Money Input Section */}
+                </div>
+              )}
+            </div>
+
+            {/* Bottom Actions: Referral & Submit */}
+            <div className="bg-orange-50 md:rounded-lg shadow-sm border border-orange-100 p-4 md:p-6 space-y-4">
+              <div>
+                <label className="block text-sm font-medium text-orange-800 mb-1">Referral Code (Optional)</label>
+                <div className="relative">
+                  <input
+                    type="text"
+                    name="referralCode"
+                    value={formData.referralCode}
+                    onChange={handleInputChange}
+                    readOnly={isReferralLocked || localStorage.getItem('marketing_mode') === 'true'}
+                    placeholder={(isReferralLocked || localStorage.getItem('marketing_mode') === 'true') ? "Referral code locked" : "Enter code..."}
+                    className={`w-full border border-orange-200 rounded-md px-3 py-2 text-sm focus:ring-2 focus:ring-orange-500 transition-colors ${(isReferralLocked || localStorage.getItem('marketing_mode') === 'true') ? 'bg-gray-50 text-gray-500 cursor-not-allowed' : 'bg-white'
+                      }`}
+                  />
+                  {(isReferralLocked || localStorage.getItem('marketing_mode') === 'true') && formData.referralCode && (
+                    <div className="absolute inset-y-0 right-3 flex items-center pointer-events-none">
+                      <span className="text-[10px] uppercase font-black tracking-widest text-orange-400">Locked</span>
                     </div>
                   )}
-
-                  <button
-                    type="submit"
-                    disabled={loading || (formData.paymentMethod === 'prepay' && !paymentCompleted && !isOrderFullyCoveredByVoucher) || (formData.paymentMethod === 'voucher' && !appliedVoucher) || (formData.paymentMethod === 'wallet' && (!user || (internalWalletBalance != null && internalWalletBalance < finalPayableTotal)))}
-                    className={`w-full py-4 rounded-xl font-black text-xl shadow-xl transition-all transform active:scale-95 ${(formData.paymentMethod === 'prepay' && !paymentCompleted && !isOrderFullyCoveredByVoucher) || (formData.paymentMethod === 'voucher' && !appliedVoucher) || (formData.paymentMethod === 'wallet' && (!user || (internalWalletBalance != null && internalWalletBalance < finalPayableTotal)))
-                      ? 'bg-gray-300 text-gray-400 cursor-not-allowed'
-                      : 'bg-gradient-to-r from-orange-500 to-orange-600 text-white hover:shadow-orange-200'
-                      }`}
-                  >
-                    {loading
-                      ? 'Processing...'
-                      : isOrderFullyCoveredByVoucher
-                        ? 'Place Order (Fully Covered by Voucher)'
-                        : formData.paymentMethod === 'voucher' && !appliedVoucher
-                          ? 'Apply Voucher Above to Place Order'
-                          : appliedVoucher && finalPayableTotal > 0
-                            ? formData.paymentMethod === 'cash_on_delivery'
-                              ? `Place Order (Pay KES ${Number(finalPayableTotal).toLocaleString()} on Delivery)`
-                              : `Place Order (KES ${Number(finalPayableTotal).toLocaleString()} Remaining)`
-                            : 'Place Order'}
-                  </button>
                 </div>
               </div>
-            </>
-          )}
+
+              {user && !userHasVerifiedPhone && (
+                <div
+                  onClick={() => {
+                    const phoneSection = document.getElementById('checkout-phone-verification-section');
+                    if (phoneSection) phoneSection.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                  }}
+                  className="mb-3 p-3 bg-orange-50 border border-orange-200 rounded-lg flex items-center justify-between text-xs text-orange-800 cursor-pointer hover:bg-orange-100 transition-colors"
+                >
+                  <div className="flex items-center gap-2">
+                    <FaPhone className="text-orange-500 shrink-0" />
+                    <span className="font-semibold">Phone verification required</span>
+                  </div>
+                  <span className="text-[10px] font-bold underline">Verify Above ↑</span>
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={loading || (formData.paymentMethod === 'prepay' && !paymentCompleted && !isOrderFullyCoveredByVoucher) || (formData.paymentMethod === 'voucher' && !appliedVoucher) || (formData.paymentMethod === 'wallet' && (!user || (internalWalletBalance != null && internalWalletBalance < finalPayableTotal)))}
+                className={`w-full py-4 rounded-xl font-black text-xl shadow-xl transition-all transform active:scale-95 ${(formData.paymentMethod === 'prepay' && !paymentCompleted && !isOrderFullyCoveredByVoucher) || (formData.paymentMethod === 'voucher' && !appliedVoucher) || (formData.paymentMethod === 'wallet' && (!user || (internalWalletBalance != null && internalWalletBalance < finalPayableTotal)))
+                  ? 'bg-gray-300 text-gray-400 cursor-not-allowed'
+                  : 'bg-gradient-to-r from-orange-500 to-orange-600 text-white hover:shadow-orange-200'
+                  }`}
+              >
+                {loading
+                  ? 'Processing...'
+                  : isOrderFullyCoveredByVoucher
+                    ? 'Place Order (Fully Covered by Voucher)'
+                    : formData.paymentMethod === 'voucher' && !appliedVoucher
+                      ? 'Apply Voucher Above to Place Order'
+                      : appliedVoucher && finalPayableTotal > 0
+                        ? formData.paymentMethod === 'cash_on_delivery'
+                          ? `Place Order (Pay KES ${Number(finalPayableTotal).toLocaleString()} on Delivery)`
+                          : `Place Order (KES ${Number(finalPayableTotal).toLocaleString()} Remaining)`
+                        : 'Place Order'}
+              </button>
+            </div>
+          </div>
         </form>
       </div>
 

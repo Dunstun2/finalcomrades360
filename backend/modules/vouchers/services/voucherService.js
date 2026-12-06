@@ -1,6 +1,22 @@
 const crypto = require('crypto');
-const { Voucher, VoucherPackage, VoucherRedemption, Order, User, sequelize, Op } = require('../../../database/models.registry');
+const { Voucher, VoucherPackage, VoucherRedemption, Order, User, Otp, sequelize, Op } = require('../../../database/models.registry');
 const { sendMessage } = require('../../../utils/messageService');
+const { normalizeKenyanPhone } = require('../../../middleware/validators');
+
+const resolveSafePhoneLast9 = (phone) => {
+  if (!phone) return null;
+  const digits = String(phone).replace(/\D/g, '');
+  return digits.length >= 9 ? digits.slice(-9) : null;
+};
+
+const normalizePhoneSafe = (phone) => {
+  if (!phone || phone === 'System') return null;
+  try {
+    return normalizeKenyanPhone(String(phone));
+  } catch {
+    return null;
+  }
+};
 
 class VoucherService {
   /**
@@ -148,12 +164,35 @@ class VoucherService {
 
     // Optional ownership / phone verification if assigned
     if (voucher.userId && userId && Number(voucher.userId) !== Number(userId)) {
-      // Check if current user is the recipient or buyer phone match
-      const phoneNorm = customerPhone ? customerPhone.replace(/\D/g, '').slice(-9) : null;
-      const recPhoneNorm = voucher.recipientPhone ? voucher.recipientPhone.replace(/\D/g, '').slice(-9) : null;
-      const buyerPhoneNorm = voucher.buyerPhone ? voucher.buyerPhone.replace(/\D/g, '').slice(-9) : null;
+      const recPhoneNorm = resolveSafePhoneLast9(voucher.recipientPhone);
+      const buyerPhoneNorm = resolveSafePhoneLast9(voucher.buyerPhone);
+      const phoneCandidates = [resolveSafePhoneLast9(customerPhone)].filter(Boolean);
 
-      if (!phoneNorm || (phoneNorm !== recPhoneNorm && phoneNorm !== buyerPhoneNorm)) {
+      const authUser = await User.findByPk(userId, { attributes: ['id', 'phone'] });
+      const userPhoneNorm = resolveSafePhoneLast9(authUser?.phone);
+      if (userPhoneNorm) phoneCandidates.push(userPhoneNorm);
+
+      const matchesPhone = phoneCandidates.some(
+        p => (recPhoneNorm && p === recPhoneNorm) || (buyerPhoneNorm && p === buyerPhoneNorm)
+      );
+
+      let hasVerifiedVoucherOtp = false;
+      if (!matchesPhone) {
+        const targetPhone = voucher.isGift && voucher.recipientPhone ? voucher.recipientPhone : voucher.buyerPhone;
+        const normalizedTarget = normalizePhoneSafe(targetPhone);
+        if (normalizedTarget) {
+          const verifiedOtp = await Otp.findOne({
+            where: {
+              phone: normalizedTarget,
+              isVerified: true,
+              expiresAt: { [Op.gt]: new Date() }
+            }
+          });
+          hasVerifiedVoucherOtp = Boolean(verifiedOtp);
+        }
+      }
+
+      if (!matchesPhone && !hasVerifiedVoucherOtp) {
         return { isValid: false, error: 'This voucher is assigned to another account.' };
       }
     }
@@ -290,8 +329,38 @@ class VoucherService {
       redemptionOtpExpiresAt: null
     });
 
+    const targetPhone = voucher.isGift && voucher.recipientPhone ? voucher.recipientPhone : voucher.buyerPhone;
+    const normalizedHolderPhone = normalizePhoneSafe(targetPhone);
+    const holderName = (voucher.isGift && voucher.recipientName)
+      ? voucher.recipientName
+      : (voucher.buyerName && voucher.buyerName !== 'Comrades360 Administration' ? voucher.buyerName : null);
+
+    // Record short-lived phone OTP verification so guest voucher checkout needs no duplicate OTP
+    if (normalizedHolderPhone) {
+      const verifiedExpires = new Date(Date.now() + 2 * 60 * 60 * 1000);
+      try {
+        const existingOtp = await Otp.findOne({ where: { phone: normalizedHolderPhone } });
+        if (existingOtp) {
+          await existingOtp.update({ otp: cleanOtp, isVerified: true, expiresAt: verifiedExpires });
+        } else {
+          await Otp.create({ phone: normalizedHolderPhone, otp: cleanOtp, isVerified: true, expiresAt: verifiedExpires });
+        }
+      } catch (otpErr) {
+        console.warn('[VoucherService.verifyRedemptionOtp] Failed saving verified Otp record:', otpErr.message);
+      }
+    }
+
     // Return full checkout validation result
-    return await this.validateVoucherForCheckout(cleanCode, orderTotal, orderScope, userId, customerPhone);
+    const validation = await this.validateVoucherForCheckout(cleanCode, orderTotal, orderScope, userId, customerPhone || normalizedHolderPhone);
+    if (!validation.isValid) {
+      return validation;
+    }
+
+    return {
+      ...validation,
+      holderName: holderName || null,
+      holderPhone: normalizedHolderPhone || (targetPhone && targetPhone !== 'System' ? targetPhone : null)
+    };
   }
 
   /**

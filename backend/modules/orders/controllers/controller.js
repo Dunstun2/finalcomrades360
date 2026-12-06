@@ -448,12 +448,30 @@ const createOrderFromCart = async (req, res) => {
         const { normalizeKenyanPhone } = require('../../../middleware/validators');
         const normalizedPhone = normalizeKenyanPhone(customerPhone);
         
-        const verifiedOtp = await Otp.findOne({
+        let verifiedOtp = await Otp.findOne({
           where: {
             phone: normalizedPhone,
             isVerified: true
           }
         });
+
+        // Also accept active OTP verification completed on the voucher's registered phone
+        if ((!verifiedOtp || new Date() > verifiedOtp.expiresAt) && voucherCode) {
+          const { Voucher } = require('../../../database/models.registry');
+          const linkedVoucher = await Voucher.findOne({ where: { code: String(voucherCode).trim().toUpperCase() } });
+          const vPhone = linkedVoucher && (linkedVoucher.isGift && linkedVoucher.recipientPhone ? linkedVoucher.recipientPhone : linkedVoucher.buyerPhone);
+          if (vPhone && vPhone !== 'System') {
+            try {
+              const normalizedVoucherPhone = normalizeKenyanPhone(vPhone);
+              verifiedOtp = await Otp.findOne({
+                where: {
+                  phone: normalizedVoucherPhone,
+                  isVerified: true
+                }
+              });
+            } catch (_) { }
+          }
+        }
 
         if (!verifiedOtp || new Date() > verifiedOtp.expiresAt) {
           return res.status(403).json({

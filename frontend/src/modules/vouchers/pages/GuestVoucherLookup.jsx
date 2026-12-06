@@ -1,14 +1,20 @@
 import React, { useState } from 'react';
 import { 
-  Search, ShieldCheck, Tag, Clock, ArrowRight, CheckCircle2, ChevronRight,
-  AlertCircle, Gift, Sparkles, Copy, Check, History, ExternalLink 
+  Search, ArrowRight, CheckCircle2, ChevronRight,
+  AlertCircle, Gift, Copy, Check, History
 } from 'lucide-react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../../contexts/AuthContext';
+import { useCart } from '../../../contexts/CartContext';
+import { useToast } from '../../../shared/components/use-toast';
 import voucherApi from '../services/voucherApi';
+import VoucherOrderDetailsCard from '../components/VoucherOrderDetailsCard';
 
 const GuestVoucherLookup = () => {
   const { user } = useAuth();
+  const { cart } = useCart();
+  const navigate = useNavigate();
+  const { toast } = useToast();
   const [code, setCode] = useState('');
   const [phone, setPhone] = useState(user?.phone || '');
   const [loading, setLoading] = useState(false);
@@ -203,15 +209,93 @@ const GuestVoucherLookup = () => {
                 </div>
               )}
 
-              <div className="flex justify-between items-center text-xs pt-2 border-t border-white/10 opacity-80">
-                <span>Expires: {new Date(voucher.expiresAt).toLocaleDateString('en-KE', { day: 'numeric', month: 'short', year: 'numeric' })}</span>
-                <Link
-                  to={voucher.applicableScope === 'fastfood' ? '/fastfood' : '/marketplace'}
-                  className="font-bold underline hover:text-emerald-200 flex items-center gap-1"
-                >
-                  <span>Redeem at Checkout</span>
-                  <ArrowRight className="w-3 h-3" />
-                </Link>
+              <div className="flex flex-wrap justify-between items-center gap-3 text-xs pt-3 border-t border-white/10">
+                <span className="opacity-80">
+                  Expires: {new Date(voucher.expiresAt).toLocaleDateString('en-KE', { day: 'numeric', month: 'short', year: 'numeric' })}
+                </span>
+                {(() => {
+                  const isExpired = voucher.expiresAt && new Date(voucher.expiresAt) < new Date();
+                  const isRedeemable =
+                    Number(voucher.currentBalance) > 0 &&
+                    !isExpired &&
+                    !['fully_redeemed', 'expired', 'revoked'].includes(voucher.status);
+
+                  if (!isRedeemable) {
+                    return (
+                      <span className="px-3 py-1.5 rounded-xl bg-white/10 text-slate-300 font-semibold">
+                        {isExpired || voucher.status === 'expired'
+                          ? 'Expired'
+                          : voucher.status === 'revoked'
+                            ? 'Revoked'
+                            : 'Fully Redeemed'}
+                      </span>
+                    );
+                  }
+
+                  const handleRedeemAtCheckout = () => {
+                    sessionStorage.setItem('autoApplyVoucher', 'true');
+                    sessionStorage.setItem('pendingVoucherCode', voucher.code);
+                    sessionStorage.setItem('preferredPaymentMethod', 'voucher');
+                    sessionStorage.setItem('voucherInfo', JSON.stringify({
+                      code: voucher.code,
+                      balance: voucher.currentBalance,
+                      status: voucher.status,
+                      applicableScope: voucher.applicableScope
+                    }));
+
+                    const cartItems = Array.isArray(cart?.items) ? cart.items : [];
+                    const scope = voucher.applicableScope || 'all';
+                    const hasFastFood = cartItems.some(item => item.itemType === 'fastfood');
+                    const hasOther = cartItems.some(item => item.itemType !== 'fastfood');
+
+                    if (scope === 'fastfood') {
+                      if (hasFastFood) {
+                        navigate('/checkout?scope=fastfood');
+                      } else {
+                        toast({
+                          title: `Voucher ${voucher.code} saved for checkout`,
+                          description: 'Add fast food items to your cart and the voucher will auto-apply at checkout.'
+                        });
+                        navigate('/fastfood');
+                      }
+                      return;
+                    }
+
+                    if (scope === 'products') {
+                      if (hasOther) {
+                        navigate('/checkout?scope=products');
+                      } else {
+                        toast({
+                          title: `Voucher ${voucher.code} saved for checkout`,
+                          description: 'Add products to your cart and the voucher will auto-apply at checkout.'
+                        });
+                        navigate('/products');
+                      }
+                      return;
+                    }
+
+                    if (cartItems.length > 0) {
+                      navigate(`/checkout?scope=${hasOther ? 'products' : 'fastfood'}`);
+                    } else {
+                      toast({
+                        title: `Voucher ${voucher.code} saved for checkout`,
+                        description: 'Add items to your cart and the voucher will auto-apply at checkout.'
+                      });
+                      navigate('/');
+                    }
+                  };
+
+                  return (
+                    <button
+                      type="button"
+                      onClick={handleRedeemAtCheckout}
+                      className="px-3.5 py-1.5 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-slate-900 font-extrabold shadow-sm transition-colors inline-flex items-center gap-1.5"
+                    >
+                      <span>Redeem at Checkout</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                  );
+                })()}
               </div>
             </div>
 
@@ -254,29 +338,69 @@ const GuestVoucherLookup = () => {
                 <p className="text-xs text-slate-500 py-2">No transactions recorded yet.</p>
               ) : (
                 <div className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {voucher.redemptions.map((r, i) => (
-                    <div key={i} className="py-3 flex items-center justify-between text-xs">
-                      <div className="space-y-0.5">
-                        <span className={`font-semibold capitalize ${
-                          r.type === 'purchase' ? 'text-emerald-600' :
-                          r.type === 'refund_restoration' ? 'text-blue-600' : 'text-slate-900 dark:text-white'
-                        }`}>
-                          {r.type.replace('_', ' ')}
-                        </span>
-                        <p className="text-[11px] text-slate-400">
-                          {new Date(r.createdAt).toLocaleString('en-KE', { dateStyle: 'medium', timeStyle: 'short' })}
-                        </p>
+                  {voucher.redemptions.map((r, i) => {
+                    const hasOrder = Boolean(r.order || r.orderNumber || r.orderId);
+                    const rowKey = r.id || i;
+
+                    return (
+                      <div key={rowKey} className="py-4 space-y-3 text-xs">
+                        <div className="flex items-start justify-between gap-4">
+                          <div className="space-y-0.5">
+                            <span className={`font-semibold capitalize ${
+                              r.type === 'purchase' ? 'text-emerald-600' :
+                              r.type === 'refund_restoration' ? 'text-blue-600' : 'text-slate-900 dark:text-white'
+                            }`}>
+                              {r.type.replace(/_/g, ' ')}
+                            </span>
+                            <p className="text-[11px] text-slate-400">
+                              {new Date(r.createdAt).toLocaleString('en-KE', { dateStyle: 'medium', timeStyle: 'short' })}
+                            </p>
+                            {r.notes && !hasOrder && (
+                              <p className="text-[11px] text-slate-500 dark:text-slate-400">{r.notes}</p>
+                            )}
+                          </div>
+                          <div className="text-right shrink-0">
+                            <span className={`font-bold ${
+                              r.type === 'redemption' ? 'text-rose-600' : 'text-emerald-600'
+                            }`}>
+                              {r.type === 'redemption' ? '-' : '+'}KES {Number(r.amount).toLocaleString()}
+                            </span>
+                            <p className="text-[11px] text-slate-400">Balance: KES {Number(r.newBalance).toLocaleString()}</p>
+                          </div>
+                        </div>
+
+                        {hasOrder && (
+                          <VoucherOrderDetailsCard
+                            order={r.order}
+                            fallbackOrderNumber={r.orderNumber}
+                            fallbackOrderId={r.orderId}
+                            user={user}
+                            defaultExpanded={true}
+                          />
+                        )}
                       </div>
-                      <div className="text-right">
-                        <span className={`font-bold ${
-                          r.type === 'redemption' ? 'text-rose-600' : 'text-emerald-600'
-                        }`}>
-                          {r.type === 'redemption' ? '-' : '+'}KES {Number(r.amount).toLocaleString()}
-                        </span>
-                        <p className="text-[11px] text-slate-400">Balance: KES {Number(r.newBalance).toLocaleString()}</p>
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
+                </div>
+              )}
+
+              {Array.isArray(voucher.associatedOrders) && voucher.associatedOrders.some(
+                ord => !(voucher.redemptions || []).some(r => r.orderId === ord.id || r.orderNumber === ord.orderNumber)
+              ) && (
+                <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-3">
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    Additional Associated Orders
+                  </p>
+                  {voucher.associatedOrders
+                    .filter(ord => !(voucher.redemptions || []).some(r => r.orderId === ord.id || r.orderNumber === ord.orderNumber))
+                    .map(ord => (
+                      <VoucherOrderDetailsCard
+                        key={ord.id}
+                        order={ord}
+                        user={user}
+                        defaultExpanded={true}
+                      />
+                    ))}
                 </div>
               )}
             </div>

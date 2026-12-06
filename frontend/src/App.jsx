@@ -329,7 +329,14 @@ const AppContent = () => {
 
     // Listen for real-time maintenance updates to re-sync global state
     window.addEventListener('maintenance-settings-updated', fetchPlatformStatus);
-    return () => window.removeEventListener('maintenance-settings-updated', fetchPlatformStatus);
+    const loginFrom = location.state?.from;
+  const loginRedirectTarget = typeof loginFrom === 'string'
+    ? loginFrom
+    : loginFrom?.pathname
+      ? `${loginFrom.pathname}${loginFrom.search || ''}`
+      : '/';
+
+  return () => window.removeEventListener('maintenance-settings-updated', fetchPlatformStatus);
   }, []);
 
   // Handle referral links and marketing mode from URL
@@ -378,7 +385,14 @@ const AppContent = () => {
 
     syncMarketingMode();
     window.addEventListener('storage', onStorage);
-    return () => window.removeEventListener('storage', onStorage);
+    const loginFrom = location.state?.from;
+  const loginRedirectTarget = typeof loginFrom === 'string'
+    ? loginFrom
+    : loginFrom?.pathname
+      ? `${loginFrom.pathname}${loginFrom.search || ''}`
+      : '/';
+
+  return () => window.removeEventListener('storage', onStorage);
   }, [location.pathname, location.search]);
 
   const handleClearReferrer = () => {
@@ -426,6 +440,13 @@ const AppContent = () => {
   if (isMarketingMode) {
     paddingClass += " pb-14 lg:pb-0";
   }
+
+  const loginFrom = location.state?.from;
+  const loginRedirectTarget = typeof loginFrom === 'string'
+    ? loginFrom
+    : loginFrom?.pathname
+      ? `${loginFrom.pathname}${loginFrom.search || ''}`
+      : '/';
 
   return (
     <PageLayout fluid={isDashboardRoute}>
@@ -492,7 +513,7 @@ const AppContent = () => {
 
                 {/* Authentication Routes */}
                 {/* Authentication Routes - Now handled via Modals over Home */}
-                <Route path="/login" element={!user ? <><Home /><AuthModal /></> : <Navigate to="/" />} />
+                <Route path="/login" element={!user ? <><Home /><AuthModal /></> : <Navigate to={loginRedirectTarget} replace />} />
                 <Route path="/verify-account" element={<VerifyAccountPage />} />
                 <Route path="/account" element={!user ? <Navigate to="/login" replace /> : <Navigate to="/customer" />} />
                 <Route path="/register" element={!user ? <><Home /><AuthModal /></> : <Navigate to="/" />} />

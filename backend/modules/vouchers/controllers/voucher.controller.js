@@ -1,7 +1,171 @@
-const { Voucher, VoucherPackage, VoucherRedemption, User, Wallet, Order, sequelize, Op } = require('../../../database/models.registry');
+const {
+  Voucher,
+  VoucherPackage,
+  VoucherRedemption,
+  User,
+  Wallet,
+  Order,
+  OrderItem,
+  Product,
+  FastFood,
+  Service,
+  PickupStation,
+  Warehouse,
+  DeliveryTask,
+  Batch,
+  Subscription,
+  Plan,
+  Payment,
+  sequelize,
+  Op
+} = require('../../../database/models.registry');
 const voucherService = require('../services/voucherService');
 const mpesaService = require('../../../scripts/services/mpesaService');
 const { normalizeKenyanPhone } = require('../../../middleware/validators');
+
+const SAFE_ORDER_ATTRIBUTES = [
+  'id', 'orderNumber', 'checkoutGroupId', 'checkoutOrderNumber', 'trackingNumber',
+  'status', 'returnStatus', 'total', 'voucherCode', 'voucherAmount', 'deliveryFee',
+  'discountAmount', 'promoCode', 'paymentMethod', 'paymentType', 'paymentSubType',
+  'paymentConfirmed', 'deliveryMethod', 'deliveryAddress', 'addressDetails', 'pickStation',
+  'estimatedDelivery', 'actualDelivery', 'deliveryTimePreference', 'deliveryNotes',
+  'customerName', 'customerPhone', 'customerEmail', 'isMarketingOrder', 'marketerId',
+  'subscriptionId', 'sellerId', 'createdAt', 'updatedAt'
+];
+
+/**
+ * Fetch and hydrate orders linked to voucher redemptions with the same full
+ * customer-facing structure returned by My Orders (`controller.myOrders`).
+ */
+const fetchRichVoucherOrders = async ({ orderIds = [], orderNumbers = [], voucherCodes = [] }) => {
+  const cleanIds = [...new Set(orderIds.filter(Boolean))];
+  const cleanNumbers = [...new Set(orderNumbers.filter(Boolean))];
+  const cleanCodes = [...new Set(voucherCodes.filter(Boolean))];
+
+  const orConditions = [];
+  if (cleanIds.length > 0) orConditions.push({ id: { [Op.in]: cleanIds } });
+  if (cleanNumbers.length > 0) orConditions.push({ orderNumber: { [Op.in]: cleanNumbers } });
+  if (cleanCodes.length > 0) orConditions.push({ voucherCode: { [Op.in]: cleanCodes } });
+
+  if (orConditions.length === 0) {
+    return { byId: new Map(), byNumber: new Map(), byVoucherCode: new Map(), allOrders: [] };
+  }
+
+  const orders = await Order.unscoped().findAll({
+    where: { [Op.or]: orConditions },
+    attributes: SAFE_ORDER_ATTRIBUTES,
+    include: [
+      { model: User, as: 'seller', attributes: ['id', 'name', 'businessName'], required: false },
+      { model: Warehouse, as: 'Warehouse', attributes: ['id', 'name', 'address'], required: false },
+      { model: PickupStation, as: 'PickupStation', attributes: ['id', 'name', 'location'], required: false },
+      {
+        model: DeliveryTask,
+        as: 'deliveryTasks',
+        attributes: ['id', 'deliveryType', 'status', 'createdAt'],
+        required: false,
+        include: [{ model: User, as: 'deliveryAgent', attributes: ['id', 'name', 'phone', 'businessName'], required: false }]
+      },
+      { model: Batch, as: 'batch', attributes: ['id', 'name', 'expectedDelivery'], required: false },
+      { model: User, as: 'marketer', attributes: ['id', 'name', 'phone', 'email'], required: false },
+      {
+        model: Subscription,
+        as: 'subscription',
+        attributes: ['id', 'planId'],
+        required: false,
+        include: [{ model: Plan, as: 'plan', attributes: ['id', 'name', 'type'] }]
+      }
+    ],
+    order: [
+      ['createdAt', 'DESC'],
+      [{ model: DeliveryTask, as: 'deliveryTasks' }, 'createdAt', 'DESC']
+    ]
+  });
+
+  if (orders.length === 0) {
+    return { byId: new Map(), byNumber: new Map(), byVoucherCode: new Map(), allOrders: [] };
+  }
+
+  const fetchedIds = orders.map(o => o.id);
+  const checkoutGroupIds = [...new Set(orders.map(o => o.checkoutGroupId).filter(Boolean))];
+
+  const paymentOr = [{ orderId: { [Op.in]: fetchedIds } }];
+  if (checkoutGroupIds.length > 0) {
+    paymentOr.push({ checkoutGroupId: { [Op.in]: checkoutGroupIds } });
+  }
+
+  const completedPayments = await Payment.findAll({
+    where: { status: 'completed', [Op.or]: paymentOr },
+    attributes: ['orderId', 'checkoutGroupId']
+  });
+  const paidOrderIds = new Set(completedPayments.map(p => p.orderId).filter(Boolean));
+  const paidGroupIds = new Set(completedPayments.map(p => p.checkoutGroupId).filter(Boolean));
+
+  const orderItems = await OrderItem.findAll({
+    where: { orderId: { [Op.in]: fetchedIds } },
+    attributes: [
+      'id', 'orderId', 'productId', 'fastFoodId', 'serviceId', 'name',
+      'itemLabel', 'price', 'quantity', 'total', 'deliveryFee', 'itemType', 'returnStatus'
+    ],
+    include: [
+      {
+        model: Product,
+        required: false,
+        attributes: ['id', 'name', 'images', 'coverImage', 'sellerId'],
+        include: [{ model: User, as: 'seller', attributes: ['id', 'name', 'businessName'], required: false }]
+      },
+      {
+        model: FastFood,
+        required: false,
+        attributes: ['id', 'name', 'mainImage', 'vendor'],
+        include: [{ model: User, as: 'vendorDetail', attributes: ['id', 'name', 'businessName'], required: false }]
+      },
+      {
+        model: Service,
+        required: false,
+        attributes: ['id', 'title', 'coverImage']
+      }
+    ]
+  });
+
+  const itemsByOrderId = orderItems.reduce((acc, item) => {
+    const plainItem = item.get({ plain: true });
+    plainItem.itemLabel = plainItem.itemLabel || plainItem.name;
+    if (!acc[plainItem.orderId]) acc[plainItem.orderId] = [];
+    acc[plainItem.orderId].push(plainItem);
+    return acc;
+  }, {});
+
+  const byId = new Map();
+  const byNumber = new Map();
+  const byVoucherCode = new Map();
+
+  const allOrders = orders.map(ord => {
+    const plain = ord.get({ plain: true });
+    const items = itemsByOrderId[plain.id] || [];
+    const codDelivered =
+      plain.paymentType === 'cash_on_delivery' &&
+      ['delivered', 'completed'].includes(String(plain.status || '').toLowerCase());
+    const paymentCompleted =
+      paidOrderIds.has(plain.id) ||
+      (plain.checkoutGroupId && paidGroupIds.has(plain.checkoutGroupId));
+
+    plain.paymentConfirmed = Boolean(plain.paymentConfirmed || codDelivered || paymentCompleted);
+    plain.OrderItems = items;
+    plain.items = items;
+
+    byId.set(plain.id, plain);
+    if (plain.orderNumber) byNumber.set(plain.orderNumber, plain);
+    if (plain.voucherCode) {
+      const codeKey = String(plain.voucherCode).trim().toUpperCase();
+      if (!byVoucherCode.has(codeKey)) byVoucherCode.set(codeKey, []);
+      byVoucherCode.get(codeKey).push(plain);
+    }
+
+    return plain;
+  });
+
+  return { byId, byNumber, byVoucherCode, allOrders };
+};
 
 class VoucherController {
   /**
@@ -419,7 +583,9 @@ class VoucherController {
           remainingBalance: result.remainingBalance,
           isFullCoverage: result.isFullCoverage,
           scope: result.scope,
-          expiresAt: result.expiresAt
+          expiresAt: result.expiresAt,
+          holderName: result.holderName || null,
+          holderPhone: result.holderPhone || null
         }
       });
     } catch (err) {
@@ -508,7 +674,9 @@ class VoucherController {
           remainingBalance: result.remainingBalance,
           isFullCoverage: result.isFullCoverage,
           scope: result.scope,
-          expiresAt: result.expiresAt
+          expiresAt: result.expiresAt,
+          holderName: result.holderName || null,
+          holderPhone: result.holderPhone || null
         }
       });
     } catch (err) {
@@ -552,9 +720,42 @@ class VoucherController {
         order: [['createdAt', 'DESC']]
       });
 
+      const orderIds = [];
+      const orderNumbers = [];
+      const voucherCodes = [];
+      vouchers.forEach(v => {
+        if (v.code) voucherCodes.push(v.code.trim().toUpperCase());
+        (v.redemptions || []).forEach(r => {
+          if (r.orderId) orderIds.push(r.orderId);
+          if (r.orderNumber) orderNumbers.push(r.orderNumber);
+        });
+      });
+
+      const { byId, byNumber, byVoucherCode } = await fetchRichVoucherOrders({
+        orderIds,
+        orderNumbers,
+        voucherCodes
+      });
+
+      const hydratedVouchers = vouchers.map(v => {
+        const plain = v.get({ plain: true });
+        plain.redemptions = (plain.redemptions || []).map(r => {
+          const matchedOrder =
+            (r.orderId && byId.get(r.orderId)) ||
+            (r.orderNumber && byNumber.get(r.orderNumber)) ||
+            null;
+          return {
+            ...r,
+            order: matchedOrder
+          };
+        });
+        plain.associatedOrders = byVoucherCode.get(String(plain.code || '').trim().toUpperCase()) || [];
+        return plain;
+      });
+
       return res.json({
         success: true,
-        data: vouchers
+        data: hydratedVouchers
       });
     } catch (err) {
       console.error('[VoucherController.myVouchers] Error:', err);
@@ -599,7 +800,35 @@ class VoucherController {
         });
       }
 
-      // Sanitized response for guest
+      const redemptionOrderIds = (voucher.redemptions || []).map(r => r.orderId).filter(Boolean);
+      const redemptionOrderNumbers = (voucher.redemptions || []).map(r => r.orderNumber).filter(Boolean);
+      const { byId, byNumber, allOrders } = await fetchRichVoucherOrders({
+        orderIds: redemptionOrderIds,
+        orderNumbers: redemptionOrderNumbers,
+        voucherCodes: [cleanCode]
+      });
+
+      const redemptions = (voucher.redemptions || []).map(r => {
+        const matchedOrder =
+          (r.orderId && byId.get(r.orderId)) ||
+          (r.orderNumber && byNumber.get(r.orderNumber)) ||
+          null;
+
+        return {
+          id: r.id,
+          type: r.type,
+          amount: r.amount,
+          previousBalance: r.previousBalance,
+          newBalance: r.newBalance,
+          orderId: r.orderId || matchedOrder?.id || null,
+          orderNumber: r.orderNumber || matchedOrder?.orderNumber || null,
+          notes: r.notes || null,
+          createdAt: r.createdAt,
+          order: matchedOrder
+        };
+      });
+
+      // Full My Orders-equivalent data for the verified voucher holder
       return res.json({
         success: true,
         data: {
@@ -612,12 +841,8 @@ class VoucherController {
           isGift: voucher.isGift,
           recipientName: voucher.recipientName,
           giftMessage: voucher.giftMessage,
-          redemptions: (voucher.redemptions || []).map(r => ({
-            type: r.type,
-            amount: r.amount,
-            newBalance: r.newBalance,
-            createdAt: r.createdAt
-          }))
+          redemptions,
+          associatedOrders: allOrders
         }
       });
     } catch (err) {
