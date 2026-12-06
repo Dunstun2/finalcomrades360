@@ -30,7 +30,7 @@ sendMessage(TEST_PHONE, TEST_MESSAGE, 'whatsapp')
   .catch((whatsappErr) => {
     console.log('\n❌ WhatsApp failed:', whatsappErr.message);
     console.log('\n🚀 Step 2: Trying SMS fallback...\n');
-    
+
     return sendMessage(TEST_PHONE, TEST_MESSAGE, 'sms')
       .then((result) => {
         console.log('\n✅ SUCCESS! SMS message sent!');

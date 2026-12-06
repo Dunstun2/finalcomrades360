@@ -20,6 +20,7 @@ const RoleSwitcher = ({ className = '', inDropdown = false, onClose = () => { } 
   const [isCollapsed, setIsCollapsed] = useState(true);
   const [isLoading, setIsLoading] = useState(false);
   const [feedback, setFeedback] = useState(null);
+  const [selectedRole, setSelectedRole] = useState(null); // Track manually selected role
 
   // Check if user is admin or superadmin
   const isAdmin = user?.role === 'superadmin' ||
@@ -61,29 +62,18 @@ const RoleSwitcher = ({ className = '', inDropdown = false, onClose = () => { } 
   // If user doesn't have multiple roles to switch between, don't show
   if (availableRoles.length <= 1) return null;
 
-  // Normalize admin roles to superadmin for display purposes
-  const normalizeAdminRole = (role) => {
-    if (role === 'admin' || role === 'super_admin') return 'superadmin';
-    return role;
-  };
+  // No default role - user must choose explicitly
+  const effectiveRole = selectedRole; // No automatic default
 
-  const effectiveRole = normalizeAdminRole(
-    (user?.activeRole && user.activeRole !== 'customer')
-      ? user.activeRole
-      : (user?.role && user.role !== 'customer' ? user.role : 'superadmin')
-  );
-
-  const currentRoleConfig = availableRoles.find(r => r.value === effectiveRole) || availableRoles[0];
-  const CurrentIcon = currentRoleConfig.icon;
+  // For display purposes when no role is selected
+  const currentRoleConfig = effectiveRole
+    ? availableRoles.find(r => r.value === effectiveRole)
+    : null;
 
   const handleRoleSwitch = async (targetRole) => {
-    if (targetRole === effectiveRole) {
-      setIsCollapsed(true);
-      return;
-    }
-
     setIsLoading(true);
     setFeedback(null);
+    setSelectedRole(targetRole); // Set the selected role
 
     try {
       // Find the target role config for navigation
@@ -134,7 +124,7 @@ const RoleSwitcher = ({ className = '', inDropdown = false, onClose = () => { } 
             className="w-full flex items-center justify-between px-4 py-2 hover:bg-gray-50 transition-colors"
           >
             <div className="flex items-center gap-2">
-              <CurrentIcon className="w-4 h-4 text-purple-600" />
+              <ShieldCheck className="w-4 h-4 text-purple-600" />
               <span className="text-xs font-semibold text-gray-700 uppercase tracking-wider">
                 Switch Role
               </span>
@@ -150,12 +140,23 @@ const RoleSwitcher = ({ className = '', inDropdown = false, onClose = () => { } 
         {/* Collapsible Content */}
         {!isCollapsed && (
           <>
-            {/* Current Role Indicator */}
-            <div className="px-4 py-2 bg-purple-50">
-              <p className="text-xs text-purple-700">
-                <span className="font-semibold">Current:</span> {currentRoleConfig.label}
-              </p>
-            </div>
+            {/* Current Role Indicator - Show when a role is selected */}
+            {effectiveRole && (
+              <div className="px-4 py-2 bg-purple-50">
+                <p className="text-xs text-purple-700">
+                  <span className="font-semibold">Currently viewing:</span> {currentRoleConfig?.label}
+                </p>
+              </div>
+            )}
+
+            {/* No role selected message */}
+            {!effectiveRole && (
+              <div className="px-4 py-2 bg-gray-50 border-b border-gray-100">
+                <p className="text-xs text-gray-600">
+                  <span className="font-semibold">Select a role</span> to switch dashboards
+                </p>
+              </div>
+            )}
 
             {/* Feedback Message */}
             {feedback && (
@@ -201,7 +202,7 @@ const RoleSwitcher = ({ className = '', inDropdown = false, onClose = () => { } 
             {/* Footer Info */}
             <div className="border-t border-gray-200 px-4 py-2 bg-gray-50">
               <p className="text-xs text-gray-600">
-                <span className="font-semibold">Note:</span> {isAdmin ? 'You retain all admin privileges' : 'Your approved roles'}.
+                <span className="font-semibold">Note:</span> {isAdmin ? 'You can access all dashboards' : 'Your available roles'}.
               </p>
             </div>
           </>
@@ -219,15 +220,15 @@ const RoleSwitcher = ({ className = '', inDropdown = false, onClose = () => { } 
         className="flex items-center gap-2 px-4 py-2 bg-gradient-to-r from-purple-600 to-indigo-600 text-white rounded-lg shadow-md hover:shadow-lg transition-all duration-200 hover:from-purple-700 hover:to-indigo-700"
         disabled={isLoading}
       >
-        <CurrentIcon className="w-4 h-4" />
+        <ShieldCheck className="w-4 h-4" />
         <span className="font-medium text-sm">
-          {user?.activeRole ? (
+          {effectiveRole ? (
             <>
               <span className="opacity-75 text-xs">Viewing as:</span>{' '}
-              {currentRoleConfig.label}
+              {currentRoleConfig?.label}
             </>
           ) : (
-            currentRoleConfig.label
+            'Choose Role'
           )}
         </span>
         <ChevronDown className={`w-4 h-4 transition-transform ${isOpen ? 'rotate-180' : ''}`} />
@@ -247,8 +248,26 @@ const RoleSwitcher = ({ className = '', inDropdown = false, onClose = () => { } 
             {/* Header */}
             <div className="bg-gradient-to-r from-purple-600 to-indigo-600 text-white px-4 py-3">
               <p className="text-xs font-medium opacity-90">Role Switcher</p>
-              <p className="text-sm font-semibold">{isAdmin ? 'Admin' : 'Multi-Role'} Access</p>
+              <p className="text-sm font-semibold">{effectiveRole ? 'Currently viewing' : 'Select a dashboard'}</p>
             </div>
+
+            {/* Current selection info */}
+            {effectiveRole && (
+              <div className="px-4 py-2 bg-purple-50 border-b border-purple-100">
+                <p className="text-xs text-purple-700">
+                  <span className="font-semibold">Viewing as:</span> {currentRoleConfig?.label}
+                </p>
+              </div>
+            )}
+
+            {/* No role selected message */}
+            {!effectiveRole && (
+              <div className="px-4 py-2 bg-gray-50 border-b border-gray-100">
+                <p className="text-xs text-gray-600">
+                  <span className="font-semibold">Select a dashboard</span> to get started
+                </p>
+              </div>
+            )}
 
             {/* Feedback Message */}
             {feedback && (
@@ -283,7 +302,7 @@ const RoleSwitcher = ({ className = '', inDropdown = false, onClose = () => { } 
                     <div className="flex-1 text-left">
                       <p className="text-sm font-medium">{role.label}</p>
                       {role.value === 'superadmin' && (
-                        <p className="text-xs opacity-70">Default admin view</p>
+                        <p className="text-xs opacity-70">Admin dashboard</p>
                       )}
                     </div>
                     {isActive && (
@@ -297,7 +316,7 @@ const RoleSwitcher = ({ className = '', inDropdown = false, onClose = () => { } 
             {/* Footer Info */}
             <div className="border-t border-gray-200 px-4 py-3 bg-gray-50">
               <p className="text-xs text-gray-600">
-                <span className="font-semibold">Note:</span> {isAdmin ? 'You retain all admin privileges regardless of active role' : 'You can switch between your approved roles'}.
+                <span className="font-semibold">Tip:</span> {isAdmin ? 'You can access all dashboards anytime' : 'Switch between your available roles anytime'}.
               </p>
             </div>
           </div>

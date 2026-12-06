@@ -15,17 +15,17 @@ async function checkWhatsAppWorker() {
   try {
     console.log('\n⏱️  Testing connection speed...');
     const startTime = Date.now();
-    
-    const response = await axios.get(`${WHATSAPP_WORKER_URL}/status`, { 
-      timeout: 5000 
+
+    const response = await axios.get(`${WHATSAPP_WORKER_URL}/status`, {
+      timeout: 5000
     });
-    
+
     const duration = Date.now() - startTime;
-    
+
     console.log(`✅ Connected in ${duration}ms`);
     console.log('\n📊 Worker Status:');
     console.log(JSON.stringify(response.data, null, 2));
-    
+
     if (response.data.isReady) {
       console.log('\n✅ WhatsApp worker is READY and CONNECTED!');
       console.log('   OTP messages should be delivered quickly.');
@@ -33,17 +33,17 @@ async function checkWhatsAppWorker() {
       console.log('\n⚠️  WhatsApp worker is running but NOT READY');
       console.log('   Status:', response.data.status);
       console.log('   Messages may fail or be delayed.');
-      
+
       if (response.data.qr) {
         console.log('\n📱 QR Code available. Scan to authenticate:');
         console.log('   Open WhatsApp → Settings → Linked Devices → Link a Device');
         console.log('   Then scan the QR shown in terminal or admin panel');
       }
     }
-    
+
   } catch (error) {
     console.log('\n❌ Failed to connect to WhatsApp worker!');
-    
+
     if (error.code === 'ECONNREFUSED') {
       console.log('\n🔴 Worker is OFFLINE or not running on port 5005');
       console.log('\n💡 Solution:');
@@ -61,13 +61,13 @@ async function checkWhatsAppWorker() {
     } else {
       console.log('\n   Error:', error.message);
     }
-    
+
     console.log('\n⚠️  While worker is offline:');
     console.log('   - OTP requests will timeout after 15 seconds');
     console.log('   - System will fallback to SMS (if configured)');
     console.log('   - Users will experience delays');
   }
-  
+
   console.log('\n' + '─'.repeat(50));
 }
 
