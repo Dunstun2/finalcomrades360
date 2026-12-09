@@ -17,12 +17,39 @@ const SCOPE_TO_KEYS = {
   marketing: ['marketing', 'analytics', 'commissions'],
   categories: ['categories', 'subcategories'],
   services: ['services', 'service-details'],
-  fastfood: ['fastfood', 'fastfood-details'],
+  fastfood: ['fastfood', 'fast-food', 'fastfood-details'],
+  'fast-food': ['fastfood', 'fast-food', 'fastfood-details'],
   verification: ['verification-status', 'pending-verifications'],
   'role-applications': ['role-applications'],
   'role-management': ['roles'],
   admin: ['admin-stats', 'admin-overview'],
 };
+
+const HOME_CACHE_SCOPES = new Set(['fastfood', 'fast-food', 'products', 'services', 'categories', 'hero-promotions', 'system']);
+
+function invalidatePersistentLocalCaches(scope) {
+  if (typeof window === 'undefined' || !scope) return;
+  try {
+    if (HOME_CACHE_SCOPES.has(scope)) {
+      localStorage.removeItem('home_data_v20_critical_refresh_personal');
+      localStorage.removeItem('home_data_v20_critical_refresh_marketing');
+    }
+    const detailPrefixes = [];
+    if (scope === 'fastfood' || scope === 'fast-food' || scope === 'system') detailPrefixes.push('fastfood_detail_');
+    if (scope === 'products' || scope === 'system') detailPrefixes.push('product_detail_');
+    if (scope === 'services' || scope === 'system') detailPrefixes.push('service_detail_');
+    if (detailPrefixes.length > 0) {
+      for (let i = localStorage.length - 1; i >= 0; i--) {
+        const k = localStorage.key(i);
+        if (k && detailPrefixes.some(prefix => k.startsWith(prefix))) {
+          localStorage.removeItem(k);
+        }
+      }
+    }
+  } catch (e) {
+    // Ignore storage access errors
+  }
+}
 
 // Global real-time bridge with SELECTIVE invalidation:
 // - ensures socket room joins
@@ -50,6 +77,9 @@ export default function RealtimeSync() {
     let invalidateTimer = null;
 
     const selectiveInvalidate = (scope) => {
+      // Clear matching localStorage caches immediately even when target pages are unmounted
+      invalidatePersistentLocalCaches(scope);
+
       // Clear existing timer
       clearTimeout(invalidateTimer);
 
@@ -69,12 +99,13 @@ export default function RealtimeSync() {
     };
 
     const relay = (eventName, scope) => (payload) => {
+      const normalizedScope = (scope || eventName) === 'fast-food' ? 'fastfood' : (scope || eventName);
       window.dispatchEvent(new CustomEvent('realtime:data-updated', {
-        detail: { eventName, payload, scope }
+        detail: { eventName, payload, scope: normalizedScope }
       }));
 
       // Selectively invalidate based on scope
-      selectiveInvalidate(scope || eventName);
+      selectiveInvalidate(normalizedScope);
     };
 
     const onOrderStatus = relay('orderStatusUpdate', 'orders');

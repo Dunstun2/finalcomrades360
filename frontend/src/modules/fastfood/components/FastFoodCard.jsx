@@ -242,20 +242,21 @@ export default function FastFoodCard({
 
         {!hideImageBadges && (
           <div className="absolute top-1 left-7 sm:top-2 sm:left-8 z-[20]">
-            {/* Check if item supports BOTH modes */}
-            {item.preparationType === 'made_to_order' && item.readyQuantity > 0 ? (
-              <span className="bg-blue-600/95 backdrop-blur-sm text-white text-[9px] sm:text-[10px] font-black px-1.5 sm:px-2 py-0.5 rounded shadow flex items-center gap-0.5" title="Available as Ready or Made to Order">
-                ⚡👨‍🍳 BOTH
-              </span>
-            ) : item.preparationType === 'ready' ? (
-              <span className="bg-emerald-600/95 backdrop-blur-sm text-white text-[9px] sm:text-[10px] font-black px-1.5 sm:px-2 py-0.5 rounded shadow flex items-center gap-0.5" title="Already prepared & ready for instant dispatch">
-                ⚡ Ready Now
-              </span>
-            ) : (
-              <span className="bg-orange-500/95 backdrop-blur-sm text-white text-[9px] sm:text-[10px] font-bold px-1.5 sm:px-2 py-0.5 rounded shadow flex items-center gap-0.5" title="Prepared fresh on order">
-                👨‍🍳 Made to Order
-              </span>
-            )}
+            {(() => {
+              const showAsReady = preparationChoice === 'ready' || (preparationChoice !== 'made_to_order' && item.preparationType === 'ready');
+              if (showAsReady) {
+                return (
+                  <span className="bg-emerald-600/95 backdrop-blur-sm text-white text-[9px] sm:text-[10px] font-black px-1.5 sm:px-2 py-0.5 rounded shadow flex items-center gap-0.5" title="Already prepared & ready for instant dispatch">
+                    ⚡ Ready Now
+                  </span>
+                );
+              }
+              return (
+                <span className="bg-orange-500/95 backdrop-blur-sm text-white text-[9px] sm:text-[10px] font-bold px-1.5 sm:px-2 py-0.5 rounded shadow flex items-center gap-0.5" title="Prepared fresh on order">
+                  👨‍🍳 Made on Order
+                </span>
+              );
+            })()}
           </div>
         )}
 

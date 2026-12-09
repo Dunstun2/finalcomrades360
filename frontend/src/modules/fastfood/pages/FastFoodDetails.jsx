@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { Button } from '@/shared/components/button';
 import { usePersistentFetch } from '@/hooks/usePersistentFetch';
+import useRealtimeSync from '@/hooks/useRealtimeSync';
 import { useAuth } from '@/contexts/AuthContext';
 import { useCart } from '@/contexts/CartContext';
 import { useToast } from '@/shared/components/use-toast';
@@ -193,13 +194,18 @@ const FastFoodDetails = () => {
     return response;
   }, [id]);
 
-  const persistentFetchOptions = useMemo(() => ({ staleTime: 5 * 60 * 1000 }), []);
+  const persistentFetchOptions = useMemo(() => ({
+    staleTime: 60 * 1000,
+    scopes: ['fastfood', 'fast-food']
+  }), []);
 
-  const { data: fetchResponse, loading: hookLoading, error: hookError } = usePersistentFetch(
+  const { data: fetchResponse, loading: hookLoading, error: hookError, refresh: refreshFastFood } = usePersistentFetch(
     `fastfood_detail_${id}`,
     fetchFastFoodById,
     persistentFetchOptions
   );
+
+  useRealtimeSync(['fastfood', 'fast-food'], refreshFastFood);
 
   // Fetch Batch System Settings and Active Batches
   useEffect(() => {

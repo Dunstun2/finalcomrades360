@@ -1,5 +1,15 @@
 const { FastFood, User, Category, Subcategory, Cart, DeletedFastFood, sequelize } = require('../../../database/models.registry');
 const { Subscription, Plan, Benefit, Feature } = require('../../../database/models.registry');
+const cacheService = require('../../../scripts/services/cacheService');
+
+const invalidateHomepageBatchCache = async () => {
+    try {
+        await cacheService.delPattern('homepage:*');
+    } catch (e) {
+        console.error('[FastFoodController] Cache invalidation failed:', e.message);
+    }
+};
+
 const { Op } = require('sequelize');
 const fs = require('fs');
 const path = require('path');
@@ -704,10 +714,14 @@ exports.createFastFood = async (req, res, next) => {
 
         const newItem = await FastFood.create(createData);
 
-        // Respond immediately — don't block on delivery-fee sync or cache
+        if (newItem.approved || newItem.reviewStatus === 'approved') {
+            await invalidateHomepageBatchCache();
+        }
+
+        // Respond after cache bust so realtime listeners fetch fresh data immediately
         res.status(201).json({ success: true, data: newItem });
 
-        // Background: sync delivery fee across all vendor items + bust cache
+        // Background: sync delivery fee across all vendor items
         if (newItem.approved || newItem.reviewStatus === 'approved') {
             setImmediate(async () => {
                 try {
@@ -719,12 +733,6 @@ exports.createFastFood = async (req, res, next) => {
                     });
                 } catch (e) {
                     console.error('[createFastFood] Background delivery-fee sync failed:', e.message);
-                }
-                try {
-                    const cacheService = require('../../../scripts/services/cacheService');
-                    await cacheService.delPattern('homepage:*');
-                } catch (e) {
-                    console.error('[createFastFood] Background cache invalidation failed:', e.message);
                 }
             });
         }
@@ -1221,10 +1229,12 @@ exports.updateFastFood = async (req, res, next) => {
             deleteFiles(filesToDelete);
         }
 
-        // Respond immediately — don't wait for vendor-wide sync or cache
+        // Clear homepage cache before responding so WebSocket realtime refreshes get live data immediately
+        await invalidateHomepageBatchCache();
+
         res.status(200).json({ success: true, data: fastFood });
 
-        // Background: heavy vendor-wide delivery-fee sync + cache invalidation
+        // Background: heavy vendor-wide delivery-fee sync
         setImmediate(async () => {
             try {
                 if (shouldSyncSellerDeliveryFee) {
@@ -1236,12 +1246,6 @@ exports.updateFastFood = async (req, res, next) => {
                 }
             } catch (e) {
                 console.error('[updateFastFood] Background delivery-fee sync failed:', e.message);
-            }
-            try {
-                const cacheService = require('../../../scripts/services/cacheService');
-                await cacheService.delPattern('homepage:*');
-            } catch (e) {
-                console.error('[updateFastFood] Background cache invalidation failed:', e.message);
             }
         });
     } catch (error) {
@@ -1324,6 +1328,8 @@ exports.deleteFastFood = async (req, res) => {
             isActive: false,
             isAvailable: false
         });
+
+        await invalidateHomepageBatchCache();
 
         res.status(200).json({ success: true, message: 'Fast food item moved to recycle bin' });
     } catch (error) {

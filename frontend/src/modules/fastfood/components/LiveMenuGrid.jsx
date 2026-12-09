@@ -244,6 +244,7 @@ const LiveMenuGrid = ({ items = [], searchTerm = "", navigate, counts = null }) 
                                             key={`live-ready-${item.id}`}
                                             item={item}
                                             navigate={navigate}
+                                            preparationChoice="ready"
                                         />
                                     ))}
                                 </div>
@@ -275,6 +276,7 @@ const LiveMenuGrid = ({ items = [], searchTerm = "", navigate, counts = null }) 
                                             key={`live-order-${item.id}`}
                                             item={item}
                                             navigate={navigate}
+                                            preparationChoice="made_to_order"
                                         />
                                     ))}
                                 </div>
@@ -287,6 +289,7 @@ const LiveMenuGrid = ({ items = [], searchTerm = "", navigate, counts = null }) 
                                     key={item.id}
                                     item={item}
                                     navigate={navigate}
+                                    preparationChoice={prepFilter === 'all' ? undefined : prepFilter}
                                 />
                             ))}
                         </div>

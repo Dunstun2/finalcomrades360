@@ -235,6 +235,12 @@ module.exports = (sequelize, DataTypes) => {
       allowNull: true,
       comment: 'Longitude for seller business location calculation'
     },
+    fastFoodDeliveryFee: {
+      type: DataTypes.DECIMAL(10, 2),
+      allowNull: true,
+      defaultValue: null,
+      comment: 'Admin-only fast food home delivery base fee (KES) for this vendor'
+    },
 
     // Auto-confirm settings for sellers/vendors
     autoConfirmFastFood: {

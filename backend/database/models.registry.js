@@ -99,6 +99,11 @@ const VoucherPackage = require('../modules/vouchers/models/VoucherPackage')(sequ
 const Voucher = require('../modules/vouchers/models/Voucher')(sequelize, Sequelize.DataTypes);
 const VoucherRedemption = require('../modules/vouchers/models/VoucherRedemption')(sequelize, Sequelize.DataTypes);
 
+// ── Loyalty Points System ───────────────────────────────────────────────────
+const LoyaltyPointsLedger = require('../modules/loyalty/models/LoyaltyPointsLedger')(sequelize, Sequelize.DataTypes);
+const LoyaltyPointsConfig = require('../modules/loyalty/models/LoyaltyPointsConfig')(sequelize, Sequelize.DataTypes);
+const LoyaltyEarningRule = require('../modules/loyalty/models/LoyaltyEarningRule')(sequelize, Sequelize.DataTypes);
+
 const models = {
   User,
   PromoCode,
@@ -205,6 +210,12 @@ VoucherRedemption.belongsTo(Voucher, { foreignKey: 'voucherId', as: 'voucher' })
 VoucherRedemption.belongsTo(Order, { foreignKey: 'orderId', as: 'order' });
 Order.hasMany(VoucherRedemption, { foreignKey: 'orderId', as: 'voucherRedemptions' });
 
+// ── Loyalty Points Associations ─────────────────────────────────────────────
+LoyaltyPointsLedger.belongsTo(User, { foreignKey: 'userId', as: 'user' });
+User.hasMany(LoyaltyPointsLedger, { foreignKey: 'userId', as: 'loyaltyTransactions' });
+LoyaltyPointsLedger.belongsTo(Order, { foreignKey: 'orderId', as: 'order' });
+Order.hasMany(LoyaltyPointsLedger, { foreignKey: 'orderId', as: 'loyaltyTransactions' });
+
 // Re-export all models for easy access
 module.exports = {
   User,
@@ -300,6 +311,10 @@ module.exports = {
   VoucherPackage,
   Voucher,
   VoucherRedemption,
+  // Loyalty Points System
+  LoyaltyPointsLedger,
+  LoyaltyPointsConfig,
+  LoyaltyEarningRule,
   sequelize,
   Sequelize,
   Op: Sequelize.Op

@@ -5,6 +5,7 @@ import { FaHamburger, FaChevronDown, FaCheck } from 'react-icons/fa';
 import { useCategories } from '@/contexts/CategoriesContext';
 import api from '@/shared/services/api';
 import { isFastFoodOpen } from '@/utils/availabilityUtils';
+import useRealtimeSync from '@/hooks/useRealtimeSync';
 
 export default function FastFoodSection({ initialData = null, initialTotal = 0, initialCounts = null }) {
     const [items, setItems] = useState(initialData || []);
@@ -206,13 +207,21 @@ export default function FastFoodSection({ initialData = null, initialTotal = 0, 
     };
 
     useEffect(() => {
-        // Sync items with initialData if provided and we haven't modified selectedCategory
-        if (selectedCategory === 'all' && initialData && initialData.length > 0 && items.length === 0) {
+        // Keep page-1 items in sync whenever Home updates initialData
+        if (selectedCategory === 'all' && page === 1 && Array.isArray(initialData) && initialData.length > 0) {
             setItems(initialData);
             setHasMore(initialTotal > initialData.length);
             setLoading(false);
         }
-    }, [initialData, initialTotal]);
+    }, [initialData, initialTotal, selectedCategory, page]);
+
+    // Refresh fast food section in real time on updates (e.g. preparationType changes)
+    useRealtimeSync(['fastfood', 'fast-food'], () => {
+        fetchCounts(selectedCategory);
+        if (page === 1) {
+            fetchFastFood(false);
+        }
+    });
 
     useEffect(() => {
         setPage(1);
@@ -500,6 +509,7 @@ export default function FastFoodSection({ initialData = null, initialTotal = 0, 
                                     item={item}
                                     navigate={navigate}
                                     className="w-full"
+                                    preparationChoice={prepFilter === 'all' ? undefined : prepFilter}
                                 />
                             ))}
                             {loadingMore && Array.from({ length: getItemsPerRow() * 2 }).map((_, i) => (

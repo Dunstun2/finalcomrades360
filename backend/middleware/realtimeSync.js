@@ -6,7 +6,8 @@ function inferScopeFromPath(path = '') {
   const clean = path.split('?')[0] || '';
   if (!clean.startsWith('/api/')) return 'system';
   const parts = clean.replace('/api/', '').split('/').filter(Boolean);
-  return parts[0] || 'system';
+  const rawScope = parts[0] || 'system';
+  return rawScope === 'fast-food' ? 'fastfood' : rawScope;
 }
 
 function realtimeSyncMiddleware(req, res, next) {

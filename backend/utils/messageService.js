@@ -61,8 +61,8 @@ const getWhatsAppStatus = async () => {
 
     if (method === 'cloud') {
         const hasCredentials = Boolean(
-            dbConfig?.metaAccessToken || 
-            process.env.META_WHATSAPP_TOKEN || 
+            dbConfig?.metaAccessToken ||
+            process.env.META_WHATSAPP_TOKEN ||
             process.env.WHATSAPP_CLOUD_TOKEN
         );
         return {

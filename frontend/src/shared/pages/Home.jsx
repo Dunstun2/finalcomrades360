@@ -638,7 +638,8 @@ const batchUrl = isMarketingMode ? '/ultra-fast/batch?marketing=true' : '/ultra-
     `home_data_v20_critical_refresh_${isMarketingMode ? 'marketing' : 'personal'}`,
     batchUrl,
     {
-      staleTime: 5 * 60 * 1000, // 5 minutes stale time
+      staleTime: 60 * 1000, // 1 minute fallback stale time; busted immediately on realtime updates
+      scopes: ['products', 'services', 'fastfood', 'fast-food', 'categories', 'hero-promotions'],
       transform: cleanHomeDataForCache
     }
   );
@@ -842,7 +843,7 @@ const batchUrl = isMarketingMode ? '/ultra-fast/batch?marketing=true' : '/ultra-
   const loadData = refreshHomeData;
 
   // Real-time synchronization: refresh the homepage content when related items are modified
-  useRealtimeSync(['products', 'services', 'fastfood', 'maintenance', 'platform_settings'], loadData);
+  useRealtimeSync(['products', 'services', 'fastfood', 'fast-food', 'maintenance', 'platform_settings'], loadData);
 
   // Initial load handled by hook
   // useEffect(() => {

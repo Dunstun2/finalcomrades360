@@ -1649,6 +1649,18 @@ const FastFoodForm = ({
         const savedData = response.data?.data || response.data;
         setSavedItem(savedData);
 
+        // Immediately bust client persistent caches so Home / FastFoodDetails show updates right away
+        try {
+          localStorage.removeItem('home_data_v20_critical_refresh_personal');
+          localStorage.removeItem('home_data_v20_critical_refresh_marketing');
+          const targetId = savedData?.id || id;
+          if (apiType === 'product' && targetId) {
+            localStorage.removeItem(`product_detail_${targetId}`);
+          } else if (targetId) {
+            localStorage.removeItem(`fastfood_detail_${targetId}`);
+          }
+        } catch (_) {}
+
         if (onAfterSave) {
           onAfterSave(savedData);
         }

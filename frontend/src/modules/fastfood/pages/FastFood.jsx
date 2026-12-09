@@ -15,6 +15,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import MaintenanceOverlay from '@/shared/components/MaintenanceOverlay';
 import PageLayout from '@/shared/components/PageLayout';
 import { isFastFoodOpen } from '@/utils/availabilityUtils';
+import useRealtimeSync from '@/hooks/useRealtimeSync';
 
 export default function FastFood() {
     const [items, setItems] = useState([]);
@@ -239,6 +240,13 @@ export default function FastFood() {
     }, []);
 
     useEffect(() => { fetchFastFood(1, true); }, [selectedCategory, selectedSubcategory, activeTab, userLocation, urlSearchQuery, fetchFastFood]);
+
+    const handleRealtimeFastFoodRefresh = useCallback(() => {
+        fetchCounts();
+        fetchFastFood(1, true);
+    }, [fetchCounts, fetchFastFood]);
+
+    useRealtimeSync(['fastfood', 'fast-food'], handleRealtimeFastFoodRefresh);
 
     useEffect(() => {
         if (activeTab === 'live') return;
@@ -535,7 +543,12 @@ export default function FastFood() {
                                                             ? madeToOrderItems
                                                             : sortedItems
                                                     ).map((item) => (
-                                                        <FastFoodCard key={item.id} item={item} navigate={navigate} />
+                                                        <FastFoodCard
+                                                            key={item.id}
+                                                            item={item}
+                                                            navigate={navigate}
+                                                            preparationChoice={prepFilter === 'all' ? undefined : prepFilter}
+                                                        />
                                                     ))}
                                                 </div>
                                             </div>

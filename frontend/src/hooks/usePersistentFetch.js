@@ -15,7 +15,8 @@ export const usePersistentFetch = (key, urlOrFetcher, options = {}) => {
     const {
         revalidateOnMount = true,
         staleTime = 0,
-        initialData = null
+        initialData = null,
+        scopes = null
     } = options;
 
     // Initialize state from localStorage if available, otherwise initialData
@@ -37,6 +38,8 @@ export const usePersistentFetch = (key, urlOrFetcher, options = {}) => {
     const [error, setError] = useState(null);
     const [isOffline, setIsOffline] = useState(!navigator.onLine);
     const lastFetchTime = useRef(0);
+
+    const scopesKey = Array.isArray(scopes) ? scopes.join(',') : '';
 
     // Helper to determining if we should revalidate
     const shouldRevalidate = useCallback(() => {
@@ -145,8 +148,14 @@ export const usePersistentFetch = (key, urlOrFetcher, options = {}) => {
 
         // Listen for global real-time updates to trigger fresh fetching
         const handleGlobalUpdate = (e) => {
-            // If the scope matches or it's a critical system update
-            if (e.detail?.scope === 'system' || e.detail?.scope === key.split('_')[0]) {
+            const incomingScope = e.detail?.scope === 'fast-food' ? 'fastfood' : e.detail?.scope;
+            const normalizedConfigured = scopesKey
+                ? scopesKey.split(',').map(s => (s === 'fast-food' ? 'fastfood' : s))
+                : [];
+            const matchesConfigured = normalizedConfigured.includes(incomingScope);
+
+            if (incomingScope === 'system' || incomingScope === key.split('_')[0] || matchesConfigured) {
+                try { localStorage.removeItem(key); } catch (_) {}
                 fetchData(false); // Force non-silent refresh
             }
         };
@@ -157,7 +166,18 @@ export const usePersistentFetch = (key, urlOrFetcher, options = {}) => {
             window.removeEventListener('offline', handleOffline);
             window.removeEventListener('realtime:data-updated', handleGlobalUpdate);
         };
-    }, [key, fetchData, shouldRevalidate, initialData]);
+    }, [key, fetchData, shouldRevalidate, initialData, scopesKey]);
 
-    return { data, loading, error, refresh: () => fetchData(false), isOffline };
+    const refresh = useCallback(() => {
+        try { localStorage.removeItem(key); } catch (_) {}
+        return fetchData(false);
+    }, [key, fetchData]);
+
+    return {
+        data,
+        loading,
+        error,
+        refresh,
+        isOffline
+    };
 };
