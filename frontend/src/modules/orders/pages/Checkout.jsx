@@ -25,7 +25,13 @@ const getFastFoodSellerKey = (item) => {
   return fastFood.vendor || fastFood.vendorId || fastFood.sellerId || fastFood.userId || item.fastFoodId || item.id;
 };
 
-const getFastFoodBaseDeliveryFee = (item) => Number(item?.deliveryFee || item?.fastFood?.deliveryFee || 0);
+const getFastFoodBaseDeliveryFee = (item) => {
+  const vendorFee = item?.fastFood?.vendorDetail?.fastFoodDeliveryFee;
+  if (vendorFee !== null && vendorFee !== undefined) {
+    return Number(vendorFee);
+  }
+  return Number(item?.deliveryFee ?? item?.fastFood?.deliveryFee ?? 0);
+};
 
 const buildFastFoodSellerQuantityMap = (items = []) => {
   const quantities = new Map();

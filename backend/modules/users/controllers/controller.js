@@ -406,6 +406,20 @@ const updateProfile = async (req, res, next) => {
     const user = await User.findByPk(userId);
     if (!user) return res.status(404).json({ message: 'User not found.' });
 
+    // Sellers/users cannot set or modify their own fastFoodDeliveryFee; Admin-only field
+    if (Object.prototype.hasOwnProperty.call(req.body || {}, 'fastFoodDeliveryFee')) {
+      const rawFee = req.body.fastFoodDeliveryFee;
+      const requestedFee = rawFee === '' || rawFee === null || rawFee === undefined ? null : Number(rawFee);
+      const currentFee = user.fastFoodDeliveryFee !== null && user.fastFoodDeliveryFee !== undefined
+        ? Number(user.fastFoodDeliveryFee)
+        : null;
+      if (requestedFee !== currentFee) {
+        return res.status(403).json({
+          message: 'Only administrators can set or modify the seller fast food delivery fee.'
+        });
+      }
+    }
+
     // Handle file upload if present
     if (req.file) {
       const oldProfileImage = user.profileImage;

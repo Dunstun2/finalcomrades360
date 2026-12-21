@@ -272,7 +272,7 @@ const getCartDataInternal = async (userId, cartType = 'personal') => {
           'sizeVariants', 'comboOptions'
         ],
         include: [
-          { model: User, as: 'vendorDetail', attributes: ['id', 'name', 'businessName'] },
+          { model: User, as: 'vendorDetail', attributes: ['id', 'name', 'businessName', 'fastFoodDeliveryFee'] },
           { model: User, as: 'creator', attributes: ['id', 'name', 'businessName'] }
         ]
       },
@@ -424,10 +424,13 @@ const getCartDataInternal = async (userId, cartType = 'personal') => {
       totalCommission += currentCommission;
 
       if (item.itemType === 'fastfood') {
-        // PRIORITIZE LIVE DATA: Use fastFood model's fee if it exists
-        const lineDeliveryFee = item.fastFood?.deliveryFee !== null && item.fastFood?.deliveryFee !== undefined
-          ? Number(item.fastFood.deliveryFee)
-          : Number(item.deliveryFee || 0);
+        // PRIORITIZE ADMIN-SET SELLER PROFILE FEE -> LIVE ITEM FEE -> STORED CART FEE
+        const vendorProfileFee = item.fastFood?.vendorDetail?.fastFoodDeliveryFee;
+        const lineDeliveryFee = vendorProfileFee !== null && vendorProfileFee !== undefined
+          ? Number(vendorProfileFee)
+          : (item.fastFood?.deliveryFee !== null && item.fastFood?.deliveryFee !== undefined
+            ? Number(item.fastFood.deliveryFee)
+            : Number(item.deliveryFee || 0));
         item.setDataValue('deliveryFee', lineDeliveryFee);
       } else {
         // Derive unit fee from joined data for robustness

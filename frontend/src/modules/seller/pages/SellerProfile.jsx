@@ -30,6 +30,7 @@ export default function SellerProfile() {
     const [saving, setSaving] = useState(false);
     const [activeTab, setActiveTab] = useState('personal'); // personal, business, preferences
     const [profileComplete, setProfileComplete] = useState(true);
+    const [adminFastFoodDeliveryFee, setAdminFastFoodDeliveryFee] = useState(null);
     const { alertState, showAlert, closeAlert } = useAlert();
     const [formData, setFormData] = useState({
         // Personal data
@@ -102,6 +103,11 @@ export default function SellerProfile() {
                 sellsFastFood: user.sellsFastFood || false,
                 offersServices: user.offersServices || false
             };
+            setAdminFastFoodDeliveryFee(
+                user.fastFoodDeliveryFee !== null && user.fastFoodDeliveryFee !== undefined
+                    ? Number(user.fastFoodDeliveryFee)
+                    : null
+            );
             setFormData(data);
             setProfileComplete(isSellerProfileComplete(data));
         } catch (error) {
@@ -557,6 +563,26 @@ export default function SellerProfile() {
                                         />
                                     </div>
                                     <p className="text-xs text-gray-500 mt-1">Format: 07/01XXXXXXXX or +254XXXXXXXXX</p>
+                                </div>
+
+                                <div className="bg-orange-50/70 border border-orange-200 rounded-lg p-4">
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                        <div>
+                                            <label className="block text-sm font-bold text-gray-800">
+                                                Fast Food Home Delivery Fee
+                                            </label>
+                                            <p className="text-xs text-gray-600 mt-0.5">
+                                                Assigned and managed exclusively by platform administrators for your kitchen.
+                                            </p>
+                                        </div>
+                                        <span className="inline-flex items-center px-3 py-1.5 rounded-lg bg-white border border-orange-300 text-sm font-bold text-orange-700">
+                                            {adminFastFoodDeliveryFee === null
+                                                ? 'Not set by Admin yet'
+                                                : adminFastFoodDeliveryFee === 0
+                                                    ? 'Free Delivery (KES 0)'
+                                                    : `KES ${adminFastFoodDeliveryFee.toLocaleString()}`}
+                                        </span>
+                                    </div>
                                 </div>
                             </div>
 

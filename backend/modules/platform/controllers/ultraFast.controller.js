@@ -358,6 +358,9 @@ const getHomepageBatchData = async (req, res) => {
               'categoryId', 'subcategoryId', 'status',
               'preparationType', 'readyQuantity', 'preparationTimeMinutes'
             ],
+            include: [
+              { model: User, as: 'vendorDetail', attributes: ['id', 'name', 'businessName', 'fastFoodDeliveryFee'] }
+            ],
             order: [['createdAt', 'DESC']],
             limit: 48
           }),
@@ -657,6 +660,14 @@ const getHomepageBatchData = async (req, res) => {
     const fastFood = fastFoodRes.items.map(item => {
       try {
         const plain = item.get ? item.get({ plain: true }) : item;
+        // Prioritize admin-set seller profile fastFoodDeliveryFee
+        const vendorFee = plain.vendorDetail?.fastFoodDeliveryFee;
+        if (vendorFee !== null && vendorFee !== undefined) {
+          const numericVendorFee = Number(vendorFee);
+          if (Number.isFinite(numericVendorFee) && numericVendorFee >= 0) {
+            plain.deliveryFee = numericVendorFee;
+          }
+        }
         // Map FastFood prices for consistency
         plain.price = plain.discountPrice || plain.displayPrice || plain.basePrice || 0;
         plain.displayPrice = plain.displayPrice || plain.basePrice || 0;

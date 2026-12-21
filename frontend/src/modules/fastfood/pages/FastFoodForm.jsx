@@ -278,6 +278,19 @@ const FastFoodForm = ({
   const [galleryPreviews, setGalleryPreviews] = useState([]); // { url, isFile, original }
   const [vendorInfo, setVendorInfo] = useState(null);
 
+  const selectedSellerProfile = isAdmin && formData.vendor
+    ? sellers.find((s) => String(s.id) === String(formData.vendor))
+    : null;
+  const rawSellerProfileFee =
+    selectedSellerProfile?.fastFoodDeliveryFee ??
+    vendorInfo?.fastFoodDeliveryFee ??
+    initialProduct?.vendorDetail?.fastFoodDeliveryFee ??
+    (isSellerContext ? currentUser?.fastFoodDeliveryFee : null);
+  const sellerProfileFee =
+    rawSellerProfileFee !== null && rawSellerProfileFee !== undefined && rawSellerProfileFee !== ''
+      ? Number(rawSellerProfileFee)
+      : null;
+
   // Auto-save integration
   const draftKey = `fastfood_draft_${id || 'new'}`;
 
@@ -797,9 +810,15 @@ const FastFoodForm = ({
             minOrderQty: item.minOrderQty !== undefined && item.minOrderQty !== null ? item.minOrderQty : 1,
             maxOrderQty: item.maxOrderQty || '',
             allergens: ensureArray(item.allergens),
-            // Delivery Configuration
-            deliveryFeeType: item.deliveryFeeType || 'fixed',
-            deliveryFee: item.deliveryFee !== undefined && item.deliveryFee !== null ? item.deliveryFee : '',
+            // Delivery Configuration (prefer admin-set seller profile fee if configured)
+            deliveryFeeType:
+              item.vendorDetail?.fastFoodDeliveryFee !== null && item.vendorDetail?.fastFoodDeliveryFee !== undefined
+                ? (Number(item.vendorDetail.fastFoodDeliveryFee) === 0 ? 'free' : 'fixed')
+                : (item.deliveryFeeType || 'fixed'),
+            deliveryFee:
+              item.vendorDetail?.fastFoodDeliveryFee !== null && item.vendorDetail?.fastFoodDeliveryFee !== undefined
+                ? Number(item.vendorDetail.fastFoodDeliveryFee)
+                : (item.deliveryFee !== undefined && item.deliveryFee !== null ? item.deliveryFee : ''),
             deliveryCoverageZones: ensureArray(item.deliveryCoverageZones).join(', '),
             // Marketing Configuration
             marketingCommissionType: item.marketingCommissionType || 'flat',
@@ -891,12 +910,20 @@ const FastFoodForm = ({
     if (isAdmin && formData.vendor && sellers.length > 0) {
       const selectedSeller = sellers.find(s => String(s.id) === String(formData.vendor));
       if (selectedSeller) {
+        const hasProfileFee = selectedSeller.fastFoodDeliveryFee !== null && selectedSeller.fastFoodDeliveryFee !== undefined;
+        const profileFeeNum = hasProfileFee ? Number(selectedSeller.fastFoodDeliveryFee) : null;
         setFormData(prev => ({
           ...prev,
           kitchenVendor: selectedSeller.businessName || prev.kitchenVendor,
           vendorLocation: selectedSeller.businessAddress || prev.vendorLocation,
           vendorLat: selectedSeller.businessLat || prev.vendorLat,
-          vendorLng: selectedSeller.businessLng || prev.vendorLng
+          vendorLng: selectedSeller.businessLng || prev.vendorLng,
+          ...(hasProfileFee && Number.isFinite(profileFeeNum)
+            ? {
+                deliveryFee: profileFeeNum,
+                deliveryFeeType: profileFeeNum === 0 ? 'free' : 'fixed'
+              }
+            : {})
         }));
       }
     }
@@ -1072,37 +1099,39 @@ const FastFoodForm = ({
         return;
       }
 
-      // 2. Delivery Configuration Validation
-      if (!formData.deliveryFeeType) {
-        showListingError(
-          'Delivery Fee Type Required',
-          'Please select a Delivery Fee Type (Fixed, Percentage, or Free Delivery) before listing this item.',
-          'deliveryFeeType'
-        );
-        return;
-      }
-
-      const fee = parseFloat(formData.deliveryFee);
-      // If "Free Delivery" is selected, fee MUST be 0
-      if (formData.deliveryFeeType === 'free') {
-        if (fee > 0) {
+      // 2. Delivery Configuration Validation (skipped when Seller Profile fee is already configured by Admin)
+      if (sellerProfileFee === null) {
+        if (!formData.deliveryFeeType) {
           showListingError(
-            'Invalid Delivery Fee',
-            'You selected Free Delivery, but the Delivery Fee is set to a value greater than 0. Please set it to 0 or change the delivery type.',
-            'deliveryFee'
+            'Delivery Fee Type Required',
+            'Please select a Delivery Fee Type (Fixed, Percentage, or Free Delivery) before listing this item.',
+            'deliveryFeeType'
           );
           return;
         }
-      }
-      // If NOT Free Delivery, fee must be > 0
-      else {
-        if (isNaN(fee) || fee <= 0) {
-          showListingError(
-            'Delivery Fee Required',
-            'A valid Delivery Fee greater than 0 is required for the selected delivery type. Please enter a delivery fee or switch to Free Delivery.',
-            'deliveryFee'
-          );
-          return;
+
+        const fee = parseFloat(formData.deliveryFee);
+        // If "Free Delivery" is selected, fee MUST be 0
+        if (formData.deliveryFeeType === 'free') {
+          if (fee > 0) {
+            showListingError(
+              'Invalid Delivery Fee',
+              'You selected Free Delivery, but the Delivery Fee is set to a value greater than 0. Please set it to 0 or change the delivery type.',
+              'deliveryFee'
+            );
+            return;
+          }
+        }
+        // If NOT Free Delivery, fee must be > 0
+        else {
+          if (isNaN(fee) || fee <= 0) {
+            showListingError(
+              'Delivery Fee Required',
+              'A valid Delivery Fee greater than 0 is required for the selected delivery type. Please enter a delivery fee or switch to Free Delivery.',
+              'deliveryFee'
+            );
+            return;
+          }
         }
       }
 
@@ -1373,8 +1402,8 @@ const FastFoodForm = ({
       return;
     }
 
-    // Delivery Fee Validation: Required for made-to-order (ready-to-order uses platform system route fee)
-    if (!isSellerContext && formData.deliveryFeeType !== 'free' && formData.preparationType !== 'ready') {
+    // Delivery Fee Validation: Required for made-to-order unless seller profile fee is set by Admin
+    if (!isSellerContext && sellerProfileFee === null && formData.deliveryFeeType !== 'free' && formData.preparationType !== 'ready') {
       // If fixed or percentage, fee must be > 0 and present for made-to-order
       if (!formData.deliveryFee || parseFloat(formData.deliveryFee) <= 0) {
         console.error('❌ Validation Failed: Delivery Fee invalid');
@@ -2634,17 +2663,47 @@ const FastFoodForm = ({
               </p>
             </div>
 
-            {!isSellerContext && (
+            {isSellerContext ? (
+              <div className="md:col-span-2 bg-orange-50/80 border border-orange-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="text-sm font-bold text-gray-900">Home Delivery Fee (Admin-Managed)</p>
+                  <p className="text-xs text-gray-600 mt-0.5">
+                    Set once on your seller profile by platform Administrators. Applies to all your Fast Food items.
+                  </p>
+                </div>
+                <span className="px-3 py-1.5 rounded-lg bg-white border border-orange-300 text-sm font-bold text-orange-700">
+                  {sellerProfileFee === null
+                    ? 'Assigned on Approval'
+                    : sellerProfileFee === 0
+                      ? 'Free Delivery (Ksh 0)'
+                      : `Ksh ${sellerProfileFee.toLocaleString()}`}
+                </span>
+              </div>
+            ) : (
               <>
+                {sellerProfileFee !== null && (
+                  <div className="md:col-span-2 bg-emerald-50 border border-emerald-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <p className="text-sm font-bold text-emerald-900">Seller Profile Delivery Fee Active</p>
+                      <p className="text-xs text-emerald-700 mt-0.5">
+                        This vendor has an Admin-configured Fast Food Delivery Fee. To change it for all items by this seller, edit it in User Management or Seller Management.
+                      </p>
+                    </div>
+                    <span className="px-3 py-1.5 rounded-lg bg-white border border-emerald-300 text-sm font-bold text-emerald-800">
+                      {sellerProfileFee === 0 ? 'Free Delivery (Ksh 0)' : `Ksh ${sellerProfileFee.toLocaleString()}`}
+                    </span>
+                  </div>
+                )}
+
                 <div className="md:col-span-1">
                   <Label htmlFor="deliveryFeeType">Delivery Fee Type</Label>
                   <select
                     id="deliveryFeeType"
                     name="deliveryFeeType"
-                    value={formData.deliveryFeeType}
+                    value={sellerProfileFee !== null ? (sellerProfileFee === 0 ? 'free' : 'fixed') : formData.deliveryFeeType}
                     onChange={handleInputChange}
-                    className="w-full px-4 py-3 border-2 border-blue-100 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 bg-white text-gray-900 font-semibold shadow-sm hover:border-blue-200 transition-all appearance-none cursor-pointer"
-                    disabled={isViewMode}
+                    className="w-full px-4 py-3 border-2 border-blue-100 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 bg-white text-gray-900 font-semibold shadow-sm hover:border-blue-200 transition-all appearance-none cursor-pointer disabled:bg-gray-100 disabled:cursor-not-allowed"
+                    disabled={isViewMode || sellerProfileFee !== null}
                   >
                     <option value="fixed">Fixed Amount (Ksh)</option>
                     <option value="percentage">Percentage (%)</option>
@@ -2652,23 +2711,25 @@ const FastFoodForm = ({
                   </select>
                 </div>
 
-                {formData.deliveryFeeType !== 'free' && (
+                {(sellerProfileFee !== null ? sellerProfileFee > 0 : formData.deliveryFeeType !== 'free') && (
                   <div className="md:col-span-1">
                     <Label htmlFor="deliveryFee">
-                      Delivery Fee {formData.deliveryFeeType === 'percentage' ? '(%)' : '(Ksh)'} {formData.preparationType !== 'ready' ? '*' : '(Optional Override)'}
+                      Delivery Fee {formData.deliveryFeeType === 'percentage' ? '(%)' : '(Ksh)'} {sellerProfileFee !== null ? '(From Seller Profile)' : (formData.preparationType !== 'ready' ? '*' : '(Optional Override)')}
                     </Label>
                     <Input
                       id="deliveryFee"
                       name="deliveryFee"
                       type="number"
-                      value={formData.deliveryFee}
+                      value={sellerProfileFee !== null ? sellerProfileFee : formData.deliveryFee}
                       onChange={handleInputChange}
                       placeholder={formData.preparationType === 'ready' ? "Uses system route fee by default" : "e.g. 100"}
                       min="0"
                       max={formData.deliveryFeeType === 'percentage' ? 100 : undefined}
-                      disabled={isViewMode}
+                      disabled={isViewMode || sellerProfileFee !== null}
                     />
-                    {formData.preparationType === 'ready' ? (
+                    {sellerProfileFee !== null ? (
+                      <p className="text-xs text-emerald-700 mt-1">Inherited automatically from the seller&apos;s Admin-configured delivery fee.</p>
+                    ) : formData.preparationType === 'ready' ? (
                       <p className="text-xs text-blue-600 mt-1">Ready-to-order meals use the system route delivery fee by default.</p>
                     ) : (
                       <p className="text-xs text-amber-700 mt-1">Each prepared-on-order meal has its unique custom delivery fee.</p>

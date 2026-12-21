@@ -214,6 +214,15 @@ async function notifyOrderPacked(orderItem, worker) {
 function calculateFastFoodDeliveryFee(fastFood, platformConfig = {}, cartItem = null) {
     if (!fastFood) return 0;
 
+    // 0. Canonical Seller Profile Delivery Fee (set once per vendor by Admin)
+    const vendorProfileFee = fastFood.vendorDetail?.fastFoodDeliveryFee;
+    if (vendorProfileFee !== null && vendorProfileFee !== undefined) {
+        const parsedVendorFee = parseFloat(vendorProfileFee);
+        if (Number.isFinite(parsedVendorFee) && parsedVendorFee >= 0) {
+            return parsedVendorFee;
+        }
+    }
+
     let systemFee = 0;
     if (platformConfig.delivery_route_fees?.seller_to_customer?.fee !== undefined) {
         systemFee = parseFloat(platformConfig.delivery_route_fees.seller_to_customer.fee);

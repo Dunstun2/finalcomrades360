@@ -50,7 +50,11 @@ const calculateGroupedDeliveryFee = (items = []) => {
     .forEach((item) => {
       const sellerKey = `fastfood:${getFastFoodSellerKey(item)}`;
       if (!sellerFees.has(sellerKey)) {
-        sellerFees.set(sellerKey, Number(item.deliveryFee || item.fastFood?.deliveryFee || 0));
+        const vendorFee = item.fastFood?.vendorDetail?.fastFoodDeliveryFee;
+        const resolvedFee = vendorFee !== null && vendorFee !== undefined
+          ? Number(vendorFee)
+          : Number(item.fastFood?.deliveryFee ?? item.deliveryFee ?? 0);
+        sellerFees.set(sellerKey, resolvedFee);
       }
     });
 

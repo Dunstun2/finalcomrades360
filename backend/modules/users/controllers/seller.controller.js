@@ -764,6 +764,20 @@ const updateSellerSettings = async (req, res, next) => {
     const user = await User.findByPk(req.user.id);
     if (!user) return res.status(404).json({ success: false, error: 'User not found' });
 
+    if (Object.prototype.hasOwnProperty.call(req.body || {}, 'fastFoodDeliveryFee')) {
+      const rawFee = req.body.fastFoodDeliveryFee;
+      const requestedFee = rawFee === '' || rawFee === null || rawFee === undefined ? null : Number(rawFee);
+      const currentFee = user.fastFoodDeliveryFee !== null && user.fastFoodDeliveryFee !== undefined
+        ? Number(user.fastFoodDeliveryFee)
+        : null;
+      if (requestedFee !== currentFee) {
+        return res.status(403).json({
+          success: false,
+          error: 'Only administrators can set or modify your fast food delivery fee.'
+        });
+      }
+    }
+
     const updates = {};
     if (autoConfirmFastFood !== undefined) updates.autoConfirmFastFood = !!autoConfirmFastFood;
     if (autoConfirmProducts !== undefined) updates.autoConfirmProducts = !!autoConfirmProducts;
@@ -777,7 +791,10 @@ const updateSellerSettings = async (req, res, next) => {
       settings: {
         autoConfirmFastFood: user.autoConfirmFastFood,
         autoConfirmProducts: user.autoConfirmProducts,
-        defaultProductShippingType: user.defaultProductShippingType
+        defaultProductShippingType: user.defaultProductShippingType,
+        fastFoodDeliveryFee: user.fastFoodDeliveryFee !== null && user.fastFoodDeliveryFee !== undefined
+          ? Number(user.fastFoodDeliveryFee)
+          : null
       }
     });
   } catch (e) {

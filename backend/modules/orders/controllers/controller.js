@@ -926,10 +926,17 @@ const createOrderFromCart = async (req, res) => {
       const product = cartItem.product;
       const rawSellerId = product.sellerId || product.vendor || product.userId;
       let sellerId = null;
+      let sellerFastFoodFee = null;
       if (rawSellerId) {
         const sellerExists = await User.findByPk(rawSellerId, { transaction: t });
         if (sellerExists) {
           sellerId = rawSellerId;
+          if (sellerExists.fastFoodDeliveryFee !== null && sellerExists.fastFoodDeliveryFee !== undefined) {
+            const parsedSellerFee = Number(sellerExists.fastFoodDeliveryFee);
+            if (Number.isFinite(parsedSellerFee) && parsedSellerFee >= 0) {
+              sellerFastFoodFee = parsedSellerFee;
+            }
+          }
         } else {
           console.warn(`⚠️  Seller ID ${rawSellerId} not found for item ${product.name}. Setting sellerId to NULL.`);
         }
@@ -947,21 +954,25 @@ const createOrderFromCart = async (req, res) => {
 
       let itemDeliveryFee = Number(cartItem.deliveryFee);
       if (cartItem.type === 'fastfood') {
-        const prepType = String(product?.preparationType || '').toLowerCase();
-        const isReady = prepType === 'ready' || prepType === 'ready_to_order';
-        if (isReady) {
-          let systemRouteFee = 0;
-          try {
-            const routeFeesConfig = await PlatformConfig.findOne({ where: { key: 'delivery_route_fees' }, transaction: t });
-            if (routeFeesConfig) {
-              const routeFees = typeof routeFeesConfig.value === 'string' ? JSON.parse(routeFeesConfig.value) : routeFeesConfig.value;
-              systemRouteFee = Number(routeFees?.seller_to_customer?.fee || 0);
-            }
-          } catch (e) {}
-          itemDeliveryFee = systemRouteFee > 0 ? systemRouteFee : Number(product?.deliveryFee || 0);
+        if (sellerFastFoodFee !== null) {
+          itemDeliveryFee = sellerFastFoodFee;
         } else {
-          // Made to order: unique per-item delivery fee set by admin
-          itemDeliveryFee = Number(product?.deliveryFee || 0);
+          const prepType = String(product?.preparationType || '').toLowerCase();
+          const isReady = prepType === 'ready' || prepType === 'ready_to_order';
+          if (isReady) {
+            let systemRouteFee = 0;
+            try {
+              const routeFeesConfig = await PlatformConfig.findOne({ where: { key: 'delivery_route_fees' }, transaction: t });
+              if (routeFeesConfig) {
+                const routeFees = typeof routeFeesConfig.value === 'string' ? JSON.parse(routeFeesConfig.value) : routeFeesConfig.value;
+                systemRouteFee = Number(routeFees?.seller_to_customer?.fee || 0);
+              }
+            } catch (e) {}
+            itemDeliveryFee = systemRouteFee > 0 ? systemRouteFee : Number(product?.deliveryFee || 0);
+          } else {
+            // Made to order: unique per-item delivery fee set by admin
+            itemDeliveryFee = Number(product?.deliveryFee || 0);
+          }
         }
       } else if (!Number.isFinite(itemDeliveryFee)) {
         const baseFee = Number(product?.deliveryFee || cartItem.deliveryFee || 0);

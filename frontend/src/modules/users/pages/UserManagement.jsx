@@ -475,6 +475,7 @@ const EditUserModal = ({ isOpen, onClose, user, onUserUpdated }) => {
     phone: '',
     gender: '',
     campus: '',
+    fastFoodDeliveryFee: '',
     role: 'customer',
     roles: ['customer'],
     status: 'active',
@@ -501,6 +502,10 @@ const EditUserModal = ({ isOpen, onClose, user, onUserUpdated }) => {
         phone: user.phone || '',
         gender: user.gender || '',
         campus: user.campus || '',
+        fastFoodDeliveryFee:
+          user.fastFoodDeliveryFee !== null && user.fastFoodDeliveryFee !== undefined
+            ? String(user.fastFoodDeliveryFee)
+            : '',
         role: user.role || 'customer',
         roles: Array.isArray(user.roles) ? user.roles : [user.role || 'customer'],
         status: user.isFrozen ? 'frozen' : 'active',
@@ -587,12 +592,29 @@ const EditUserModal = ({ isOpen, onClose, user, onUserUpdated }) => {
 
     try {
       // Prepare data for different API endpoints
+      const isSellerUser =
+        formData.roles?.includes('seller') ||
+        formData.role === 'seller' ||
+        user?.sellsFastFood;
+
+      const parsedFastFoodFee =
+        formData.fastFoodDeliveryFee === '' || formData.fastFoodDeliveryFee === null || formData.fastFoodDeliveryFee === undefined
+          ? null
+          : Number(formData.fastFoodDeliveryFee);
+
+      if (isSellerUser && parsedFastFoodFee !== null && (Number.isNaN(parsedFastFoodFee) || parsedFastFoodFee < 0)) {
+        setError('Fast food delivery fee must be a valid non-negative number.');
+        setLoading(false);
+        return;
+      }
+
       const basicInfoData = {
         name: formData.name,
         email: formData.email,
         phone: formData.phone,
         gender: formData.gender,
-        campus: formData.campus
+        campus: formData.campus,
+        ...(isSellerUser ? { fastFoodDeliveryFee: parsedFastFoodFee } : {})
       };
 
       const statusData = {
@@ -776,6 +798,28 @@ const EditUserModal = ({ isOpen, onClose, user, onUserUpdated }) => {
                     placeholder="University or campus name"
                   />
                 </div>
+
+                {(formData.roles?.includes('seller') || formData.role === 'seller' || user?.sellsFastFood) && (
+                  <div className="md:col-span-2 bg-orange-50/80 border border-orange-200 rounded-lg p-3">
+                    <label htmlFor="fastFoodDeliveryFee" className="block text-sm font-medium text-gray-800 mb-1">
+                      Fast Food Home Delivery Fee (KES) — Admin Only
+                    </label>
+                    <input
+                      type="number"
+                      id="fastFoodDeliveryFee"
+                      name="fastFoodDeliveryFee"
+                      min="0"
+                      step="1"
+                      value={formData.fastFoodDeliveryFee}
+                      onChange={handleInputChange}
+                      className="w-full px-3 py-2 border border-orange-300 rounded-lg bg-white focus:ring-2 focus:ring-orange-500 focus:border-orange-500"
+                      placeholder="Leave blank for default, or enter 0 for Free Delivery (e.g. 50)"
+                    />
+                    <p className="text-xs text-gray-600 mt-1">
+                      Set once per vendor by Admin. Automatically applies across all Fast Food items belonging to this seller. Sellers cannot change this value.
+                    </p>
+                  </div>
+                )}
               </div>
             )}
 

@@ -253,7 +253,7 @@ exports.getAllFastFoods = async (req, res) => {
             {
                 model: User,
                 as: 'vendorDetail',
-                attributes: ['id', 'name', 'email', 'phone', 'businessName']
+                attributes: ['id', 'name', 'email', 'phone', 'businessName', 'fastFoodDeliveryFee']
             }
         ];
 
@@ -294,6 +294,15 @@ exports.getAllFastFoods = async (req, res) => {
 
             // Add open status
             plain.isOpen = isFastFoodOpen(plain);
+
+            // Prioritize admin-set seller profile delivery fee when configured
+            if (plain.vendorDetail?.fastFoodDeliveryFee !== null && plain.vendorDetail?.fastFoodDeliveryFee !== undefined) {
+                const vendorFee = normalizeDeliveryFee(plain.vendorDetail.fastFoodDeliveryFee);
+                if (vendorFee !== null) {
+                    plain.deliveryFee = vendorFee;
+                    plain.deliveryFeeType = vendorFee === 0 ? 'free' : 'flat';
+                }
+            }
 
             return plain;
         });
@@ -364,7 +373,7 @@ exports.getFastFoodById = async (req, res) => {
                 {
                     model: User,
                     as: 'vendorDetail',
-                    attributes: ['id', 'name', 'email', 'phone', 'businessName']
+                    attributes: ['id', 'name', 'email', 'phone', 'businessName', 'fastFoodDeliveryFee']
                 }
             ]
         });
@@ -395,7 +404,16 @@ exports.getFastFoodById = async (req, res) => {
             return res.status(404).json({ success: false, message: 'Fast food item not found or not currently active' });
         }
 
-        res.status(200).json({ success: true, data: fastFood });
+        const plainFastFood = fastFood.get ? fastFood.get({ plain: true }) : fastFood;
+        if (plainFastFood.vendorDetail?.fastFoodDeliveryFee !== null && plainFastFood.vendorDetail?.fastFoodDeliveryFee !== undefined) {
+            const vendorFee = normalizeDeliveryFee(plainFastFood.vendorDetail.fastFoodDeliveryFee);
+            if (vendorFee !== null) {
+                plainFastFood.deliveryFee = vendorFee;
+                plainFastFood.deliveryFeeType = vendorFee === 0 ? 'free' : 'flat';
+            }
+        }
+
+        res.status(200).json({ success: true, data: plainFastFood });
     } catch (error) {
         res.status(500).json({ success: false, message: error.message });
     }
@@ -551,12 +569,23 @@ exports.createFastFood = async (req, res, next) => {
                     });
                 }
 
+                // Prefer admin-configured seller profile delivery fee when present
+                const targetVendorId = createData.vendor || req.user.id;
+                const feeVendorProfile = await User.findByPk(targetVendorId, {
+                    attributes: ['id', 'fastFoodDeliveryFee']
+                });
+                const sellerProfileFee = normalizeDeliveryFee(feeVendorProfile?.fastFoodDeliveryFee);
+                if (sellerProfileFee !== null) {
+                    createData.deliveryFee = sellerProfileFee;
+                    createData.deliveryFeeType = sellerProfileFee === 0 ? 'free' : 'flat';
+                }
+
                 // VALIDATION: deliveryFee must be set before approval
                 // null = not set, 0 = free delivery, >0 = fee amount
                 if (createData.deliveryFee === undefined || createData.deliveryFee === null || createData.deliveryFee === '') {
                     return res.status(400).json({
                         success: false,
-                        message: 'Delivery Fee is required before approval. Set to 0 for free delivery or specify the fee amount.'
+                        message: 'Delivery Fee is required before approval. Set Fast Food Delivery Fee on the seller profile or specify the fee amount.'
                     });
                 }
 
@@ -585,7 +614,17 @@ exports.createFastFood = async (req, res, next) => {
                 createData.vendor = req.user.id;
             }
         } else {
-            // Regular Sellers / Vendors
+            // Regular Sellers / Vendors cannot set deliveryFee directly; inherit admin-assigned seller fee if set
+            delete createData.deliveryFee;
+            delete createData.deliveryFeeType;
+            const sellerProfile = await User.findByPk(req.user.id, {
+                attributes: ['id', 'fastFoodDeliveryFee']
+            });
+            const sellerProfileFee = normalizeDeliveryFee(sellerProfile?.fastFoodDeliveryFee);
+            if (sellerProfileFee !== null) {
+                createData.deliveryFee = sellerProfileFee;
+                createData.deliveryFeeType = sellerProfileFee === 0 ? 'free' : 'flat';
+            }
             createData.approved = false;
             createData.reviewStatus = 'pending';
             createData.status = 'pending'; // SYNC: Set status to pending
@@ -921,6 +960,12 @@ exports.updateFastFood = async (req, res, next) => {
         // Status & Approval Workflow logic for update
         const isDraft = ['1', 'true', true].includes((req.body.draft ?? '').toString().toLowerCase());
 
+        if (!isPrivileged) {
+            // Sellers cannot set or alter fast food delivery fee (admin-only on seller profile)
+            delete updateData.deliveryFee;
+            delete updateData.deliveryFeeType;
+        }
+
         if (isPrivileged) {
             if (!isDraft) {
                 // VALIDATION: displayPrice must be set before approval (only if we are approving or it is already approved)
@@ -941,9 +986,15 @@ exports.updateFastFood = async (req, res, next) => {
                 if (newApprovalStatus === true && (isFirstTimeApproval || isModifyingPricingOrLocation)) {
                     const finalDisplayPriceForValidation = updateData.displayPrice !== undefined ? parseFloat(updateData.displayPrice) : parseFloat(fastFood.displayPrice || 0);
                     const finalBasePriceForValidation = updateData.basePrice !== undefined ? parseFloat(updateData.basePrice) : parseFloat(fastFood.basePrice || 0);
-                    const finalDeliveryFeeForValidation = updateData.deliveryFee !== undefined
-                        ? normalizeDeliveryFee(updateData.deliveryFee)
-                        : normalizeDeliveryFee(fastFood.deliveryFee);
+                    const feeVendorProfile = await User.findByPk(fastFood.vendor, {
+                        attributes: ['id', 'fastFoodDeliveryFee']
+                    });
+                    const sellerProfileFee = normalizeDeliveryFee(feeVendorProfile?.fastFoodDeliveryFee);
+                    const finalDeliveryFeeForValidation = sellerProfileFee !== null
+                        ? sellerProfileFee
+                        : (updateData.deliveryFee !== undefined
+                            ? normalizeDeliveryFee(updateData.deliveryFee)
+                            : normalizeDeliveryFee(fastFood.deliveryFee));
 
                     if (!finalDisplayPriceForValidation || finalDisplayPriceForValidation <= 0) {
                         return res.status(400).json({
@@ -988,6 +1039,9 @@ exports.updateFastFood = async (req, res, next) => {
                     }
 
                     updateData.deliveryFee = finalDeliveryFeeForValidation;
+                    if (finalDeliveryFeeForValidation !== null) {
+                        updateData.deliveryFeeType = finalDeliveryFeeForValidation === 0 ? 'free' : 'flat';
+                    }
                 }
 
                 // CONDITIONAL APPROVAL: Only update these if explicitly provided in the request
@@ -1420,7 +1474,7 @@ exports.getDeletedFastFoods = async (req, res) => {
             include: [{
                 model: User,
                 as: 'vendorDetail',
-                attributes: ['id', 'name', 'email', 'businessName'],
+                attributes: ['id', 'name', 'email', 'businessName', 'fastFoodDeliveryFee'],
                 required: false
             }],
             order: [['deletedAt', 'DESC']]

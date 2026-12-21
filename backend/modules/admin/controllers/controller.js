@@ -20,9 +20,11 @@ const {
   Wallet,
   Transaction: WalletTransaction,
   ReferralTracking,
+  Cart,
   sequelize
 } = require('../../../database/models.registry');
 const { getIO } = require('../../../realtime/socket');
+const { emitRealtimeUpdate } = require('../../../utils/realtimeEmitter');
 const { Op, fn, col, literal } = require('sequelize');
 const bcrypt = require('bcryptjs');
 const { normalizeKenyanPhone, validateKenyanPhone } = require('../../../middleware/validators');
@@ -1471,12 +1473,21 @@ const updateUser = async (req, res) => {
 
     // Sanitize data: Convert empty strings to null for nullable fields
     // This prevents CHECK constraint failures for ENUM fields like gender
-    const nullableFields = ['gender', 'campus', 'bio', 'dateOfBirth'];
+    const nullableFields = ['gender', 'campus', 'bio', 'dateOfBirth', 'fastFoodDeliveryFee'];
     nullableFields.forEach(field => {
       if (updateData[field] === '') {
         updateData[field] = null;
       }
     });
+
+    const hasFastFoodFeeUpdate = Object.prototype.hasOwnProperty.call(updateData, 'fastFoodDeliveryFee');
+    if (hasFastFoodFeeUpdate && updateData.fastFoodDeliveryFee !== null && updateData.fastFoodDeliveryFee !== undefined) {
+      const parsedFee = parseFloat(updateData.fastFoodDeliveryFee);
+      if (Number.isNaN(parsedFee) || parsedFee < 0) {
+        return res.status(400).json({ message: 'Fast food delivery fee must be a valid non-negative number.' });
+      }
+      updateData.fastFoodDeliveryFee = Number(parsedFee.toFixed(2));
+    }
 
     // Normalize and validate phone if provided
     if (updateData.phone) {
@@ -1545,11 +1556,52 @@ const updateUser = async (req, res) => {
     }
 
     console.log('[adminController] Applying update to user model...');
-    // Capture previous status for notifications
+    // Capture previous status for notifications and fee sync
     const previousIdStatus = user.nationalIdStatus;
+    const previousFastFoodFee = user.fastFoodDeliveryFee !== null && user.fastFoodDeliveryFee !== undefined
+      ? Number(user.fastFoodDeliveryFee)
+      : null;
 
     await user.update(updateData);
     console.log('[adminController] User updated successfully');
+
+    if (hasFastFoodFeeUpdate) {
+      const newFastFoodFee = user.fastFoodDeliveryFee !== null && user.fastFoodDeliveryFee !== undefined
+        ? Number(user.fastFoodDeliveryFee)
+        : null;
+      if (newFastFoodFee !== previousFastFoodFee) {
+        try {
+          if (newFastFoodFee !== null) {
+            await FastFood.update(
+              {
+                deliveryFee: newFastFoodFee,
+                deliveryFeeType: newFastFoodFee === 0 ? 'free' : 'flat'
+              },
+              { where: { vendor: user.id } }
+            );
+            const vendorItems = await FastFood.findAll({
+              where: { vendor: user.id },
+              attributes: ['id']
+            });
+            const vendorItemIds = vendorItems.map((i) => i.id);
+            if (vendorItemIds.length > 0 && Cart) {
+              await Cart.update(
+                { deliveryFee: newFastFoodFee },
+                { where: { itemType: 'fastfood', fastFoodId: { [Op.in]: vendorItemIds } } }
+              );
+            }
+          }
+          await cacheService.delPattern('homepage:*');
+          emitRealtimeUpdate('fastfood', {
+            action: 'vendor_delivery_fee_updated',
+            vendorId: user.id,
+            fastFoodDeliveryFee: newFastFoodFee
+          });
+        } catch (syncErr) {
+          console.warn('[adminController] Failed syncing seller fastFoodDeliveryFee:', syncErr.message);
+        }
+      }
+    }
 
     // Recalculate isVerified based on standard criteria
     await user.recalculateIsVerified();
