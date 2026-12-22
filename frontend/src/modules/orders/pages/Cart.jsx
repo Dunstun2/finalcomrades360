@@ -75,7 +75,7 @@ const calculateGroupedDeliveryFee = (items = []) => {
 };
 
 export default function Cart() {
-  const { cart, loading, updateCartItem, removeFromCart, updatingItems, count } = useCart();
+  const { cart, loading, updateCartItem, removeFromCart, clearCart, updatingItems, count } = useCart();
   const { user } = useAuth();
   const { addToWishlist } = useWishlist();
   const navigate = useNavigate();
@@ -184,7 +184,12 @@ export default function Cart() {
 
   const handleRemoveItem = async (item) => {
     const id = item.itemType === 'fastfood' ? item.fastFoodId : (item.itemType === 'service' ? item.serviceId : item.productId);
-    removeFromCart(id, item.itemType, { variantId: item.variantId, comboId: item.comboId, batchId: item.batchId || null }).then(() => {
+    removeFromCart(id, item.itemType || 'product', {
+      cartItemId: item.id,
+      variantId: item.variantId,
+      comboId: item.comboId,
+      batchId: item.batchId || null
+    }).then(() => {
       toast({
         title: "Item removed",
         description: "The item has been removed from your cart.",
@@ -230,12 +235,7 @@ export default function Cart() {
 
   const handleClearCart = async () => {
     try {
-      await Promise.all(
-        visibleItems.map((item) => {
-          const id = item.itemType === 'fastfood' ? item.fastFoodId : (item.itemType === 'service' ? item.serviceId : item.productId);
-          return removeFromCart(id, item.itemType, { variantId: item.variantId, comboId: item.comboId, batchId: item.batchId || null });
-        })
-      );
+      await clearCart(cartScope);
       setShowClearConfirm(false);
       toast({
         title: `${cartScope === 'fastfood' ? 'Fast food cart' : 'Cart'} cleared`,

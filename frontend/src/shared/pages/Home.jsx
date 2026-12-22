@@ -429,7 +429,7 @@ function Home({ isMarketingMode: propMarketingMode }) {
 
           if (productItems && productItems.length > 0) {
             for (const item of productItems) {
-              await removeFromCart(productId, 'product', { variantId: item.variantId });
+              await removeFromCart(productId, 'product', { cartItemId: item.id, variantId: item.variantId });
             }
           } else {
             await removeFromCart(productId, 'product');

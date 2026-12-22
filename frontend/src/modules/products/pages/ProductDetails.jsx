@@ -479,7 +479,7 @@ export default function ProductDetails() {
 
         if (productItems && productItems.length > 0) {
           for (const item of productItems) {
-            await removeFromCart(id, item.itemType || 'product', { variantId: item.variantId });
+            await removeFromCart(id, item.itemType || 'product', { cartItemId: item.id, variantId: item.variantId });
           }
         } else {
           // Fallback if filter fails but isItemInCart was true

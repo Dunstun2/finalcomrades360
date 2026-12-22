@@ -3,6 +3,28 @@ const { Op } = require('sequelize');
 const { calculateItemCommission } = require('../../../utils/commissionUtils');
 const { isFastFoodOpen } = require('../../../utils/fastFoodUtils');
 
+const normalizeNullableText = (val) => {
+  if (val === undefined || val === null) return null;
+  const str = String(val).trim();
+  return str === '' ? null : str;
+};
+
+const buildNullableTextMatch = (val) => {
+  const normalized = normalizeNullableText(val);
+  return normalized === null ? { [Op.or]: [null, ''] } : normalized;
+};
+
+const normalizeNullableInt = (val) => {
+  const normalized = normalizeNullableText(val);
+  if (normalized === null) return null;
+  const parsed = parseInt(normalized, 10);
+  return Number.isNaN(parsed) ? null : parsed;
+};
+
+const buildProductItemTypeMatch = () => ({
+  [Op.or]: ['product', '', null]
+});
+
 const parseMaybeJson = (value, fallback) => {
   if (value === null || value === undefined || value === '') return fallback;
   if (typeof value === 'object') return value;
@@ -165,20 +187,24 @@ const mergeCart = async (req, res) => {
       // OR better, we just re-use the find logic.
       // Let's keep it simple: We use the re-calculate logic effectively by checking existence.
 
+      const normalizedVariantId = normalizeNullableText(item.variantId);
+      const normalizedComboId = normalizeNullableText(item.comboId);
+      const normalizedBatchId = normalizeNullableInt(item.batchId);
+
       const query = { userId, cartType };
       if (type === 'fastfood') {
         query.fastFoodId = fastFoodId;
         query.itemType = 'fastfood';
-        query.variantId = item.variantId || null;
-        query.comboId = item.comboId || null;
-        query.batchId = item.batchId || null;
+        query.variantId = buildNullableTextMatch(normalizedVariantId);
+        query.comboId = buildNullableTextMatch(normalizedComboId);
+        query.batchId = normalizedBatchId;
       } else if (type === 'service') {
         query.serviceId = serviceId;
         query.itemType = 'service';
       } else {
         query.productId = productId;
-        query.itemType = 'product';
-        query.variantId = item.variantId || null;
+        query.itemType = buildProductItemTypeMatch();
+        query.variantId = buildNullableTextMatch(normalizedVariantId);
       }
 
       const existingItem = await Cart.findOne({ where: query, transaction: t });
@@ -211,9 +237,9 @@ const mergeCart = async (req, res) => {
           productId: type === 'product' ? productId : null,
           fastFoodId: type === 'fastfood' ? fastFoodId : null,
           serviceId: type === 'service' ? serviceId : null,
-          variantId: item.variantId || null,
-          comboId: item.comboId || null,
-          batchId: item.batchId || null,
+          variantId: normalizedVariantId,
+          comboId: normalizedComboId,
+          batchId: normalizedBatchId,
           quantity: quantity,
           price: item.price,
           total: item.total || (item.price * quantity),
@@ -667,20 +693,24 @@ const addToCart = async (req, res) => {
 
     console.log('💰 [CART DEBUG] Calculated values:', { price, quantity: parsedQuantity, total, itemDeliveryFee, totalDeliveryFee, itemCommission });
 
+    const normalizedVariantId = normalizeNullableText(variantId);
+    const normalizedComboId = normalizeNullableText(comboId);
+    const normalizedBatchId = normalizeNullableInt(batchId);
+
     const query = { userId, cartType };
     if (isFastFood) {
       query.fastFoodId = parsedId;
       query.itemType = 'fastfood';
-      query.variantId = variantId || null;
-      query.comboId = comboId || null;
-      query.batchId = batchId || null;
+      query.variantId = buildNullableTextMatch(normalizedVariantId);
+      query.comboId = buildNullableTextMatch(normalizedComboId);
+      query.batchId = normalizedBatchId;
     } else if (isService) {
       query.serviceId = parsedId;
       query.itemType = 'service';
     } else {
       query.productId = parsedId;
-      query.itemType = 'product';
-      query.variantId = variantId || null;
+      query.itemType = buildProductItemTypeMatch();
+      query.variantId = buildNullableTextMatch(normalizedVariantId);
     }
 
     const existingCartItem = await Cart.findOne({ where: query });
@@ -728,9 +758,9 @@ const addToCart = async (req, res) => {
         itemCommission,
         cartType,
         itemType: isFastFood ? 'fastfood' : (isService ? 'service' : 'product'),
-        variantId: variantId || null,
-        comboId: comboId || null,
-        batchId: batchId || null,
+        variantId: normalizedVariantId,
+        comboId: normalizedComboId,
+        batchId: normalizedBatchId,
         preparationChoice: preparationChoice || null // Store customer's section choice
       };
 
@@ -821,15 +851,15 @@ const updateCartItem = async (req, res) => {
     if (isFastFood) {
       query.fastFoodId = productId;
       query.itemType = 'fastfood';
-      query.variantId = variantId || null;
-      query.comboId = comboId || null;
+      query.variantId = buildNullableTextMatch(variantId);
+      query.comboId = buildNullableTextMatch(comboId);
     } else if (isService) {
       query.serviceId = productId;
       query.itemType = 'service';
     } else {
       query.productId = productId;
-      query.itemType = 'product';
-      query.variantId = variantId || null;
+      query.itemType = buildProductItemTypeMatch();
+      query.variantId = buildNullableTextMatch(variantId);
     }
 
     const { Cart, Product, FastFood, Service } = require('../../../database/models.registry');
@@ -962,29 +992,76 @@ const removeFromCart = async (req, res) => {
   try {
     const userId = req.user.id;
     const { productId } = req.params; // logic id
-    const { type = 'product', cartType = 'personal', variantId, comboId, batchId } = req.query; // Pass type and cartType in query param for DELETE
+    const { type = 'product', cartType = 'personal', variantId, comboId, batchId, cartItemId } = req.query;
 
-    const isFastFood = type === 'fastfood';
-    const query = { userId, cartType };
+    const parsedCartItemId = normalizeNullableInt(cartItemId);
+    const parsedItemId = normalizeNullableInt(productId);
+    const normalizedType = String(type || 'product').toLowerCase().trim();
+    const isFastFood = normalizedType === 'fastfood';
 
-    if (isFastFood) {
-      query.fastFoodId = parseInt(productId);
-      query.itemType = 'fastfood';
-      query.variantId = variantId || null;
-      query.comboId = comboId || null;
-      query.batchId = batchId || null;
-    } else if (type === 'service') {
-      query.serviceId = parseInt(productId);
-      query.itemType = 'service';
-    } else {
-      query.productId = parseInt(productId);
-      query.itemType = 'product';
-      query.variantId = variantId || null;
+    let cartItem = null;
+
+    // Preferred: remove exact row by Cart primary key (scoped to authenticated user)
+    if (parsedCartItemId) {
+      cartItem = await Cart.findOne({
+        where: { id: parsedCartItemId, userId }
+      });
     }
 
-    const cartItem = await Cart.findOne({ where: query });
+    if (!cartItem && parsedItemId) {
+      const query = { userId, cartType };
+
+      if (isFastFood) {
+        query.fastFoodId = parsedItemId;
+        query.itemType = 'fastfood';
+        query.variantId = buildNullableTextMatch(variantId);
+        query.comboId = buildNullableTextMatch(comboId);
+        query.batchId = normalizeNullableInt(batchId);
+      } else if (normalizedType === 'service') {
+        query.serviceId = parsedItemId;
+        query.itemType = 'service';
+      } else {
+        query.productId = parsedItemId;
+        query.itemType = buildProductItemTypeMatch();
+        query.variantId = buildNullableTextMatch(variantId);
+      }
+
+      cartItem = await Cart.findOne({ where: query });
+
+      // Fallback: if a product row has a stale/synthetic variantId (e.g. '0-0') and is the only
+      // row for that product in the user's cart scope, remove that exact row instead of returning 404.
+      if (!cartItem && !isFastFood && normalizedType !== 'service') {
+        const sameProductItems = await Cart.findAll({
+          where: {
+            userId,
+            cartType,
+            productId: parsedItemId,
+            itemType: buildProductItemTypeMatch()
+          }
+        });
+        if (sameProductItems.length === 1) {
+          cartItem = sameProductItems[0];
+        }
+      }
+    }
 
     if (!cartItem) {
+      const existingRows = await Cart.findAll({
+        where: { userId },
+        attributes: ['id', 'productId', 'fastFoodId', 'serviceId', 'itemType', 'cartType', 'variantId', 'comboId', 'batchId']
+      });
+      console.warn('[removeFromCart] Item not found in cart:', {
+        userId,
+        productId,
+        type,
+        cartType,
+        variantId,
+        comboId,
+        batchId,
+        cartItemId,
+        existingCount: existingRows.length,
+        existing: existingRows.map((r) => r.toJSON())
+      });
       return res.status(404).json({
         success: false,
         message: 'Item not found in cart'
@@ -1094,19 +1171,27 @@ const setFastFoodOrderBatch = async (req, res) => {
 };
 
 
-// Clear entire cart
+// Clear entire cart (optionally scoped to 'products' or 'fastfood')
 const clearCart = async (req, res) => {
   try {
     const userId = req.user.id;
-    const { cartType = 'personal' } = req.query;
+    const { cartType = 'personal', scope } = req.query;
 
-    await Cart.destroy({
-      where: { userId, cartType }
-    });
+    const where = { userId, cartType };
+    if (scope === 'fastfood') {
+      where.itemType = 'fastfood';
+    } else if (scope === 'products') {
+      where.itemType = {
+        [Op.or]: [{ [Op.ne]: 'fastfood' }, null]
+      };
+    }
+
+    const deletedCount = await Cart.destroy({ where });
 
     res.json({
       success: true,
-      message: 'Cart cleared successfully'
+      message: 'Cart cleared successfully',
+      deletedCount
     });
   } catch (error) {
     console.error('Error clearing cart:', error);
