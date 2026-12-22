@@ -304,6 +304,17 @@ const FastFoodForm = ({
 
   const restoreDraft = useCallback((draftData) => {
     if (!draftData) return;
+
+    // Never let an older localStorage draft clobber fresher server data in edit mode
+    if (isEditMode && initialProduct?.updatedAt) {
+      const itemUpdatedMs = new Date(initialProduct.updatedAt).getTime();
+      const draftSavedMs = draftData._lastSaved ? new Date(draftData._lastSaved).getTime() : 0;
+      if (!Number.isNaN(itemUpdatedMs) && draftSavedMs < itemUpdatedMs) {
+        console.log('⏭️ Skipping stale draft older than server record');
+        return;
+      }
+    }
+
     console.log('🍔 Restoring draft data:', draftData);
 
     // Merge draft data with initial structure to ensure new fields act correctly
@@ -322,7 +333,7 @@ const FastFoodForm = ({
       title: "Draft Restored",
       description: "Your previous progress has been restored.",
     });
-  }, [toast]);
+  }, [toast, isEditMode, initialProduct?.updatedAt]);
 
   const { clearDraft, lastSaved } = useAutoSave(
     // Only auto-save if in create mode or edit mode with valid ID, and NOT in view mode
@@ -332,10 +343,12 @@ const FastFoodForm = ({
     { debounceMs: 1000 }
   );
 
-  // Server-side Autosave Effect (Only in Edit Mode)
+  // Server-side Autosave Effect (Only in Edit Mode, and only after hydration + actual user edits)
   // CRITICAL FIX: Use formDataRef.current inside effect, only depend on lastSaved
   useEffect(() => {
     if (!lastSaved || !isEditMode || !id || isViewMode) return;
+    if (!hydratedEditKeyRef.current || !Object.keys(originalData).length) return;
+    if (detectChanges().length === 0) return;
 
     // Check if we have minimum required fields using the ref
     const currentFormData = formDataRef.current;
@@ -348,10 +361,20 @@ const FastFoodForm = ({
 
         // Append all form data using the ref
         Object.keys(currentFormData).forEach(key => {
-          if (key === 'galleryImages' || key === 'newGalleryFiles' || key === 'mainImage') return;
+          if (key === 'galleryImages' || key === 'newGalleryFiles' || key === 'mainImage' || key === '_lastSaved') return;
           if (key === 'marketingDuration') {
             const dur = parseInt(currentFormData[key], 10);
             submitData.append(key, String(dur >= 1 ? dur : 30));
+            return;
+          }
+          if (key === 'readyQuantity') {
+            if (currentFormData.preparationType === 'made_to_order') {
+              submitData.append(key, '');
+            } else if (currentFormData[key] === null || currentFormData[key] === undefined || currentFormData[key] === '') {
+              submitData.append(key, currentFormData.preparationType === 'both' ? '5' : '');
+            } else {
+              submitData.append(key, String(currentFormData[key]));
+            }
             return;
           }
           if (['preparationTimeMinutes'].includes(key) && (!currentFormData[key] || Number(currentFormData[key]) <= 0)) {
@@ -611,7 +634,7 @@ const FastFoodForm = ({
           console.log('⚠️ Context has Food category but no subcategories. Fetching via API...');
           try {
             const { default: api } = await import('@/shared/services/api');
-            const res = await api.get(`/categories/${foodCategory.id}/subcategories`);
+            const res = await api.get(`/categories/${mainFoodCategory.id}/subcategories`);
             const subs = Array.isArray(res.data) ? res.data : [];
             console.log('✅ Fetched subcategories via API:', subs.length);
             if (subs.length > 0) {
@@ -735,8 +758,15 @@ const FastFoodForm = ({
             subcategoryId: validSubcategoryId,
             basePrice: item.basePrice || '',
             discountPercentage: item.discountPercentage || '',
+            discountPrice: item.discountPrice || '',
             isActive: item.isActive,
-            preparationType: item.preparationType || 'made_to_order',
+            preparationType: (() => {
+              const raw = String(item.preparationType || '').toLowerCase().trim();
+              if (raw === 'both' || raw === 'flexible') return 'both';
+              if (raw === 'ready' || raw === 'ready_to_order' || raw === 'ready_food') return 'ready';
+              if (Number(item.readyQuantity || 0) > 0) return 'both';
+              return 'made_to_order';
+            })(),
             readyQuantity: item.readyQuantity !== null && item.readyQuantity !== undefined ? item.readyQuantity : '',
             preparationTimeMinutes: item.preparationTimeMinutes || '',
             availableFrom: item.availableFrom || '',
@@ -1531,8 +1561,12 @@ const FastFoodForm = ({
         if (formData.discountPrice && parseFloat(formData.discountPrice) > 0) submitData.append('discountPrice', formData.discountPrice);
         if (formData.displayPrice && parseFloat(formData.displayPrice) > 0) submitData.append('displayPrice', formData.displayPrice);
         submitData.append('preparationType', formData.preparationType || 'made_to_order');
-        if (formData.readyQuantity !== '' && formData.readyQuantity !== null && formData.readyQuantity !== undefined) {
+        if (formData.preparationType === 'made_to_order') {
+          submitData.append('readyQuantity', '');
+        } else if (formData.readyQuantity !== '' && formData.readyQuantity !== null && formData.readyQuantity !== undefined) {
           submitData.append('readyQuantity', String(formData.readyQuantity));
+        } else if (formData.preparationType === 'both') {
+          submitData.append('readyQuantity', '5');
         }
         submitData.append('preparationTimeMinutes', String(formData.preparationType === 'ready' ? (Number(formData.preparationTimeMinutes) || 5) : formData.preparationTimeMinutes));
         submitData.append('availableFrom', formData.availableFrom);
@@ -2064,7 +2098,7 @@ const FastFoodForm = ({
                       }));
                     }
                   }}
-                  className={`p-3.5 rounded-xl border-2 transition-all flex items-start gap-3 select-none ${formData.preparationType === 'made_to_order' && !formData.readyQuantity
+                  className={`p-3.5 rounded-xl border-2 transition-all flex items-start gap-3 select-none ${formData.preparationType === 'made_to_order'
                     ? 'border-orange-500 bg-orange-50/70 shadow-sm ring-2 ring-orange-500/20'
                     : 'border-gray-200 bg-white hover:border-gray-300'
                     } ${isViewMode ? 'cursor-default' : 'cursor-pointer'}`}
@@ -2075,7 +2109,7 @@ const FastFoodForm = ({
                       <h4 className="font-bold text-gray-900 text-sm">Prepared on Order</h4>
                       <input
                         type="radio"
-                        checked={formData.preparationType === 'made_to_order' && !formData.readyQuantity}
+                        checked={formData.preparationType === 'made_to_order'}
                         onChange={() => { }}
                         className="text-orange-600 focus:ring-orange-500 h-4 w-4"
                         disabled={isViewMode}
@@ -2087,19 +2121,19 @@ const FastFoodForm = ({
                   </div>
                 </div>
 
-                {/* Option 3: BOTH (Flexible) - NEW! */}
+                {/* Option 3: BOTH (Flexible) */}
                 <div
                   onClick={() => {
                     if (!isViewMode) {
                       setFormData(prev => ({
                         ...prev,
-                        preparationType: 'made_to_order',
-                        readyQuantity: '5', // Enable both by setting readyQuantity
+                        preparationType: 'both',
+                        readyQuantity: Number(prev.readyQuantity) > 0 ? String(prev.readyQuantity) : '5',
                         preparationTimeMinutes: prev.preparationTimeMinutes && prev.preparationTimeMinutes !== '5' ? prev.preparationTimeMinutes : '20'
                       }));
                     }
                   }}
-                  className={`p-3.5 rounded-xl border-2 transition-all flex items-start gap-3 select-none ${formData.preparationType === 'made_to_order' && formData.readyQuantity
+                  className={`p-3.5 rounded-xl border-2 transition-all flex items-start gap-3 select-none ${formData.preparationType === 'both'
                     ? 'border-blue-500 bg-blue-50/70 shadow-sm ring-2 ring-blue-500/20'
                     : 'border-gray-200 bg-white hover:border-gray-300'
                     } ${isViewMode ? 'cursor-default' : 'cursor-pointer'}`}
@@ -2110,7 +2144,7 @@ const FastFoodForm = ({
                       <h4 className="font-bold text-gray-900 text-sm">BOTH (Flexible)</h4>
                       <input
                         type="radio"
-                        checked={formData.preparationType === 'made_to_order' && !!formData.readyQuantity}
+                        checked={formData.preparationType === 'both'}
                         onChange={() => { }}
                         className="text-blue-600 focus:ring-blue-500 h-4 w-4"
                         disabled={isViewMode}
@@ -2124,15 +2158,14 @@ const FastFoodForm = ({
               </div>
 
               {/* Info Alert for BOTH mode */}
-              {formData.preparationType === 'made_to_order' && formData.readyQuantity && (
+              {formData.preparationType === 'both' && (
                 <div className="mt-3 p-3 bg-blue-50 border border-blue-200 rounded-lg">
                   <div className="flex items-start gap-2">
                     <span className="text-blue-600">ℹ️</span>
                     <div className="flex-1">
                       <p className="text-xs text-blue-900 font-medium">BOTH modes enabled!</p>
                       <p className="text-xs text-blue-700 mt-1">
-                        Customers can choose between ready stock (faster, cheaper delivery) or made-to-order (fresh, premium).
-                        Set different delivery fees for each option in the admin panel.
+                        Appears in both &ldquo;Ready to Eat&rdquo; and &ldquo;Prepared on Order&rdquo; sections with the ready stock below.
                       </p>
                     </div>
                   </div>
@@ -2161,7 +2194,7 @@ const FastFoodForm = ({
               </span>
             </div>
 
-            {formData.preparationType === 'ready' && (
+            {(formData.preparationType === 'ready' || formData.preparationType === 'both') && (
               <div>
                 <Label htmlFor="readyQuantity">
                   Ready Portions in Stock <span className="text-gray-400 font-normal">(Optional)</span>

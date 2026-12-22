@@ -325,7 +325,8 @@ const testConnection = async () => {
         // Ensure MySQL column is VARCHAR(50) to prevent strict ENUM truncation/mismatch errors
         try {
           await sequelize.query(`UPDATE \`FastFoods\` SET \`preparationType\` = 'ready' WHERE \`preparationType\` IN ('ready_to_order', 'ready_food');`);
-          await sequelize.query(`UPDATE \`FastFoods\` SET \`preparationType\` = 'made_to_order' WHERE \`preparationType\` IS NULL OR \`preparationType\` = '' OR \`preparationType\` NOT IN ('ready', 'made_to_order');`);
+          await sequelize.query(`UPDATE \`FastFoods\` SET \`preparationType\` = 'both' WHERE \`preparationType\` IN ('flexible', 'ready_and_made_to_order');`);
+          await sequelize.query(`UPDATE \`FastFoods\` SET \`preparationType\` = 'made_to_order' WHERE \`preparationType\` IS NULL OR \`preparationType\` = '' OR \`preparationType\` NOT IN ('ready', 'made_to_order', 'both');`);
           await sequelize.query(`ALTER TABLE \`FastFoods\` MODIFY COLUMN \`preparationType\` VARCHAR(50) NOT NULL DEFAULT 'made_to_order';`);
         } catch (mErr) {
           console.warn('⚠️ Warning: Could not normalize FastFoods.preparationType column:', mErr.message);

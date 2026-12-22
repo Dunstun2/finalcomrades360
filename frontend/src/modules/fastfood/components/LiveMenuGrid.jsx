@@ -46,7 +46,11 @@ const LiveMenuGrid = ({ items = [], searchTerm = "", navigate, counts = null }) 
     }, [items, selectedCategory, searchTerm]);
 
     const readyItems = useMemo(() => {
-        return filteredItems.filter(item => item.preparationType === 'ready');
+        return filteredItems.filter(item =>
+            item.preparationType === 'ready' ||
+            item.preparationType === 'both' ||
+            (item.preparationType === 'made_to_order' && Number(item.readyQuantity) > 0)
+        );
     }, [filteredItems]);
 
     const madeToOrderItems = useMemo(() => {
@@ -69,8 +73,8 @@ const LiveMenuGrid = ({ items = [], searchTerm = "", navigate, counts = null }) 
                     type="button"
                     onClick={() => setPrepFilter('all')}
                     className={`hidden sm:flex w-full py-2 px-2 rounded-xl text-xs sm:text-sm font-bold transition-all shadow-sm items-center justify-center text-center ${prepFilter === 'all'
-                            ? 'bg-gray-900 text-white shadow-md'
-                            : 'bg-white text-gray-700 hover:bg-gray-100 border border-gray-200'
+                        ? 'bg-gray-900 text-white shadow-md'
+                        : 'bg-white text-gray-700 hover:bg-gray-100 border border-gray-200'
                         }`}
                 >
                     <span>All Meals ({counts?.total ?? filteredItems.length})</span>
@@ -81,8 +85,8 @@ const LiveMenuGrid = ({ items = [], searchTerm = "", navigate, counts = null }) 
                     type="button"
                     onClick={() => setPrepFilter(prepFilter === 'ready' ? 'all' : 'ready')}
                     className={`w-full py-2 px-1.5 sm:px-2 rounded-xl text-[11px] sm:text-xs font-bold transition-all shadow-sm flex items-center justify-center gap-1 text-center ${prepFilter === 'ready'
-                            ? 'bg-emerald-600 text-white shadow-md shadow-emerald-200'
-                            : 'bg-emerald-50 text-emerald-800 hover:bg-emerald-100 border border-emerald-200/80'
+                        ? 'bg-emerald-600 text-white shadow-md shadow-emerald-200'
+                        : 'bg-emerald-50 text-emerald-800 hover:bg-emerald-100 border border-emerald-200/80'
                         }`}
                     title={prepFilter === 'ready' ? 'Click to show all meals' : 'Filter by Ready to Eat'}
                 >
@@ -95,8 +99,8 @@ const LiveMenuGrid = ({ items = [], searchTerm = "", navigate, counts = null }) 
                     type="button"
                     onClick={() => setPrepFilter(prepFilter === 'made_to_order' ? 'all' : 'made_to_order')}
                     className={`w-full py-2 px-1.5 sm:px-2 rounded-xl text-[11px] sm:text-xs font-bold transition-all shadow-sm flex items-center justify-center gap-1 text-center ${prepFilter === 'made_to_order'
-                            ? 'bg-orange-600 text-white shadow-md shadow-orange-200'
-                            : 'bg-orange-50 text-orange-800 hover:bg-orange-100 border border-orange-200/80'
+                        ? 'bg-orange-600 text-white shadow-md shadow-orange-200'
+                        : 'bg-orange-50 text-orange-800 hover:bg-orange-100 border border-orange-200/80'
                         }`}
                     title={prepFilter === 'made_to_order' ? 'Click to show all meals' : 'Filter by Prepared on Order'}
                 >
@@ -152,8 +156,8 @@ const LiveMenuGrid = ({ items = [], searchTerm = "", navigate, counts = null }) 
                                     setIsCategoryDropdownOpen(false);
                                 }}
                                 className={`w-full flex items-center justify-between px-4 py-2.5 text-xs font-bold transition-colors ${selectedCategory === 'all'
-                                        ? 'bg-orange-50 text-orange-600'
-                                        : 'text-gray-700 hover:bg-gray-50'
+                                    ? 'bg-orange-50 text-orange-600'
+                                    : 'text-gray-700 hover:bg-gray-50'
                                     }`}
                             >
                                 <span className="flex items-center gap-2">
@@ -171,8 +175,8 @@ const LiveMenuGrid = ({ items = [], searchTerm = "", navigate, counts = null }) 
                                         setIsCategoryDropdownOpen(false);
                                     }}
                                     className={`w-full flex items-center justify-between px-4 py-2.5 text-xs font-bold transition-colors ${selectedCategory === sub.name
-                                            ? 'bg-orange-50 text-orange-600'
-                                            : 'text-gray-700 hover:bg-gray-50'
+                                        ? 'bg-orange-50 text-orange-600'
+                                        : 'text-gray-700 hover:bg-gray-50'
                                         }`}
                                 >
                                     <span className="flex items-center gap-2">

@@ -54,19 +54,18 @@ export default function FastFood() {
     }, [items, currentTime]);
 
     const readyItems = React.useMemo(() => {
-        // Include: 1) 'ready' items, 2) BOTH mode items (made_to_order with readyQuantity > 0)
+        // Include: 1) 'ready' items, 2) explicit 'both' items, 3) legacy BOTH items (made_to_order with readyQuantity > 0)
         return sortedItems.filter(item => {
             const isReady = item.preparationType === 'ready';
-            const isBoth = item.preparationType === 'made_to_order' && item.readyQuantity > 0;
+            const isBoth = item.preparationType === 'both' || (item.preparationType === 'made_to_order' && Number(item.readyQuantity) > 0);
             return isReady || isBoth;
         });
     }, [sortedItems]);
 
     const madeToOrderItems = React.useMemo(() => {
-        // Include: 1) 'made_to_order' items without ready stock, 2) BOTH mode items (made_to_order with readyQuantity > 0)
+        // Include: 1) 'made_to_order' items, 2) 'both' items
         return sortedItems.filter(item => {
-            const isMadeToOrder = item.preparationType === 'made_to_order';
-            return isMadeToOrder; // This includes both "prepare only" and "BOTH" items
+            return item.preparationType === 'made_to_order' || item.preparationType === 'both' || item.preparationType !== 'ready';
         });
     }, [sortedItems]);
 

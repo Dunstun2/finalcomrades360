@@ -958,7 +958,8 @@ const createOrderFromCart = async (req, res) => {
           itemDeliveryFee = sellerFastFoodFee;
         } else {
           const prepType = String(product?.preparationType || '').toLowerCase();
-          const isReady = prepType === 'ready' || prepType === 'ready_to_order';
+          const isBoth = prepType === 'both' || (prepType === 'made_to_order' && Number(product?.readyQuantity || 0) > 0);
+          const isReady = prepType === 'ready' || prepType === 'ready_to_order' || (isBoth && cartItem.preparationChoice === 'ready');
           if (isReady) {
             let systemRouteFee = 0;
             try {

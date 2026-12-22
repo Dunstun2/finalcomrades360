@@ -1262,9 +1262,13 @@ const FastFoodDetails = () => {
                         🔥 {item.orderCount}+ Orders
                       </span>
                     )}
-                    {item.preparationType === 'ready' ? (
+                    {(preparationChoice === 'ready' || (preparationChoice !== 'made_to_order' && item.preparationType === 'ready')) ? (
                       <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 border border-emerald-200 shadow-sm">
                         ⚡ Ready Now (Instant Dispatch)
+                      </span>
+                    ) : (preparationChoice !== 'made_to_order' && (item.preparationType === 'both' || (item.preparationType === 'made_to_order' && Number(item.readyQuantity) > 0))) ? (
+                      <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold bg-blue-100 text-blue-800 border border-blue-200 shadow-sm">
+                        🔄 Ready Now &amp; Made on Order (~{toNumber(item.preparationTimeMinutes, 20)}m)
                       </span>
                     ) : (
                       <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold bg-orange-100 text-orange-800 border border-orange-200 shadow-sm">
@@ -1284,10 +1288,14 @@ const FastFoodDetails = () => {
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                 <div className="rounded-xl border border-gray-100 p-2.5 bg-gray-50/50">
                   <p className="text-[10px] uppercase font-bold text-gray-500">
-                    {item.preparationType === 'ready' ? 'Fulfillment' : 'Prep Time'}
+                    {(preparationChoice === 'ready' || (preparationChoice !== 'made_to_order' && item.preparationType === 'ready')) ? 'Fulfillment' : 'Prep Time'}
                   </p>
                   <p className="font-bold text-sm text-gray-900">
-                    {item.preparationType === 'ready' ? '⚡ Ready to Eat' : `${toNumber(item.preparationTimeMinutes, 20)} mins`}
+                    {(preparationChoice === 'ready' || (preparationChoice !== 'made_to_order' && item.preparationType === 'ready'))
+                      ? '⚡ Ready to Eat'
+                      : (preparationChoice !== 'made_to_order' && (item.preparationType === 'both' || (item.preparationType === 'made_to_order' && Number(item.readyQuantity) > 0)))
+                        ? `🔄 Ready & ${toNumber(item.preparationTimeMinutes, 20)} mins`
+                        : `${toNumber(item.preparationTimeMinutes, 20)} mins`}
                   </p>
                 </div>
                 {item.estimatedServings && (

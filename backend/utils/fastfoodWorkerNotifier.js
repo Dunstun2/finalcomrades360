@@ -237,7 +237,7 @@ function calculateFastFoodDeliveryFee(fastFood, platformConfig = {}, cartItem = 
     const prepType = String(fastFood.preparationType || '').toLowerCase();
     const isMadeToOrder = prepType === 'made_to_order' || prepType === 'prepare_on_order';
     const isReady = prepType === 'ready' || prepType === 'ready_to_order';
-    const isBothMode = isMadeToOrder && fastFood.readyQuantity > 0;
+    const isBothMode = prepType === 'both' || (isMadeToOrder && Number(fastFood.readyQuantity || 0) > 0);
 
     // Check customer's section choice from cart item
     const customerChoice = cartItem?.preparationChoice;

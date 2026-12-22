@@ -243,11 +243,20 @@ export default function FastFoodCard({
         {!hideImageBadges && (
           <div className="absolute top-1 left-7 sm:top-2 sm:left-8 z-[20]">
             {(() => {
-              const showAsReady = preparationChoice === 'ready' || (preparationChoice !== 'made_to_order' && item.preparationType === 'ready');
-              if (showAsReady) {
+              const rawPrep = String(item?.preparationType || '').toLowerCase().trim();
+              const isBothItem = rawPrep === 'both' || rawPrep === 'flexible' || (rawPrep !== 'ready' && rawPrep !== 'ready_to_order' && rawPrep !== 'ready_food' && Number(item?.readyQuantity || 0) > 0);
+              const isReadyItem = rawPrep === 'ready' || rawPrep === 'ready_to_order' || rawPrep === 'ready_food';
+              if (preparationChoice === 'ready' || (preparationChoice !== 'made_to_order' && isReadyItem)) {
                 return (
                   <span className="bg-emerald-600/95 backdrop-blur-sm text-white text-[9px] sm:text-[10px] font-black px-1.5 sm:px-2 py-0.5 rounded shadow flex items-center gap-0.5" title="Already prepared & ready for instant dispatch">
                     ⚡ Ready Now
+                  </span>
+                );
+              }
+              if (preparationChoice !== 'made_to_order' && isBothItem) {
+                return (
+                  <span className="bg-blue-600/95 backdrop-blur-sm text-white text-[9px] sm:text-[10px] font-black px-1.5 sm:px-2 py-0.5 rounded shadow flex items-center gap-0.5" title="Available both ready now and prepared on order">
+                    🔄 Both
                   </span>
                 );
               }

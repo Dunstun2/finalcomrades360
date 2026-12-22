@@ -680,9 +680,7 @@ const batchUrl = isMarketingMode ? '/ultra-fast/batch?marketing=true' : '/ultra-
       return 0;
     });
 
-    const fastFoodLimit = Math.min(sortedFastFood.length, itemsPerRow * 2);
-    const initialFastFood = sortedFastFood.slice(0, Math.max(fastFoodLimit, 12));
-    setFastFoodData(initialFastFood);
+    setFastFoodData(sortedFastFood);
 
     // 4. Set Hero Promotions — allow those with marketing-eligible products OR custom banner image / video
     const validPromos = (heroPromotions || []).filter(p => {

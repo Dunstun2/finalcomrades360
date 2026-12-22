@@ -74,6 +74,45 @@ const syncApprovedSellerDeliveryFee = async ({ vendorId, deliveryFee, sourceItem
     }
 };
 
+const READY_PREP_TYPES = ['ready', 'ready_to_order', 'ready_food'];
+const BOTH_PREP_TYPES = ['both', 'flexible'];
+
+const getPrepFilterCondition = (preparationType) => {
+    const normPrep = String(preparationType || '').toLowerCase().trim();
+    if (normPrep === 'ready') {
+        return {
+            [Op.or]: [
+                { preparationType: { [Op.in]: READY_PREP_TYPES } },
+                { preparationType: { [Op.in]: BOTH_PREP_TYPES } },
+                {
+                    preparationType: { [Op.notIn]: READY_PREP_TYPES },
+                    readyQuantity: { [Op.gt]: 0 }
+                }
+            ]
+        };
+    }
+    if (normPrep === 'both') {
+        return {
+            [Op.or]: [
+                { preparationType: { [Op.in]: BOTH_PREP_TYPES } },
+                {
+                    preparationType: { [Op.notIn]: READY_PREP_TYPES },
+                    readyQuantity: { [Op.gt]: 0 }
+                }
+            ]
+        };
+    }
+    if (normPrep === 'made_to_order') {
+        return {
+            [Op.or]: [
+                { preparationType: null },
+                { preparationType: { [Op.notIn]: READY_PREP_TYPES } }
+            ]
+        };
+    }
+    return null;
+};
+
 // Helper to build standardized where clause for FastFood queries
 const buildFastFoodWhereClause = (query = {}, user = null) => {
     const { category, subcategoryId, vendor, search, minPrice, maxPrice, isFeatured, includeInactive, preparationType } = query;
@@ -118,8 +157,11 @@ const buildFastFoodWhereClause = (query = {}, user = null) => {
     if (subcategoryId && subcategoryId !== 'all') where.subcategoryId = subcategoryId;
     if (vendor) where.vendor = vendor;
     if (isFeatured) where.isFeatured = isFeatured === 'true';
-    if (preparationType && ['ready', 'made_to_order'].includes(preparationType)) {
-        where.preparationType = preparationType;
+    if (preparationType) {
+        const prepCondition = getPrepFilterCondition(preparationType);
+        if (prepCondition) {
+            where[Op.and] = [...(where[Op.and] || []), prepCondition];
+        }
     }
 
     if (isMarketing) {
@@ -139,6 +181,7 @@ const buildFastFoodWhereClause = (query = {}, user = null) => {
             const existingOr = where[Op.or];
             delete where[Op.or];
             where[Op.and] = [
+                ...(where[Op.and] || []),
                 { [Op.or]: existingOr },
                 searchCondition
             ];
@@ -167,7 +210,7 @@ const getFastFoodCountsHelper = async (baseWhere = {}) => {
             where: {
                 [Op.and]: [
                     countsWhere,
-                    { preparationType: 'ready' }
+                    getPrepFilterCondition('ready')
                 ]
             }
         }),
@@ -175,13 +218,7 @@ const getFastFoodCountsHelper = async (baseWhere = {}) => {
             where: {
                 [Op.and]: [
                     countsWhere,
-                    {
-                        [Op.or]: [
-                            { preparationType: 'made_to_order' },
-                            { preparationType: null },
-                            { preparationType: { [Op.ne]: 'ready' } }
-                        ]
-                    }
+                    getPrepFilterCondition('made_to_order')
                 ]
             }
         })
@@ -198,7 +235,7 @@ const getFastFoodCountsHelper = async (baseWhere = {}) => {
 // @desc    Get true database meal counts (total, ready, made_to_order)
 exports.getFastFoodCounts = async (req, res) => {
     try {
-        const whereClause = buildFastFoodWhereClause(req.query, req.user);
+        const whereClause = buildFastFoodWhereClause({ ...req.query, preparationType: undefined }, req.user);
         const counts = await getFastFoodCountsHelper(whereClause);
         res.status(200).json({
             success: true,
@@ -231,6 +268,7 @@ exports.getAllFastFoods = async (req, res) => {
         }
 
         const whereClause = buildFastFoodWhereClause(req.query, req.user);
+        const countsWhereClause = buildFastFoodWhereClause({ ...req.query, preparationType: undefined }, req.user);
 
         const queryOptions = {
             where: whereClause,
@@ -266,7 +304,7 @@ exports.getAllFastFoods = async (req, res) => {
 
         console.log('🔍 [getAllFastFoods] Executing DB Query...');
         const [counts, { count, rows: fastFoodsRaw }] = await Promise.all([
-            getFastFoodCountsHelper(whereClause),
+            getFastFoodCountsHelper(countsWhereClause),
             FastFood.findAndCountAll(queryOptions)
         ]);
         console.log(`✅ [getAllFastFoods] DB Success: Found ${count} items. True DB Counts:`, counts);
@@ -340,8 +378,12 @@ exports.getAllFastFoods = async (req, res) => {
         const requestedLimit = limit ? parseInt(limit) : null;
         const requestedPage = page ? parseInt(page) : 1;
 
+        const requestedOffset = req.query.offset !== undefined && req.query.offset !== ''
+            ? Math.max(0, parseInt(req.query.offset, 10) || 0)
+            : null;
+
         if (requestedLimit) {
-            const start = (requestedPage - 1) * requestedLimit;
+            const start = requestedOffset !== null ? requestedOffset : (requestedPage - 1) * requestedLimit;
             const end = start + requestedLimit;
             paginatedData = fastFoods.slice(start, end);
         }
@@ -440,13 +482,25 @@ exports.createFastFood = async (req, res, next) => {
             }
         });
 
-        if (createData.preparationType && ['ready', 'made_to_order'].includes(createData.preparationType)) {
-            // Valid
+        const normalizedCreatePrep = String(createData.preparationType || '').toLowerCase().trim();
+        if (normalizedCreatePrep === 'ready' || normalizedCreatePrep === 'ready_to_order' || normalizedCreatePrep === 'ready_food') {
+            createData.preparationType = 'ready';
+        } else if (normalizedCreatePrep === 'both' || normalizedCreatePrep === 'flexible') {
+            createData.preparationType = 'both';
+            if (createData.readyQuantity === null || createData.readyQuantity === undefined || Number(createData.readyQuantity) <= 0) {
+                createData.readyQuantity = 5;
+            }
         } else {
             createData.preparationType = 'made_to_order';
+            if (createData.readyQuantity === '' || createData.readyQuantity === undefined) {
+                createData.readyQuantity = null;
+            }
         }
         if (createData.preparationType === 'ready' && (createData.preparationTimeMinutes === null || createData.preparationTimeMinutes === undefined || createData.preparationTimeMinutes === '')) {
             createData.preparationTimeMinutes = 5;
+        }
+        if (createData.preparationType === 'both' && (createData.preparationTimeMinutes === null || createData.preparationTimeMinutes === undefined || createData.preparationTimeMinutes === '')) {
+            createData.preparationTimeMinutes = 20;
         }
 
         // Ensure subcategoryId is an integer or null
@@ -835,9 +889,10 @@ exports.updateFastFood = async (req, res, next) => {
 
         // Parse numeric fields properly
         ['basePrice', 'displayPrice', 'discountPrice', 'discountPercentage', 'preparationTimeMinutes', 'deliveryTimeEstimateMinutes', 'minOrderQty', 'maxOrderQty', 'marketingCommission', 'marketingDuration', 'vendorLat', 'vendorLng', 'dailyLimit', 'readyQuantity'].forEach(field => {
-            if (updateData[field] !== undefined && updateData[field] !== '') {
-                updateData[field] = (field === 'discountPrice' || field === 'displayPrice') ? Math.round(parseFloat(updateData[field])) : parseFloat(updateData[field]);
-            } else if (updateData[field] === '') {
+            if (updateData[field] !== undefined && updateData[field] !== '' && updateData[field] !== null) {
+                const parsed = (field === 'discountPrice' || field === 'displayPrice') ? Math.round(parseFloat(updateData[field])) : parseFloat(updateData[field]);
+                updateData[field] = Number.isNaN(parsed) ? null : parsed;
+            } else if (updateData[field] === '' || updateData[field] === null) {
                 updateData[field] = null;
             }
         });
@@ -846,15 +901,27 @@ exports.updateFastFood = async (req, res, next) => {
             const normalizedPrep = String(updateData.preparationType || '').toLowerCase().trim();
             if (normalizedPrep === 'ready' || normalizedPrep === 'ready_to_order' || normalizedPrep === 'ready_food') {
                 updateData.preparationType = 'ready';
-            } else if (normalizedPrep === 'made_to_order' || normalizedPrep === 'cook_on_order') {
+            } else if (normalizedPrep === 'both' || normalizedPrep === 'flexible') {
+                updateData.preparationType = 'both';
+                const hasIncomingQty = updateData.readyQuantity !== undefined && updateData.readyQuantity !== null && Number(updateData.readyQuantity) > 0;
+                const hasExistingQty = Number(fastFood.readyQuantity || 0) > 0;
+                if (!hasIncomingQty && !hasExistingQty) {
+                    updateData.readyQuantity = 5;
+                } else if (!hasIncomingQty && hasExistingQty && updateData.readyQuantity === undefined) {
+                    updateData.readyQuantity = fastFood.readyQuantity;
+                }
+            } else if (normalizedPrep === 'made_to_order' || normalizedPrep === 'cook_on_order' || normalizedPrep === 'prepare_on_order') {
                 updateData.preparationType = 'made_to_order';
+                if (updateData.readyQuantity === undefined) {
+                    updateData.readyQuantity = null;
+                }
             } else {
                 delete updateData.preparationType;
             }
         }
 
-        if (updateData.preparationTimeMinutes === null || (updateData.preparationType === 'ready' && updateData.preparationTimeMinutes === undefined && !fastFood.preparationTimeMinutes)) {
-            updateData.preparationTimeMinutes = fastFood.preparationTimeMinutes || 5;
+        if (updateData.preparationTimeMinutes === null || ((updateData.preparationType === 'ready' || updateData.preparationType === 'both') && updateData.preparationTimeMinutes === undefined && !fastFood.preparationTimeMinutes)) {
+            updateData.preparationTimeMinutes = fastFood.preparationTimeMinutes || (updateData.preparationType === 'ready' ? 5 : 20);
         }
 
         if (updateData.marketingDuration !== undefined && (!updateData.marketingDuration || Number(updateData.marketingDuration) < 1)) {

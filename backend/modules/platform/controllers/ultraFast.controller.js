@@ -337,22 +337,32 @@ const getHomepageBatchData = async (req, res) => {
 
     const fetchFastFoodData = async () => {
       try {
-        const whereClause = { isActive: true, approved: true };
+        const whereClause = {
+          [Op.or]: [
+            { approved: true },
+            { status: { [Op.in]: ['approved', 'active'] } },
+            { reviewStatus: { [Op.in]: ['approved', 'active'] } }
+          ]
+        };
 
         if (isMarketing) {
           whereClause.marketingEnabled = true;
           whereClause.marketingCommission = { [Op.gt]: 1 };
-          // No isAvailable check
         } else {
-          whereClause.isAvailable = true;
+          // Match FastFoodSection browseAll=true visibility (show open and closed kitchens)
+          whereClause.isActive = true;
         }
+
+        const READY_PREP_TYPES = ['ready', 'ready_to_order', 'ready_food'];
+        const BOTH_PREP_TYPES = ['both', 'flexible'];
 
         const [items, totalCount, readyCount, madeToOrderCount] = await Promise.all([
           FastFood.findAll({
             where: whereClause,
             attributes: [
-              'id', 'name', 'basePrice', 'displayPrice', 'mainImage', 'ratings',
-              'vendor', 'isFeatured', 'isActive', 'isAvailable',
+              'id', 'name', 'category', 'basePrice', 'displayPrice', 'mainImage', 'ratings',
+              'vendor', 'isFeatured', 'isBoosted', 'isActive', 'isAvailable',
+              'availabilityMode', 'availabilityDays', 'availableFrom', 'availableTo',
               'dietaryTags', 'kitchenVendor', 'vendorLocation', 'updatedAt',
               'discountPercentage', 'discountPrice', 'deliveryFee', 'marketingCommission', 'marketingCommissionType', 'marketingEnabled',
               'categoryId', 'subcategoryId', 'status',
@@ -369,7 +379,16 @@ const getHomepageBatchData = async (req, res) => {
             where: {
               [Op.and]: [
                 whereClause,
-                { preparationType: 'ready' }
+                {
+                  [Op.or]: [
+                    { preparationType: { [Op.in]: READY_PREP_TYPES } },
+                    { preparationType: { [Op.in]: BOTH_PREP_TYPES } },
+                    {
+                      preparationType: { [Op.notIn]: READY_PREP_TYPES },
+                      readyQuantity: { [Op.gt]: 0 }
+                    }
+                  ]
+                }
               ]
             }
           }),
@@ -379,9 +398,8 @@ const getHomepageBatchData = async (req, res) => {
                 whereClause,
                 {
                   [Op.or]: [
-                    { preparationType: 'made_to_order' },
                     { preparationType: null },
-                    { preparationType: { [Op.ne]: 'ready' } }
+                    { preparationType: { [Op.notIn]: READY_PREP_TYPES } }
                   ]
                 }
               ]
@@ -485,7 +503,7 @@ const getHomepageBatchData = async (req, res) => {
             const rawLoc = p.bannerLocation;
             let locs = Array.isArray(rawLoc) ? rawLoc : [rawLoc];
             if (typeof rawLoc === 'string') {
-              try { const parsed = JSON.parse(rawLoc); if (Array.isArray(parsed)) locs = parsed; } catch {}
+              try { const parsed = JSON.parse(rawLoc); if (Array.isArray(parsed)) locs = parsed; } catch { }
             }
             const cleanLocs = locs.map(s => String(s || '').toLowerCase().trim()).filter(Boolean);
             return cleanLocs.length === 0 || cleanLocs.includes('homepage') || cleanLocs.includes('all');
