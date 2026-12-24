@@ -1,7 +1,33 @@
 const crypto = require('crypto');
 const { Voucher, VoucherPackage, VoucherRedemption, Order, User, Otp, sequelize, Op } = require('../../../database/models.registry');
 const { sendMessage } = require('../../../utils/messageService');
+const { sendEmail } = require('../../../utils/mailer');
+const { getDynamicMessage, getEnabledChannels } = require('../../../utils/templateUtils');
+const { createNotification, logNotify } = require('../../../utils/notificationHelpers');
 const { normalizeKenyanPhone } = require('../../../middleware/validators');
+
+const VOUCHER_NOTIFICATION_DEFAULTS = {
+  voucherPurchasePending:
+    `✅ *Voucher Purchase Received*\n\nHi {name},\n\nYour payment for voucher *{voucherCode}* (KES {amount}) for "{packageName}" has been received and is pending admin verification.\n\n{proofStatus}\n\nYour voucher will be activated within 24 hours once payment is confirmed. You'll receive a notification.\n\n_Comrades360_`,
+  voucherPurchaseReady:
+    `🎉 *Your Comrades360 Voucher is Ready!*\n\nHi {name},\n\nYour voucher is active and ready to use!\n\n💰 Value: *KES {value}*\n💳 Balance: *KES {balance}*\n📅 Expires: *{expiresAt}*\n🎯 Valid for: *{scope}*\n\n🛍️ *Ready to Shop?*\n👉 Tap here to redeem:\n{redeemUrl}\n\nOr manually enter code: *{voucherCode}*\n\n📌 _Save this message for future use_`,
+  voucherGiftReceived:
+    `🎁 *You received a Gift Voucher!*\n\nHi {recipientName},\n{buyerName} sent you a Comrades360 voucher worth *KES {value}*!\n\n💰 Balance: *KES {balance}*\n📅 Expires: *{expiresAt}*\n{giftMessage}\n🛍️ *Ready to Shop?*\n👉 Tap here to redeem:\n{redeemUrl}\n\nOr manually enter code: *{voucherCode}*\n\n📌 _Save this message for future use_`,
+  voucherGiftBuyerActivated:
+    `✅ *Gift Voucher Activated!*\n\nHi {buyerName},\n\nYour gift voucher *{voucherCode}* (KES {value}) for {recipientName} has been activated and sent to them!\n\n📅 Valid Until: {expiresAt}\n\n_Comrades360_`,
+  voucherPaymentRejected:
+    `❌ *Voucher Payment Rejected*\n\nHi {name},\n\nUnfortunately, we could not verify your payment for voucher *{voucherCode}*.\n\nReason: {reason}\n\nPlease contact support if you believe this is an error or try purchasing again at comrades360.shop\n\n_Comrades360_`,
+  voucherAdminPendingAlert:
+    `🔔 *New Manual Payment Voucher*\n\nVoucher: {voucherCode}\nBuyer: {buyerName} ({buyerPhone})\nPackage: {packageName}\nAmount: KES {amount}\n{proofStatus}\n\nPlease verify in Admin → Voucher Management → Pending Verification.`,
+  voucherBalanceAdjusted:
+    `💳 *Voucher Balance Updated*\n\nHi {name},\n\nThe balance on your voucher *{voucherCode}* has been updated by an administrator.\n\nPrevious Balance: KES {previousBalance}\nNew Balance: *KES {newBalance}*\nReason: {reason}\n\n📅 Expires: {expiresAt}\n👉 Redeem here: {redeemUrl}\n\n_Comrades360_`,
+  voucherExpiryExtended:
+    `📅 *Voucher Expiry Extended*\n\nHi {name},\n\nGood news! The expiry date for your voucher *{voucherCode}* has been updated.\n\nPrevious Expiry: {previousExpiry}\nNew Expiry: *{expiresAt}*\n💳 Available Balance: *KES {balance}*\n👉 Redeem here: {redeemUrl}\n\n_Comrades360_`,
+  voucherRevoked:
+    `🚫 *Voucher Revoked*\n\nHi {name},\n\nYour voucher *{voucherCode}* has been revoked by an administrator and can no longer be used.\n\nReason: {reason}\n\nIf you believe this is an error, please contact Comrades360 support.\n\n_Comrades360_`,
+  voucherRestored:
+    `✅ *Voucher Restored*\n\nHi {name},\n\nGood news! Your voucher *{voucherCode}* has been restored and its status is now *{status}*.\n\n💳 Balance: *KES {balance}*\n📅 Expires: *{expiresAt}*\nReason: {reason}\n👉 Redeem here: {redeemUrl}\n\n_Comrades360_`
+};
 
 const resolveSafePhoneLast9 = (phone) => {
   if (!phone) return null;
@@ -514,72 +540,312 @@ class VoucherService {
   }
 
   /**
-   * Multi-channel notifications for voucher events
+   * Dispatch a single voucher template across all enabled channels
+   * (In-App, WhatsApp, SMS, Email) using PlatformConfig templates & toggles.
    */
-  async sendVoucherNotifications(voucher, eventType = 'purchase') {
-    console.log(`[VoucherService.sendVoucherNotifications] Starting notification for voucher: ${voucher.code}, eventType: ${eventType}`);
+  async dispatchVoucherTemplate({ templateKey, title, type = 'info', data = {}, recipient = {}, throwOnAllFailed = false }) {
+    const voucherCode = data.voucherCode || 'N/A';
+    const [channels, message] = await Promise.all([
+      getEnabledChannels(templateKey),
+      getDynamicMessage(templateKey, VOUCHER_NOTIFICATION_DEFAULTS[templateKey] || '', data)
+    ]);
+
+    const enabledList = Object.entries(channels).filter(([_, v]) => v !== false).map(([k]) => k).join(', ');
+    logNotify(`START: Event=${templateKey} | Voucher=${voucherCode} | Enabled=${enabledList || 'NONE'}`);
+
+    const rawPhone = recipient.phone;
+    const rawEmail = recipient.email;
+    const phone = (!rawPhone || rawPhone === 'System' || String(rawPhone).startsWith('nophone_')) ? null : rawPhone;
+    const email = (!rawEmail || String(rawEmail).startsWith('noemail_')) ? null : rawEmail;
+    const userId = recipient.userId || null;
+
+    if (!phone && !email && !userId) {
+      const msg = `No valid contact details or user ID for voucher notification ${templateKey} (${voucherCode})`;
+      logNotify(`ABORT: ${msg}`);
+      if (throwOnAllFailed) throw new Error(msg);
+      return { success: false, sentChannels: [], failedChannels: [], reason: msg };
+    }
+
+    const sentChannels = [];
+    const failedChannels = [];
+
+    const runWithTimeout = (promise, channelName) => {
+      const timeout = new Promise((_, reject) =>
+        setTimeout(() => reject(new Error('TIMEOUT (15s)')), 15000)
+      );
+      return Promise.race([promise, timeout])
+        .then(() => {
+          sentChannels.push(channelName);
+          logNotify(`SUCCESS: ${channelName} | Event=${templateKey} | Voucher=${voucherCode}`);
+        })
+        .catch(err => {
+          failedChannels.push(`${channelName}: ${err.message}`);
+          logNotify(`FAILED: ${channelName} | Event=${templateKey} | Voucher=${voucherCode} -> ${err.message}`);
+        });
+    };
+
+    const tasks = [];
+
+    if (channels.in_app !== false && userId) {
+      tasks.push(runWithTimeout(createNotification(userId, title, message, type), 'in_app'));
+    }
+    if (channels.whatsapp !== false && phone) {
+      tasks.push(runWithTimeout(sendMessage(phone, message, 'whatsapp'), 'whatsapp'));
+    }
+    if (channels.sms !== false && phone) {
+      tasks.push(runWithTimeout(sendMessage(phone, message, 'sms'), 'sms'));
+    }
+    if (channels.email !== false && email) {
+      tasks.push(runWithTimeout(sendEmail(email, title, message), 'email'));
+    }
+
+    await Promise.allSettled(tasks);
+
+    // If no channels were configured/eligible at all, or every attempted channel failed
+    if (sentChannels.length === 0) {
+      const summary = failedChannels.length > 0
+        ? failedChannels.join('; ')
+        : `No enabled channels with valid contact info for ${templateKey}`;
+      console.error(`[VoucherService] Notification delivery failed for ${voucherCode} (${templateKey}): ${summary}`);
+      if (throwOnAllFailed) {
+        throw new Error(`All notification channels failed: ${summary}`);
+      }
+      return { success: false, sentChannels, failedChannels, targetPhone: phone, targetEmail: email, templateKey };
+    }
+
+    console.log(`[VoucherService] ✅ Sent ${templateKey} for ${voucherCode} via [${sentChannels.join(', ')}]`);
+    return { success: true, sentChannels, failedChannels, targetPhone: phone, targetEmail: email, templateKey };
+  }
+
+  /**
+   * Notify admin when a manual-payment voucher awaits verification
+   */
+  async sendVoucherAdminPendingAlert(voucher, pkg = null) {
+    try {
+      const adminPhone = process.env.ADMIN_WHATSAPP_NUMBER || process.env.ADMIN_PHONE;
+      const adminEmail = process.env.ADMIN_EMAIL || null;
+      if (!adminPhone && !adminEmail) {
+        logNotify(`ABORT: No ADMIN_WHATSAPP_NUMBER/ADMIN_PHONE configured for voucher ${voucher.code}`);
+        return { success: false, sentChannels: [], failedChannels: [] };
+      }
+
+      return await this.dispatchVoucherTemplate({
+        templateKey: 'voucherAdminPendingAlert',
+        title: `New Manual Payment Voucher (${voucher.code})`,
+        type: 'info',
+        data: {
+          voucherCode: voucher.code,
+          buyerName: voucher.buyerName || 'Customer',
+          buyerPhone: voucher.buyerPhone || 'N/A',
+          packageName: pkg?.name || voucher.package?.name || 'Voucher Package',
+          amount: Number(voucher.purchasePrice || 0).toLocaleString(),
+          proofStatus: voucher.paymentProofUrl ? '📎 Payment screenshot uploaded' : '⚠️ No screenshot uploaded yet'
+        },
+        recipient: { userId: null, phone: adminPhone || null, email: adminEmail }
+      });
+    } catch (err) {
+      console.error('[VoucherService] sendVoucherAdminPendingAlert error:', err.message);
+      return { success: false, error: err.message };
+    }
+  }
+
+  /**
+   * Multi-channel notifications for voucher events.
+   * Supports eventType: 'purchase' | 'activated' | 'pending' | 'rejected' | 'resend'
+   *   | 'balance_adjusted' | 'expiry_extended' | 'revoked' | 'restored'
+   */
+  async sendVoucherNotifications(voucher, eventType = 'purchase', options = {}) {
+    const {
+      packageName = null,
+      reason = null,
+      previousBalance = null,
+      newBalance = null,
+      previousExpiry = null,
+      throwOnAllFailed = false
+    } = options;
+    console.log(`[VoucherService.sendVoucherNotifications] Voucher=${voucher.code} eventType=${eventType}`);
+
+    const formatDate = (d) => d
+      ? new Date(d).toLocaleDateString('en-KE', { day: 'numeric', month: 'short', year: 'numeric' })
+      : 'Never';
+
+    const formattedExpiry = formatDate(voucher.expiresAt);
+    const formattedPrevExpiry = formatDate(previousExpiry);
+    const baseUrl = process.env.FRONTEND_URL || 'https://comrades360.shop';
+    const redeemUrl = `${baseUrl}/vouchers/redeem?code=${voucher.code}`;
+    const pkgName = packageName || voucher.package?.name || 'Voucher Package';
+
+    const commonData = {
+      voucherCode: voucher.code,
+      packageName: pkgName,
+      amount: Number(voucher.purchasePrice || 0).toLocaleString(),
+      value: Number(voucher.initialValue || 0).toLocaleString(),
+      balance: Number(voucher.currentBalance ?? voucher.initialValue ?? 0).toLocaleString(),
+      previousBalance: previousBalance !== null ? Number(previousBalance).toLocaleString() : 'N/A',
+      newBalance: newBalance !== null ? Number(newBalance).toLocaleString() : Number(voucher.currentBalance ?? 0).toLocaleString(),
+      previousExpiry: formattedPrevExpiry,
+      expiresAt: formattedExpiry,
+      status: String(voucher.status || 'active').replace(/_/g, ' ').toUpperCase(),
+      scope: voucher.applicableScope ? voucher.applicableScope.toUpperCase() : 'ALL PRODUCTS',
+      redeemUrl,
+      buyerName: voucher.buyerName || 'Valued Customer',
+      recipientName: voucher.recipientName || 'Friend',
+      giftMessage: voucher.giftMessage ? `💬 Message: _"${voucher.giftMessage}"_\n` : '',
+      proofStatus: voucher.paymentProofUrl ? '📎 Payment screenshot received.' : '⚠️ No payment screenshot uploaded yet.',
+      reason: reason || voucher.revokedReason || voucher.paymentRejectionReason || 'No reason specified.'
+    };
 
     try {
-      const targetPhone = voucher.isGift && voucher.recipientPhone ? voucher.recipientPhone : voucher.buyerPhone;
+      // Determine holder contact for post-issuance admin actions
+      const isGift = Boolean(voucher.isGift && voucher.recipientPhone);
+      const isDirectAdminIssue = voucher.paymentMethod === 'admin_issue';
+      const holderName = isGift ? (voucher.recipientName || 'Friend') : (voucher.buyerName || 'Valued Customer');
+      const holderRecipient = isGift
+        ? {
+            userId: isDirectAdminIssue ? (voucher.userId || null) : null,
+            phone: voucher.recipientPhone,
+            email: voucher.recipientEmail || null
+          }
+        : {
+            userId: voucher.userId || null,
+            phone: voucher.buyerPhone,
+            email: voucher.buyerEmail || null
+          };
 
-      console.log(`[VoucherService] Target phone: ${targetPhone}, isGift: ${voucher.isGift}`);
+      // Admin action events: adjust balance, extend expiry, revoke, restore
+      const adminActionMap = {
+        balance_adjusted: {
+          templateKey: 'voucherBalanceAdjusted',
+          title: 'Voucher Balance Updated',
+          type: 'info'
+        },
+        expiry_extended: {
+          templateKey: 'voucherExpiryExtended',
+          title: 'Voucher Expiry Extended',
+          type: 'success'
+        },
+        revoked: {
+          templateKey: 'voucherRevoked',
+          title: 'Voucher Revoked',
+          type: 'warning'
+        },
+        restored: {
+          templateKey: 'voucherRestored',
+          title: 'Voucher Restored',
+          type: 'success'
+        }
+      };
 
-      if (!targetPhone) {
-        console.warn('[VoucherService] No target phone number found for voucher:', voucher.code);
-        return;
-      }
-
-      const formattedExpiry = voucher.expiresAt ? new Date(voucher.expiresAt).toLocaleDateString('en-KE', { day: 'numeric', month: 'short', year: 'numeric' }) : 'Never';
-
-      // Get the base URL from environment or use production URL
-      const baseUrl = process.env.FRONTEND_URL || 'https://comrades360.shop';
-      const redeemUrl = `${baseUrl}/vouchers/redeem?code=${voucher.code}`;
-
-      let msg = '';
-      if (voucher.isGift && voucher.recipientPhone) {
-        // Gift notification
-        msg = `🎁 *You received a Gift Voucher!*\n\n` +
-          `Hi ${voucher.recipientName || 'Friend'},\n` +
-          `${voucher.buyerName || 'A friend'} sent you a Comrades360 voucher worth *KES ${Number(voucher.initialValue).toLocaleString()}*!\n\n` +
-          `💰 Balance: *KES ${Number(voucher.currentBalance).toLocaleString()}*\n` +
-          `📅 Expires: *${formattedExpiry}*\n` +
-          (voucher.giftMessage ? `💬 Message: _"${voucher.giftMessage}"_\n\n` : '\n') +
-          `🛍️ *Ready to Shop?*\n` +
-          `👉 Tap here to redeem:\n` +
-          `${redeemUrl}\n\n` +
-          `Or manually enter code: *${voucher.code}*\n\n` +
-          `📌 _Save this message for future use_`;
-      } else {
-        // Buyer notification
-        msg = `🎉 *Your Comrades360 Voucher is Ready!*\n\n` +
-          `Hi ${voucher.buyerName || 'Valued Customer'},\n` +
-          `Your payment of KES ${Number(voucher.purchasePrice).toLocaleString()} was successful!\n\n` +
-          `💰 Value: *KES ${Number(voucher.initialValue).toLocaleString()}*\n` +
-          `📅 Expires: *${formattedExpiry}*\n` +
-          `🎯 Valid for: *${voucher.applicableScope ? voucher.applicableScope.toUpperCase() : 'ALL PRODUCTS'}*\n\n` +
-          `🛍️ *Ready to Shop?*\n` +
-          `👉 Tap here to redeem:\n` +
-          `${redeemUrl}\n\n` +
-          `Or manually enter code: *${voucher.code}*\n\n` +
-          `📌 _Save this message for future use_`;
-      }
-
-      console.log(`[VoucherService] Message prepared, length: ${msg.length} chars`);
-      console.log(`[VoucherService] Attempting to send via WhatsApp to: ${targetPhone}`);
-
-      await sendMessage(targetPhone, msg, 'whatsapp').catch(err => {
-        console.warn('[VoucherService] WhatsApp notification failed, trying SMS:', err.message);
-        return sendMessage(targetPhone, msg, 'sms').catch(e => {
-          console.error('[VoucherService] SMS failed too:', e.message);
-          throw e;
+      if (adminActionMap[eventType]) {
+        const meta = adminActionMap[eventType];
+        return await this.dispatchVoucherTemplate({
+          templateKey: meta.templateKey,
+          title: meta.title,
+          type: meta.type,
+          data: { ...commonData, name: holderName },
+          recipient: holderRecipient,
+          throwOnAllFailed
         });
-      });
+      }
 
-      console.log(`[VoucherService] ✅ Notification sent successfully to ${targetPhone}`);
+      // Determine effective event on resend
+      let effectiveEvent = eventType;
+      if (eventType === 'resend') {
+        if (voucher.paymentStatus !== 'completed' && voucher.paymentVerificationStatus === 'pending') {
+          effectiveEvent = 'pending';
+        } else if (voucher.paymentVerificationStatus === 'rejected') {
+          effectiveEvent = 'rejected';
+        } else if (voucher.status === 'revoked') {
+          return await this.dispatchVoucherTemplate({
+            templateKey: 'voucherRevoked',
+            title: 'Voucher Revoked',
+            type: 'warning',
+            data: { ...commonData, name: holderName },
+            recipient: holderRecipient,
+            throwOnAllFailed
+          });
+        } else {
+          effectiveEvent = 'activated';
+        }
+      }
+
+      if (effectiveEvent === 'pending') {
+        return await this.dispatchVoucherTemplate({
+          templateKey: 'voucherPurchasePending',
+          title: 'Voucher Purchase Received',
+          type: 'info',
+          data: { ...commonData, name: voucher.buyerName || 'Valued Customer' },
+          recipient: { userId: voucher.userId || null, phone: voucher.buyerPhone, email: voucher.buyerEmail },
+          throwOnAllFailed
+        });
+      }
+
+      if (effectiveEvent === 'rejected') {
+        return await this.dispatchVoucherTemplate({
+          templateKey: 'voucherPaymentRejected',
+          title: 'Voucher Payment Rejected',
+          type: 'warning',
+          data: { ...commonData, name: voucher.buyerName || 'Valued Customer' },
+          recipient: { userId: voucher.userId || null, phone: voucher.buyerPhone, email: voucher.buyerEmail },
+          throwOnAllFailed
+        });
+      }
+
+      // Active/ready notifications: purchase, activated
+      if (isGift) {
+        const recipientResult = await this.dispatchVoucherTemplate({
+          templateKey: 'voucherGiftReceived',
+          title: 'You Received a Gift Voucher! 🎁',
+          type: 'success',
+          data: { ...commonData, name: voucher.recipientName || 'Friend' },
+          recipient: {
+            // For direct admin issues, voucher.userId belongs to the recipient;
+            // for buyer-purchased gifts, voucher.userId belongs to the buyer.
+            userId: isDirectAdminIssue ? (voucher.userId || null) : null,
+            phone: voucher.recipientPhone,
+            email: voucher.recipientEmail || null
+          },
+          throwOnAllFailed
+        });
+
+        // When activated after manual payment, also confirm to the buyer
+        if (
+          effectiveEvent === 'activated' &&
+          !isDirectAdminIssue &&
+          voucher.buyerPhone &&
+          voucher.buyerPhone !== 'System' &&
+          voucher.buyerPhone !== voucher.recipientPhone
+        ) {
+          await this.dispatchVoucherTemplate({
+            templateKey: 'voucherGiftBuyerActivated',
+            title: 'Gift Voucher Activated! ✅',
+            type: 'success',
+            data: { ...commonData, name: voucher.buyerName || 'Valued Customer' },
+            recipient: {
+              userId: voucher.userId || null,
+              phone: voucher.buyerPhone,
+              email: voucher.buyerEmail || null
+            },
+            throwOnAllFailed: false
+          });
+        }
+
+        return recipientResult;
+      }
+
+      // Non-gift voucher ready for buyer
+      return await this.dispatchVoucherTemplate({
+        templateKey: 'voucherPurchaseReady',
+        title: 'Your Voucher is Ready! 🎉',
+        type: 'success',
+        data: { ...commonData, name: voucher.buyerName || 'Valued Customer' },
+        recipient: { userId: voucher.userId || null, phone: voucher.buyerPhone, email: voucher.buyerEmail },
+        throwOnAllFailed
+      });
     } catch (err) {
       console.error('[VoucherService] sendVoucherNotifications error:', err.message);
-      console.error('[VoucherService] Error stack:', err.stack);
-      throw err; // Re-throw so the controller can handle it
+      if (throwOnAllFailed) throw err;
+      return { success: false, error: err.message };
     }
   }
 }

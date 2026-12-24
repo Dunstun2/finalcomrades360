@@ -113,6 +113,7 @@ const adminMenuItems = [
       { name: 'Referrals', path: '/dashboard/finance/referrals', icon: <FaAward className="mr-2" /> },
       { name: 'Financial Reports', path: '/dashboard/finance/reports', icon: <FaChartLine className="mr-2" /> },
       { name: 'System Revenue', path: '/dashboard/finance/revenue', icon: <FaMoneyBillWave className="mr-2" /> },
+      { name: 'Customer Deposit Requests', path: '/dashboard/finance/deposit-requests', icon: <FaMoneyBill className="mr-2" /> },
       { name: 'Pending Payouts', path: '/dashboard/finance/payouts', icon: <FaMoneyBill className="mr-2" /> },
       { name: 'Payment Options & Methods', path: '/dashboard/payment-methods', icon: <FaCreditCard className="mr-2" /> }
     ]

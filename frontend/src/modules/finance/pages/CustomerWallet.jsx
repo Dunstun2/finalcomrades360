@@ -3,23 +3,23 @@ import api from '../../../utils/api';
 import {
   Wallet as WalletIcon, ArrowDownCircle, ArrowUpCircle, Upload,
   Clock, CheckCircle, XCircle, RefreshCw, Info, AlertTriangle,
-  Repeat, Store, Award, Truck, Wrench
+  Repeat, Store, Award, Truck, Wrench, Smartphone, Building2, Banknote, Zap
 } from 'lucide-react';
 
 const TX_STATUS_STYLES = {
   completed: 'bg-green-100 text-green-800',
-  pending:   'bg-yellow-100 text-yellow-800',
+  pending: 'bg-yellow-100 text-yellow-800',
   pending_deposit: 'bg-blue-100 text-blue-800',
   cancelled: 'bg-red-100 text-red-700',
-  success:   'bg-emerald-100 text-emerald-800',
+  success: 'bg-emerald-100 text-emerald-800',
 };
 
 const TX_STATUS_LABELS = {
   completed: 'Completed',
-  pending:   'Pending',
+  pending: 'Pending',
   pending_deposit: 'Awaiting Verification',
   cancelled: 'Cancelled',
-  success:   'Verified',
+  success: 'Verified',
 };
 
 const ROLE_ICONS = {
@@ -53,10 +53,19 @@ export default function CustomerWallet() {
   const [showDepositForm, setShowDepositForm] = useState(false);
   const [depositAmount, setDepositAmount] = useState('');
   const [depositRef, setDepositRef] = useState('');
-  const [depositMethod, setDepositMethod] = useState('mpesa');
+  const [depositMethod, setDepositMethod] = useState('');
   const [depositProofUrl, setDepositProofUrl] = useState('');
   const [depositSubmitting, setDepositSubmitting] = useState(false);
   const [depositSuccess, setDepositSuccess] = useState(null);
+  const [depositPhone, setDepositPhone] = useState('');
+  const [depositPaymentMethods, setDepositPaymentMethods] = useState([]);
+  const [loadingDepositMethods, setLoadingDepositMethods] = useState(false);
+  const [stkPaymentId, setStkPaymentId] = useState(null);
+  const [stkPolling, setStkPolling] = useState(false);
+  const [proofFile, setProofFile] = useState(null);
+  const [proofPreview, setProofPreview] = useState(null);
+  const [uploadingProof, setUploadingProof] = useState(false);
+  const proofInputRef = React.useRef(null);
 
   // Conversion / Transfer from earnings state
   const [showConvertModal, setShowConvertModal] = useState(false);
@@ -68,16 +77,23 @@ export default function CustomerWallet() {
   // Withdrawal form state
   const [showWithdrawForm, setShowWithdrawForm] = useState(false);
   const [withdrawAmount, setWithdrawAmount] = useState('');
+  const [withdrawMethod, setWithdrawMethod] = useState('');
   const [withdrawPhone, setWithdrawPhone] = useState('');
-  const [withdrawMethod, setWithdrawMethod] = useState('mpesa');
+  const [withdrawBankName, setWithdrawBankName] = useState('');
+  const [withdrawBankAccount, setWithdrawBankAccount] = useState('');
+  const [withdrawBankBranch, setWithdrawBankBranch] = useState('');
+  const [withdrawAccountName, setWithdrawAccountName] = useState('');
   const [withdrawSubmitting, setWithdrawSubmitting] = useState(false);
   const [withdrawSuccess, setWithdrawSuccess] = useState(null);
+  const [withdrawFee, setWithdrawFee] = useState(0);
+  const [withdrawNet, setWithdrawNet] = useState(0);
+  const [fetchingFee, setFetchingFee] = useState(false);
 
   const fetchWallet = useCallback(async () => {
     try {
       setLoading(true);
       setError(null);
-      const res = await api.get('/finance/wallet');
+      const res = await api.get('/wallet');
       const data = res.data || res;
       setWallet({
         balance: data.balance || 0,
@@ -97,27 +113,152 @@ export default function CustomerWallet() {
 
   useEffect(() => { fetchWallet(); }, [fetchWallet]);
 
+  // Load available payment methods for wallet deposit
+  useEffect(() => {
+    if (!showDepositForm) return;
+    setLoadingDepositMethods(true);
+    api.get('/payment-methods/available', { params: { scope: 'wallet_deposit' } })
+      .then(res => {
+        const methods = res.data?.data || [];
+        setDepositPaymentMethods(methods);
+        if (methods.length > 0 && !depositMethod) {
+          setDepositMethod(methods[0].code);
+        }
+      })
+      .catch(() => setDepositPaymentMethods([]))
+      .finally(() => setLoadingDepositMethods(false));
+  }, [showDepositForm]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Fetch withdrawal fee preview whenever amount changes
+  useEffect(() => {
+    const amt = Number(withdrawAmount);
+    if (!amt || amt < 100) { setWithdrawFee(0); setWithdrawNet(amt || 0); return; }
+    setFetchingFee(true);
+    const timer = setTimeout(async () => {
+      try {
+        const res = await api.get(`/wallet/withdrawal-fee?amount=${amt}`);
+        const data = res.data || res;
+        setWithdrawFee(data.fee || 0);
+        setWithdrawNet(data.netAmount || amt);
+      } catch {
+        setWithdrawFee(0);
+        setWithdrawNet(amt);
+      } finally {
+        setFetchingFee(false);
+      }
+    }, 400); // debounce
+    return () => clearTimeout(timer);
+  }, [withdrawAmount]);
+
   // ── Deposit ────────────────────────────────────────────────
+  const selectedDepositMethod = depositPaymentMethods.find(m => m.code === depositMethod);
+  const isSTK = selectedDepositMethod?.type === 'automated_gateway' || selectedDepositMethod?.code === 'stk_push';
+
+  const handleProofFileChange = (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    setProofFile(file);
+    setDepositProofUrl('');
+    const reader = new FileReader();
+    reader.onload = (ev) => setProofPreview(ev.target.result);
+    reader.readAsDataURL(file);
+  };
+
+  const uploadProofFile = async () => {
+    if (!proofFile) return depositProofUrl || null;
+    setUploadingProof(true);
+    try {
+      const fd = new FormData();
+      fd.append('file', proofFile);
+      const res = await api.post('/upload', fd, { headers: { 'Content-Type': 'multipart/form-data' } });
+      const url = res.data?.url || res.data?.path || null;
+      if (url) setDepositProofUrl(url);
+      return url;
+    } catch (err) {
+      console.error('Proof upload failed:', err);
+      return null;
+    } finally {
+      setUploadingProof(false);
+    }
+  };
+
+  const resetDepositForm = () => {
+    setDepositAmount('');
+    setDepositRef('');
+    setDepositProofUrl('');
+    setDepositPhone('');
+    setProofFile(null);
+    setProofPreview(null);
+    setStkPaymentId(null);
+    if (proofInputRef.current) proofInputRef.current.value = '';
+  };
+
   const handleDepositSubmit = async (e) => {
     e.preventDefault();
     if (!depositAmount || Number(depositAmount) < 10) return;
     setDepositSubmitting(true);
     setDepositSuccess(null);
+    setStkPaymentId(null);
     try {
-      const res = await api.post('/finance/wallet/deposit/request', {
-        amount: Number(depositAmount),
-        paymentMethod: depositMethod,
-        paymentReference: depositRef.trim() || undefined,
-        paymentProofUrl: depositProofUrl.trim() || undefined,
-      });
-      const data = res.data || res;
-      setDepositSuccess(data.message || 'Deposit request submitted! It will be credited after verification.');
-      setDepositAmount('');
-      setDepositRef('');
-      setDepositProofUrl('');
-      await fetchWallet();
+      if (isSTK) {
+        // STK Push — direct to wallet topup endpoint
+        const res = await api.post('/payments/wallet/topup', {
+          amount: Number(depositAmount),
+          phoneNumber: depositPhone.trim() || undefined,
+        });
+        const data = res.data || res;
+        setStkPaymentId(data.payment?.id);
+        setDepositSuccess('✅ M-Pesa prompt sent to your phone. Enter your PIN to complete the top-up.');
+        // Poll for completion
+        if (data.payment?.id) {
+          setStkPolling(true);
+          let attempts = 0;
+          const poll = setInterval(async () => {
+            attempts++;
+            try {
+              const statusRes = await api.get(`/payments/status/${data.payment.id}`);
+              const status = statusRes.data?.payment?.status || statusRes.data?.status;
+              if (status === 'completed') {
+                clearInterval(poll);
+                setStkPolling(false);
+                setDepositSuccess('🎉 Payment confirmed! Your wallet has been topped up.');
+                setDepositAmount('');
+                setDepositPhone('');
+                await fetchWallet();
+              } else if (status === 'failed' || status === 'cancelled') {
+                clearInterval(poll);
+                setStkPolling(false);
+                setDepositSuccess('❌ Payment failed or was cancelled. Please try again.');
+              }
+            } catch (_) { }
+            if (attempts >= 24) { clearInterval(poll); setStkPolling(false); }
+          }, 5000);
+        }
+      } else {
+        // Upload proof screenshot first if a file was selected
+        let proofUrl = depositProofUrl;
+        if (proofFile) {
+          proofUrl = await uploadProofFile();
+          if (selectedDepositMethod?.requireProofUpload && !proofUrl) {
+            setDepositSuccess('❌ Screenshot upload failed. Please try again or use a different image.');
+            setDepositSubmitting(false);
+            return;
+          }
+        }
+        // Manual deposit — submit for admin verification
+        const res = await api.post('/wallet/deposit/request', {
+          amount: Number(depositAmount),
+          paymentMethod: depositMethod,
+          paymentReference: depositRef.trim() || undefined,
+          paymentProofUrl: proofUrl || undefined,
+        });
+        const data = res.data || res;
+        setDepositSuccess('✅ ' + (data.message || 'Deposit request submitted! It will be credited after admin verification.'));
+        resetDepositForm();
+        await fetchWallet();
+      }
     } catch (err) {
-      setDepositSuccess('Error: ' + (err?.response?.data?.error || err.message));
+      setDepositSuccess('❌ Error: ' + (err?.response?.data?.error || err?.response?.data?.message || err.message));
     } finally {
       setDepositSubmitting(false);
     }
@@ -130,7 +271,7 @@ export default function CustomerWallet() {
     setConvertSubmitting(true);
     setConvertMessage(null);
     try {
-      const res = await api.post('/finance/wallet/convert-earnings', {
+      const res = await api.post('/wallet/convert-earnings', {
         sourceRole: convertRole,
         amount: Number(convertAmount)
       });
@@ -153,23 +294,52 @@ export default function CustomerWallet() {
   const handleWithdrawSubmit = async (e) => {
     e.preventDefault();
     if (!withdrawAmount || Number(withdrawAmount) <= 0) return;
+    if (!withdrawMethod) return;
     setWithdrawSubmitting(true);
     setWithdrawSuccess(null);
+
+    // Build paymentDetails and paymentMeta based on selected method
+    let paymentDetails = '';
+    let paymentMeta = {};
+
+    if (withdrawMethod === 'mpesa') {
+      paymentDetails = withdrawPhone.trim();
+      paymentMeta = { phone: withdrawPhone.trim() };
+    } else if (withdrawMethod === 'mpesa_till' || withdrawMethod === 'mpesa_paybill') {
+      paymentDetails = withdrawPhone.trim();
+      paymentMeta = { phone: withdrawPhone.trim(), accountName: withdrawAccountName.trim() };
+    } else if (withdrawMethod === 'bank') {
+      paymentDetails = withdrawBankAccount.trim();
+      paymentMeta = {
+        bankName: withdrawBankName.trim(),
+        accountNumber: withdrawBankAccount.trim(),
+        accountName: withdrawAccountName.trim(),
+        branch: withdrawBankBranch.trim(),
+      };
+    }
+
     try {
-      const res = await api.post('/finance/wallet/withdraw', {
+      const res = await api.post('/wallet/withdraw', {
         amount: Number(withdrawAmount),
         paymentMethod: withdrawMethod,
-        paymentDetails: withdrawPhone.trim(),
+        paymentDetails,
+        paymentMeta,
       });
       const data = res.data || res;
       setWithdrawSuccess(
-        `Withdrawal of KES ${withdrawAmount} requested. Net payout: KES ${data.netAmount}${data.fee > 0 ? ` (fee: KES ${data.fee})` : ''}.`
+        `✅ Withdrawal of KES ${Number(withdrawAmount).toLocaleString()} requested. Net payout: KES ${Number(data.netAmount || withdrawAmount).toLocaleString()}${data.fee > 0 ? ` (fee: KES ${data.fee})` : ''}.`
       );
+      // Reset form
       setWithdrawAmount('');
+      setWithdrawMethod('');
       setWithdrawPhone('');
+      setWithdrawBankName('');
+      setWithdrawBankAccount('');
+      setWithdrawBankBranch('');
+      setWithdrawAccountName('');
       await fetchWallet();
     } catch (err) {
-      setWithdrawSuccess('Error: ' + (err?.response?.data?.error || err.message));
+      setWithdrawSuccess('❌ ' + (err?.response?.data?.error || err.message));
     } finally {
       setWithdrawSubmitting(false);
     }
@@ -302,11 +472,10 @@ export default function CustomerWallet() {
         <button
           onClick={() => { setShowWithdrawForm(v => !v); setShowDepositForm(false); setWithdrawSuccess(null); }}
           disabled={wallet.balance < 100}
-          className={`flex items-center gap-2 px-4 py-2.5 rounded-lg text-sm font-semibold transition shadow-sm ${
-            wallet.balance >= 100
-              ? 'bg-blue-600 text-white hover:bg-blue-700'
-              : 'bg-gray-100 text-gray-400 cursor-not-allowed'
-          }`}
+          className={`flex items-center gap-2 px-4 py-2.5 rounded-lg text-sm font-semibold transition shadow-sm ${wallet.balance >= 100
+            ? 'bg-blue-600 text-white hover:bg-blue-700'
+            : 'bg-gray-100 text-gray-400 cursor-not-allowed'
+            }`}
         >
           <ArrowUpCircle size={16} />
           Withdraw Balance
@@ -363,11 +532,10 @@ export default function CustomerWallet() {
               </div>
 
               {convertMessage && (
-                <div className={`text-xs p-3 rounded-lg border ${
-                  convertMessage.type === 'success'
-                    ? 'bg-green-50 text-green-800 border-green-200'
-                    : 'bg-red-50 text-red-700 border-red-200'
-                }`}>
+                <div className={`text-xs p-3 rounded-lg border ${convertMessage.type === 'success'
+                  ? 'bg-green-50 text-green-800 border-green-200'
+                  : 'bg-red-50 text-red-700 border-red-200'
+                  }`}>
                   {convertMessage.text}
                 </div>
               )}
@@ -400,159 +568,489 @@ export default function CustomerWallet() {
             <ArrowDownCircle size={18} className="text-emerald-600" />
             Fund Your Wallet via Deposit
           </h3>
-          <div className="bg-blue-50 border border-blue-200 rounded-lg p-3 text-sm text-blue-800 flex gap-2">
-            <Info size={16} className="shrink-0 mt-0.5" />
-            <span>
-              Send money to <strong>COMRADES360</strong> (Till: <strong>174379</strong>), then submit the form below.
-              Your wallet will be credited once verified.
-            </span>
-          </div>
 
-          <form onSubmit={handleDepositSubmit} className="space-y-3">
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs font-medium text-gray-600 mb-1">Amount (KES)</label>
-                <input
-                  type="number" min="10" step="1"
-                  value={depositAmount}
-                  onChange={e => setDepositAmount(e.target.value)}
-                  required
-                  placeholder="e.g. 500"
-                  className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-400"
-                />
+          {loadingDepositMethods ? (
+            <div className="text-sm text-gray-500 py-2">Loading payment options...</div>
+          ) : depositPaymentMethods.length === 0 ? (
+            <div className="bg-yellow-50 border border-yellow-200 rounded-lg p-3 text-sm text-yellow-800 flex gap-2">
+              <AlertTriangle size={16} className="shrink-0 mt-0.5" />
+              <span>No deposit methods are currently available. Please contact support.</span>
+            </div>
+          ) : (
+            <>
+              {/* Payment method selector */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                {depositPaymentMethods.map(method => (
+                  <button
+                    key={method.code}
+                    type="button"
+                    onClick={() => { setDepositMethod(method.code); setDepositSuccess(null); setStkPaymentId(null); setProofFile(null); setProofPreview(null); setDepositProofUrl(''); if (proofInputRef.current) proofInputRef.current.value = ''; }}
+                    className={`flex items-center gap-3 p-3 rounded-xl border-2 text-left transition ${depositMethod === method.code
+                      ? 'border-emerald-500 bg-emerald-50'
+                      : 'border-gray-200 bg-white hover:border-emerald-300'
+                      }`}
+                  >
+                    <span className="w-8 h-8 rounded-lg bg-emerald-100 flex items-center justify-center shrink-0">
+                      {method.type === 'automated_gateway' ? <Zap size={16} className="text-emerald-600" /> :
+                        method.code?.includes('bank') ? <Building2 size={16} className="text-blue-600" /> :
+                          method.code?.includes('mpesa') || method.code?.includes('stk') ? <Smartphone size={16} className="text-green-600" /> :
+                            <Banknote size={16} className="text-gray-600" />}
+                    </span>
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-gray-900 truncate">{method.name}</p>
+                      {method.badgeText && (
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700 font-bold">{method.badgeText}</span>
+                      )}
+                    </div>
+                  </button>
+                ))}
               </div>
-              <div>
-                <label className="block text-xs font-medium text-gray-600 mb-1">Payment Method</label>
-                <select
-                  value={depositMethod}
-                  onChange={e => setDepositMethod(e.target.value)}
-                  className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-400"
+
+              {/* Selected method details */}
+              {selectedDepositMethod && (
+                <div className="bg-blue-50 border border-blue-200 rounded-lg p-3 text-sm text-blue-900 space-y-1">
+                  {isSTK ? (
+                    <div className="flex gap-2 items-start">
+                      <Zap size={16} className="text-emerald-600 shrink-0 mt-0.5" />
+                      <span>Enter the amount below and your M-Pesa phone number. You'll receive an STK push prompt — enter your PIN to complete the top-up instantly.</span>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="flex gap-2 items-start">
+                        <Info size={16} className="shrink-0 mt-0.5" />
+                        <div>
+                          {selectedDepositMethod.paybillOrTill && (
+                            <p>
+                              Send to <strong>{selectedDepositMethod.accountName || 'COMRADES360'}</strong>
+                              {' '}({selectedDepositMethod.paybillOrTill.length <= 6 ? 'Till' : 'Paybill'}: <strong>{selectedDepositMethod.paybillOrTill}</strong>)
+                              {selectedDepositMethod.accountNumber && <>, Account: <strong>{selectedDepositMethod.accountNumber}</strong></>}
+                            </p>
+                          )}
+                          {selectedDepositMethod.instructions && (
+                            <p className="mt-1 whitespace-pre-line text-blue-800">{selectedDepositMethod.instructions}</p>
+                          )}
+                          {!selectedDepositMethod.paybillOrTill && !selectedDepositMethod.instructions && (
+                            <p>Use this method to fund your wallet. Submit your payment reference after sending.</p>
+                          )}
+                        </div>
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
+
+              <form onSubmit={handleDepositSubmit} className="space-y-3">
+                {/* Amount */}
+                <div>
+                  <label className="block text-xs font-medium text-gray-600 mb-1">Amount (KES)</label>
+                  <input
+                    type="number" min="10" step="1"
+                    value={depositAmount}
+                    onChange={e => setDepositAmount(e.target.value)}
+                    required
+                    placeholder="e.g. 500"
+                    className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-400"
+                  />
+                </div>
+
+                {/* STK Push: phone number field */}
+                {isSTK && (
+                  <div>
+                    <label className="block text-xs font-medium text-gray-600 mb-1">M-Pesa Phone Number</label>
+                    <input
+                      type="tel"
+                      value={depositPhone}
+                      onChange={e => setDepositPhone(e.target.value)}
+                      placeholder="07XXXXXXXX or 01XXXXXXXX"
+                      required
+                      className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-400"
+                    />
+                  </div>
+                )}
+
+                {/* Manual: reference code + proof upload */}
+                {!isSTK && (
+                  <>
+                    <div>
+                      <label className="block text-xs font-medium text-gray-600 mb-1">
+                        {selectedDepositMethod?.code?.includes('bank') ? 'Transaction / Reference Number' : 'M-Pesa / Reference Code'}
+                      </label>
+                      <input
+                        type="text"
+                        value={depositRef}
+                        onChange={e => setDepositRef(e.target.value)}
+                        placeholder="e.g. QKL1ABCDEF"
+                        className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-400"
+                      />
+                      <p className="text-xs text-gray-500 mt-1">From your payment confirmation SMS or receipt</p>
+                    </div>
+
+                    {/* Proof upload — shown for all manual methods; required only if flagged */}
+                    <div>
+                      <label className="block text-xs font-medium text-gray-600 mb-1">
+                        📷 Payment Screenshot{' '}
+                        {selectedDepositMethod?.requireProofUpload
+                          ? <span className="text-red-500">*</span>
+                          : <span className="text-gray-400">(recommended)</span>}
+                      </label>
+
+                      {/* Hidden file input */}
+                      <input
+                        ref={proofInputRef}
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp,image/gif,.pdf"
+                        className="hidden"
+                        onChange={handleProofFileChange}
+                      />
+
+                      {/* Drop zone / picker button */}
+                      {!proofPreview ? (
+                        <button
+                          type="button"
+                          onClick={() => proofInputRef.current?.click()}
+                          className="w-full border-2 border-dashed border-gray-300 hover:border-emerald-400 rounded-xl py-6 flex flex-col items-center gap-2 text-gray-500 hover:text-emerald-600 transition cursor-pointer bg-gray-50 hover:bg-emerald-50"
+                        >
+                          <Upload size={22} />
+                          <span className="text-sm font-medium">Click to upload screenshot</span>
+                          <span className="text-xs text-gray-400">JPG, PNG, WEBP or PDF · Max 10 MB</span>
+                        </button>
+                      ) : (
+                        <div className="relative rounded-xl overflow-hidden border border-emerald-300 bg-emerald-50">
+                          <img
+                            src={proofPreview}
+                            alt="Payment proof preview"
+                            className="w-full max-h-48 object-contain"
+                          />
+                          {uploadingProof && (
+                            <div className="absolute inset-0 bg-white/70 flex items-center justify-center">
+                              <div className="flex items-center gap-2 text-sm text-emerald-700 font-semibold">
+                                <svg className="animate-spin w-4 h-4" viewBox="0 0 24 24" fill="none">
+                                  <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                                  <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8z" />
+                                </svg>
+                                Uploading...
+                              </div>
+                            </div>
+                          )}
+                          <div className="flex items-center justify-between px-3 py-2 bg-emerald-50 border-t border-emerald-200">
+                            <span className="text-xs text-emerald-700 font-medium truncate max-w-[70%]">
+                              {proofFile?.name}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setProofFile(null);
+                                setProofPreview(null);
+                                setDepositProofUrl('');
+                                if (proofInputRef.current) proofInputRef.current.value = '';
+                              }}
+                              className="text-xs text-red-500 hover:text-red-700 font-semibold flex items-center gap-1"
+                            >
+                              ✕ Remove
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {!proofFile && !depositProofUrl && selectedDepositMethod?.requireProofUpload && (
+                        <p className="text-xs text-red-500 mt-1">A payment screenshot is required for this method.</p>
+                      )}
+                      {!proofFile && !depositProofUrl && !selectedDepositMethod?.requireProofUpload && (
+                        <p className="text-xs text-gray-400 mt-1">Uploading a screenshot speeds up verification.</p>
+                      )}
+                    </div>
+                  </>
+                )}
+
+                {depositSuccess && (
+                  <div className={`text-sm px-3 py-2 rounded-lg ${depositSuccess.startsWith('❌')
+                    ? 'bg-red-50 text-red-700 border border-red-200'
+                    : 'bg-green-50 text-green-800 border border-green-200'
+                    }`}>
+                    {depositSuccess}
+                    {stkPolling && <span className="ml-2 text-xs text-gray-500 animate-pulse">Waiting for confirmation...</span>}
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={
+                    depositSubmitting ||
+                    stkPolling ||
+                    uploadingProof ||
+                    !depositAmount ||
+                    !depositMethod ||
+                    (!isSTK && selectedDepositMethod?.requireProofUpload && !proofFile && !depositProofUrl)
+                  }
+                  className="w-full bg-emerald-600 text-white py-2.5 rounded-lg text-sm font-semibold hover:bg-emerald-700 disabled:bg-gray-300 disabled:cursor-not-allowed transition"
                 >
-                  <option value="mpesa">M-Pesa Buy Goods Till</option>
-                  <option value="bank">Bank Transfer</option>
-                  <option value="cash">Campus Cash Handover</option>
-                </select>
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-gray-600 mb-1">M-Pesa / Reference Code</label>
-              <input
-                type="text"
-                value={depositRef}
-                onChange={e => setDepositRef(e.target.value)}
-                placeholder="e.g. QKL1ABCDEF"
-                className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-400"
-              />
-              <p className="text-xs text-gray-500 mt-1">From your M-Pesa confirmation SMS</p>
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-gray-600 mb-1 flex items-center gap-1">
-                <Upload size={12} /> Payment Proof / Screenshot URL (optional)
-              </label>
-              <input
-                type="url"
-                value={depositProofUrl}
-                onChange={e => setDepositProofUrl(e.target.value)}
-                placeholder="https://..."
-                className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-400"
-              />
-            </div>
-
-            {depositSuccess && (
-              <div className={`text-sm px-3 py-2 rounded-lg ${
-                depositSuccess.startsWith('Error')
-                  ? 'bg-red-50 text-red-700 border border-red-200'
-                  : 'bg-green-50 text-green-800 border border-green-200'
-              }`}>
-                {depositSuccess}
-              </div>
-            )}
-
-            <button
-              type="submit"
-              disabled={depositSubmitting || !depositAmount}
-              className="w-full bg-emerald-600 text-white py-2.5 rounded-lg text-sm font-semibold hover:bg-emerald-700 disabled:bg-gray-300 disabled:cursor-not-allowed transition"
-            >
-              {depositSubmitting ? 'Submitting...' : 'Submit Deposit Request'}
-            </button>
-          </form>
+                  {uploadingProof ? 'Uploading screenshot...' :
+                    depositSubmitting ? 'Processing...' :
+                      stkPolling ? 'Waiting for M-Pesa confirmation...' :
+                        isSTK ? '📲 Send M-Pesa Prompt' : 'Submit Deposit Request'}
+                </button>
+              </form>
+            </>
+          )}
         </div>
       )}
 
       {/* ── Withdrawal Form ───────────────────────────────── */}
       {showWithdrawForm && (
-        <div className="bg-white border border-blue-200 rounded-xl p-5 shadow-sm space-y-4">
+        <div className="bg-white border border-blue-200 rounded-xl p-5 shadow-sm space-y-5">
           <h3 className="font-semibold text-gray-800 flex items-center gap-2">
             <ArrowUpCircle size={18} className="text-blue-600" />
             Withdraw Available Balance
           </h3>
 
-          <div className="bg-yellow-50 border border-yellow-200 rounded-lg p-3 text-sm text-yellow-800 flex gap-2">
+          <div className="bg-blue-50 border border-blue-200 rounded-lg p-3 text-sm text-blue-800 flex gap-2">
             <Info size={16} className="shrink-0 mt-0.5" />
             <span>
-              Available balance: <strong>KES {Number(wallet.balance).toLocaleString()}</strong>.
-              Minimum payout is KES 100.
+              Available: <strong>KES {Number(wallet.balance).toLocaleString()}</strong> · Minimum withdrawal is KES 100.
+              Funds will be sent to your chosen account within 24 hours.
             </span>
           </div>
 
-          <form onSubmit={handleWithdrawSubmit} className="space-y-3">
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs font-medium text-gray-600 mb-1">Amount (KES)</label>
-                <input
-                  type="number" min="100" max={wallet.balance} step="1"
-                  value={withdrawAmount}
-                  onChange={e => setWithdrawAmount(e.target.value)}
-                  required
-                  placeholder="e.g. 200"
-                  className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-gray-600 mb-1">Payout Method</label>
-                <select
-                  value={withdrawMethod}
-                  onChange={e => setWithdrawMethod(e.target.value)}
-                  className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400"
-                >
-                  <option value="mpesa">M-Pesa</option>
-                  <option value="bank">Bank Transfer</option>
-                </select>
-              </div>
+          <form onSubmit={handleWithdrawSubmit} className="space-y-5">
+            {/* Amount */}
+            <div>
+              <label className="block text-xs font-semibold text-gray-600 uppercase tracking-wide mb-1">Amount (KES)</label>
+              <input
+                type="number" min="100" max={wallet.balance} step="1"
+                value={withdrawAmount}
+                onChange={e => setWithdrawAmount(e.target.value)}
+                required
+                placeholder="e.g. 500"
+                className="w-full border border-gray-300 rounded-lg px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400"
+              />
+              {withdrawAmount && Number(withdrawAmount) > wallet.balance && (
+                <p className="text-xs text-red-500 mt-1">Amount exceeds available balance.</p>
+              )}
             </div>
+
+            {/* Fee breakdown — shown when amount is valid */}
+            {withdrawAmount && Number(withdrawAmount) >= 100 && (
+              <div className={`rounded-xl border px-4 py-3 text-sm transition-all ${withdrawFee > 0 ? 'bg-orange-50 border-orange-200' : 'bg-green-50 border-green-200'}`}>
+                {fetchingFee ? (
+                  <p className="text-xs text-gray-400 animate-pulse">Calculating fee...</p>
+                ) : (
+                  <div className="flex flex-wrap gap-4 items-center justify-between">
+                    <div className="flex items-center gap-4 flex-wrap">
+                      <div>
+                        <p className="text-[10px] text-gray-400 uppercase font-semibold tracking-wide">Withdraw</p>
+                        <p className="font-bold text-gray-800">KES {Number(withdrawAmount).toLocaleString()}</p>
+                      </div>
+                      {withdrawFee > 0 && (
+                        <>
+                          <span className="text-gray-300 text-lg">−</span>
+                          <div>
+                            <p className="text-[10px] text-orange-500 uppercase font-semibold tracking-wide">Transaction fee</p>
+                            <p className="font-bold text-orange-600">KES {Number(withdrawFee).toLocaleString()}</p>
+                          </div>
+                          <span className="text-gray-300 text-lg">=</span>
+                        </>
+                      )}
+                      <div>
+                        <p className="text-[10px] text-green-600 uppercase font-semibold tracking-wide">You receive</p>
+                        <p className="font-black text-green-700 text-base">KES {Number(withdrawNet).toLocaleString()}</p>
+                      </div>
+                    </div>
+                    {withdrawFee === 0 && (
+                      <span className="text-xs text-green-600 font-semibold">✓ No fee</span>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
 
             <div>
-              <label className="block text-xs font-medium text-gray-600 mb-1">
-                {withdrawMethod === 'mpesa' ? 'M-Pesa Phone Number' : 'Bank Account Number'}
+              <label className="block text-xs font-semibold text-gray-600 uppercase tracking-wide mb-2">
+                How would you like to receive the money?
               </label>
-              <input
-                type="text"
-                value={withdrawPhone}
-                onChange={e => setWithdrawPhone(e.target.value)}
-                required
-                placeholder={withdrawMethod === 'mpesa' ? '07XXXXXXXX' : 'Account number'}
-                className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400"
-              />
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                {[
+                  {
+                    code: 'mpesa',
+                    label: 'M-Pesa',
+                    sub: 'Send to mobile number',
+                    icon: '📱',
+                  },
+                  {
+                    code: 'bank',
+                    label: 'Bank Transfer',
+                    sub: 'Direct to bank account',
+                    icon: '🏦',
+                  },
+                  {
+                    code: 'mpesa_paybill',
+                    label: 'M-Pesa Paybill',
+                    sub: 'Send to paybill account',
+                    icon: '🧾',
+                  },
+                ].map(opt => (
+                  <button
+                    key={opt.code}
+                    type="button"
+                    onClick={() => { setWithdrawMethod(opt.code); setWithdrawSuccess(null); }}
+                    className={`flex items-center gap-3 p-3 rounded-xl border-2 text-left transition ${withdrawMethod === opt.code
+                      ? 'border-blue-500 bg-blue-50'
+                      : 'border-gray-200 bg-white hover:border-blue-300'
+                      }`}
+                  >
+                    <span className="text-2xl">{opt.icon}</span>
+                    <div>
+                      <p className="text-sm font-semibold text-gray-800">{opt.label}</p>
+                      <p className="text-xs text-gray-500">{opt.sub}</p>
+                    </div>
+                  </button>
+                ))}
+              </div>
             </div>
 
+            {/* Dynamic fields per method */}
+            {withdrawMethod === 'mpesa' && (
+              <div className="bg-gray-50 border border-gray-200 rounded-xl p-4 space-y-3">
+                <p className="text-xs font-semibold text-gray-700 uppercase tracking-wide">M-Pesa Details</p>
+                <div>
+                  <label className="block text-xs font-medium text-gray-600 mb-1">M-Pesa Phone Number <span className="text-red-500">*</span></label>
+                  <input
+                    type="tel"
+                    value={withdrawPhone}
+                    onChange={e => setWithdrawPhone(e.target.value)}
+                    required
+                    placeholder="07XXXXXXXX or 2547XXXXXXXX"
+                    className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400"
+                  />
+                  <p className="text-xs text-gray-400 mt-1">The registered M-Pesa number that will receive the funds.</p>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-gray-600 mb-1">Account Holder Name <span className="text-red-500">*</span></label>
+                  <input
+                    type="text"
+                    value={withdrawAccountName}
+                    onChange={e => setWithdrawAccountName(e.target.value)}
+                    required
+                    placeholder="Full name as registered on M-Pesa"
+                    className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400"
+                  />
+                </div>
+              </div>
+            )}
+
+            {withdrawMethod === 'mpesa_paybill' && (
+              <div className="bg-gray-50 border border-gray-200 rounded-xl p-4 space-y-3">
+                <p className="text-xs font-semibold text-gray-700 uppercase tracking-wide">M-Pesa Paybill Details</p>
+                <div>
+                  <label className="block text-xs font-medium text-gray-600 mb-1">Paybill Number <span className="text-red-500">*</span></label>
+                  <input
+                    type="text"
+                    value={withdrawPhone}
+                    onChange={e => setWithdrawPhone(e.target.value)}
+                    required
+                    placeholder="e.g. 123456"
+                    className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-gray-600 mb-1">Account Number <span className="text-red-500">*</span></label>
+                  <input
+                    type="text"
+                    value={withdrawBankAccount}
+                    onChange={e => setWithdrawBankAccount(e.target.value)}
+                    required
+                    placeholder="Account number for the paybill"
+                    className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-gray-600 mb-1">Account Holder Name <span className="text-red-500">*</span></label>
+                  <input
+                    type="text"
+                    value={withdrawAccountName}
+                    onChange={e => setWithdrawAccountName(e.target.value)}
+                    required
+                    placeholder="Name on the paybill account"
+                    className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400"
+                  />
+                </div>
+              </div>
+            )}
+
+            {withdrawMethod === 'bank' && (
+              <div className="bg-gray-50 border border-gray-200 rounded-xl p-4 space-y-3">
+                <p className="text-xs font-semibold text-gray-700 uppercase tracking-wide">Bank Transfer Details</p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-gray-600 mb-1">Bank Name <span className="text-red-500">*</span></label>
+                    <input
+                      type="text"
+                      value={withdrawBankName}
+                      onChange={e => setWithdrawBankName(e.target.value)}
+                      required
+                      placeholder="e.g. Equity Bank, KCB, Co-op"
+                      className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-gray-600 mb-1">Account Number <span className="text-red-500">*</span></label>
+                    <input
+                      type="text"
+                      value={withdrawBankAccount}
+                      onChange={e => setWithdrawBankAccount(e.target.value)}
+                      required
+                      placeholder="e.g. 0123456789"
+                      className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-gray-600 mb-1">Account Holder Name <span className="text-red-500">*</span></label>
+                    <input
+                      type="text"
+                      value={withdrawAccountName}
+                      onChange={e => setWithdrawAccountName(e.target.value)}
+                      required
+                      placeholder="Full name as on bank account"
+                      className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-gray-600 mb-1">Branch (optional)</label>
+                    <input
+                      type="text"
+                      value={withdrawBankBranch}
+                      onChange={e => setWithdrawBankBranch(e.target.value)}
+                      placeholder="e.g. Westlands Branch"
+                      className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400"
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
+
             {withdrawSuccess && (
-              <div className={`text-sm px-3 py-2 rounded-lg ${
-                withdrawSuccess.startsWith('Error')
-                  ? 'bg-red-50 text-red-700 border border-red-200'
-                  : 'bg-green-50 text-green-800 border border-green-200'
-              }`}>
+              <div className={`text-sm px-4 py-3 rounded-xl border font-medium ${withdrawSuccess.startsWith('❌')
+                ? 'bg-red-50 text-red-700 border-red-200'
+                : 'bg-green-50 text-green-800 border-green-200'
+                }`}>
                 {withdrawSuccess}
               </div>
             )}
 
             <button
               type="submit"
-              disabled={withdrawSubmitting || !withdrawAmount || Number(withdrawAmount) > wallet.balance}
-              className="w-full bg-blue-600 text-white py-2.5 rounded-lg text-sm font-semibold hover:bg-blue-700 disabled:bg-gray-300 disabled:cursor-not-allowed transition"
+              disabled={
+                withdrawSubmitting ||
+                !withdrawAmount ||
+                !withdrawMethod ||
+                Number(withdrawAmount) > wallet.balance ||
+                Number(withdrawAmount) < 100 ||
+                (withdrawMethod === 'mpesa' && (!withdrawPhone.trim() || !withdrawAccountName.trim())) ||
+                (withdrawMethod === 'mpesa_paybill' && (!withdrawPhone.trim() || !withdrawBankAccount.trim() || !withdrawAccountName.trim())) ||
+                (withdrawMethod === 'bank' && (!withdrawBankName.trim() || !withdrawBankAccount.trim() || !withdrawAccountName.trim()))
+              }
+              className="w-full bg-blue-600 text-white py-3 rounded-xl text-sm font-semibold hover:bg-blue-700 disabled:bg-gray-200 disabled:text-gray-400 disabled:cursor-not-allowed transition"
             >
-              {withdrawSubmitting ? 'Submitting...' : 'Request Withdrawal'}
+              {withdrawSubmitting ? 'Submitting request...' : `Request Withdrawal${withdrawAmount && withdrawMethod ? ` — KES ${Number(withdrawAmount).toLocaleString()}` : ''}`}
             </button>
           </form>
         </div>

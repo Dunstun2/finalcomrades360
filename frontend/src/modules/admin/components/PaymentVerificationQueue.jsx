@@ -95,10 +95,33 @@ export default function PaymentVerificationQueue() {
     ? rejectedPayments
     : approvedPayments;
 
-  const handleApprovePayment = async (orderId, subscriptionId) => {
-    if (activeTab === 'pending' && !reviewedPayments.has(orderId)) {
-      toast.warning('⚠️ Please check the review confirmation box before approving.');
+  const hasValidReceipt = (payment) => Boolean(
+    payment?.paymentProofUrl &&
+    payment.paymentProofUrl !== 'pending_stk_push' &&
+    !String(payment?.orderId || '').startsWith('sub-')
+  );
+
+  const canApprovePayment = (payment) => Boolean(
+    hasValidReceipt(payment) &&
+    viewedProofs.has(payment.orderId) &&
+    reviewedPayments.has(payment.orderId)
+  );
+
+  const handleApprovePayment = async (payment) => {
+    const { orderId, subscriptionId } = payment;
+    if (!hasValidReceipt(payment)) {
+      toast.error('Cannot approve: no payment receipt has been submitted yet.');
       return;
+    }
+    if (activeTab === 'pending') {
+      if (!viewedProofs.has(orderId)) {
+        toast.warning('⚠️ Please open and inspect the payment receipt first before approving.');
+        return;
+      }
+      if (!reviewedPayments.has(orderId)) {
+        toast.warning('⚠️ Please check the review confirmation box before approving.');
+        return;
+      }
     }
 
     setProcessingIds(prev => new Set(prev).add(orderId));
@@ -577,13 +600,17 @@ export default function PaymentVerificationQueue() {
                         🔍 Open Receipt Full Screen
                       </button>
 
-                      {/* Review checkbox for pending approval */}
+                      {/* Review checkbox for pending approval (enabled after opening receipt) */}
                       {activeTab === 'pending' && (
-                        <div className="mt-3 p-2.5 rounded-lg border bg-amber-50/60 border-amber-200 flex items-center gap-2">
+                        <div className={`mt-3 p-2.5 rounded-lg border flex items-center gap-2 ${viewedProofs.has(payment.orderId)
+                          ? 'bg-emerald-50/70 border-emerald-200'
+                          : 'bg-amber-50/60 border-amber-200'
+                          }`}>
                           <input 
                             type="checkbox" 
                             id={`review-${payment.orderId}`}
-                            className="w-4 h-4 text-green-600 rounded focus:ring-green-500 cursor-pointer"
+                            disabled={!viewedProofs.has(payment.orderId)}
+                            className="w-4 h-4 text-green-600 rounded focus:ring-green-500 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                             checked={reviewedPayments.has(payment.orderId)}
                             onChange={(e) => {
                               setReviewedPayments(prev => {
@@ -594,35 +621,21 @@ export default function PaymentVerificationQueue() {
                               });
                             }}
                           />
-                          <label htmlFor={`review-${payment.orderId}`} className="text-xs font-semibold text-gray-800 cursor-pointer select-none">
-                            I have inspected this payment proof and verified the amount & transaction
+                          <label htmlFor={`review-${payment.orderId}`} className={`text-xs font-semibold select-none ${viewedProofs.has(payment.orderId) ? 'text-gray-800 cursor-pointer' : 'text-amber-800 cursor-not-allowed'}`}>
+                            {viewedProofs.has(payment.orderId)
+                              ? 'I have inspected this payment proof and verified the amount & transaction'
+                              : 'Open the receipt above first to verify the transaction'}
                           </label>
                         </div>
                       )}
                     </div>
                   </div>
                 ) : (
-                  <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-800">
-                    <p className="font-bold">⚠️ No Receipt Attached</p>
-                    <p className="text-[11px] mt-0.5">Direct manual submission without image.</p>
-                    {activeTab === 'pending' && (
-                      <label className="flex items-center gap-2 mt-2 cursor-pointer">
-                        <input 
-                          type="checkbox" 
-                          className="w-4 h-4 text-green-600 rounded"
-                          checked={reviewedPayments.has(payment.orderId)}
-                          onChange={(e) => {
-                            setReviewedPayments(prev => {
-                              const newSet = new Set(prev);
-                              if (e.target.checked) newSet.add(payment.orderId);
-                              else newSet.delete(payment.orderId);
-                              return newSet;
-                            });
-                          }}
-                        />
-                        <span className="font-semibold">Confirm manual verification</span>
-                      </label>
-                    )}
+                  <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-800">
+                    <p className="font-bold">⚠️ Awaiting Payment Proof — No Receipt Attached</p>
+                    <p className="text-[11px] mt-0.5">
+                      The customer has not submitted a payment proof screenshot yet. Approval is blocked until valid payment proof is uploaded.
+                    </p>
                   </div>
                 )}
 
@@ -636,13 +649,25 @@ export default function PaymentVerificationQueue() {
                         className="bg-white border border-red-300 text-red-600 hover:bg-red-50 text-xs sm:text-sm font-bold px-4 py-2 rounded-xl transition-all disabled:opacity-50 flex items-center gap-1.5"
                       >
                         <span>✗</span>
-                        <span>Reject Payment</span>
+                        <span>{hasValidReceipt(payment) ? 'Reject Payment' : 'Cancel / Reject'}</span>
                       </button>
 
                       <button
-                        onClick={() => handleApprovePayment(payment.orderId, payment.subscriptionId)}
-                        disabled={processingIds.has(payment.orderId)}
-                        className="bg-green-600 hover:bg-green-700 text-white text-xs sm:text-sm font-bold px-6 py-2 rounded-xl transition-all shadow-md active:scale-95 disabled:opacity-50 flex items-center gap-2"
+                        onClick={() => handleApprovePayment(payment)}
+                        disabled={processingIds.has(payment.orderId) || !canApprovePayment(payment)}
+                        title={
+                          !hasValidReceipt(payment)
+                            ? 'Approval blocked: customer has not submitted payment proof yet'
+                            : !viewedProofs.has(payment.orderId)
+                              ? 'Open the payment receipt first'
+                              : !reviewedPayments.has(payment.orderId)
+                                ? 'Check the verification confirmation box'
+                                : 'Approve payment & activate subscription'
+                        }
+                        className={`text-xs sm:text-sm font-bold px-6 py-2 rounded-xl transition-all flex items-center gap-2 ${canApprovePayment(payment)
+                          ? 'bg-green-600 hover:bg-green-700 text-white shadow-md active:scale-95'
+                          : 'bg-gray-200 text-gray-400 cursor-not-allowed'
+                          } disabled:opacity-60`}
                       >
                         {processingIds.has(payment.orderId) ? <LoadingSpinner size="sm" /> : <span>✓</span>}
                         <span>Approve & Activate</span>
@@ -652,9 +677,10 @@ export default function PaymentVerificationQueue() {
 
                   {activeTab === 'rejected' && (
                     <button
-                      onClick={() => handleApprovePayment(payment.orderId, payment.subscriptionId)}
-                      disabled={processingIds.has(payment.orderId)}
-                      className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold px-4 py-2 rounded-xl transition-all shadow-sm flex items-center gap-1.5"
+                      onClick={() => handleApprovePayment(payment)}
+                      disabled={processingIds.has(payment.orderId) || !hasValidReceipt(payment)}
+                      title={!hasValidReceipt(payment) ? 'Cannot approve without payment proof' : 'Override rejection & approve'}
+                      className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold px-4 py-2 rounded-xl transition-all shadow-sm flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
                     >
                       {processingIds.has(payment.orderId) ? <LoadingSpinner size="sm" /> : <span>✓</span>}
                       <span>Override & Approve Subscription</span>

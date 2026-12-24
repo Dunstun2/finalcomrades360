@@ -105,13 +105,14 @@ function Checkout() {
   const [createdOrder, setCreatedOrder] = useState(null);
   const [availablePaymentMethods, setAvailablePaymentMethods] = useState([]);
   const [loadingPaymentMethods, setLoadingPaymentMethods] = useState(true);
+  const [loyaltyConfig, setLoyaltyConfig] = useState({ pointsAmount: 10, kesAmount: 1 }); // Default: 10 points = 1 KES
 
   const [formData, setFormData] = useState({
     deliveryMethod: 'home_delivery',
     pickStation: '',
     deliveryAddress: '',
-    paymentMethod: 'cash_on_delivery',
-    paymentSubMethod: 'cash',
+    paymentMethod: '',
+    paymentSubMethod: '',
     mobileMoneyPhone: '',
     referralCode: '',
     isEditingAddress: false,
@@ -322,12 +323,13 @@ function Checkout() {
   useEffect(() => {
     if (user) {
       setLoadingWalletBalance(true);
-      api.get('/finance/wallet')
+      api.get('/wallet')
         .then(res => {
-          const bal = res.data?.balance != null ? Number(res.data.balance) : (res.balance != null ? Number(res.balance) : 0);
-          setInternalWalletBalance(bal);
+          const raw = res.data?.balance ?? res.data?.spendableBalance ?? res.balance;
+          const bal = raw != null ? Number(raw) : 0;
+          setInternalWalletBalance(isNaN(bal) ? 0 : bal);
         })
-        .catch(() => { setInternalWalletBalance(null); })
+        .catch(() => { setInternalWalletBalance(0); })
         .finally(() => setLoadingWalletBalance(false));
     } else {
       setInternalWalletBalance(null);
@@ -348,7 +350,12 @@ function Checkout() {
     return Math.min(Number(appliedVoucher.balance || 0), scopedSummary.total);
   }, [appliedVoucher, scopedSummary.total]);
 
-  const finalPayableTotal = Math.max(0, scopedSummary.total - voucherCoverageAmount);
+  const remainingVoucherBalance = useMemo(() => {
+    if (!appliedVoucher) return 0;
+    return Math.max(0, Number((Number(appliedVoucher.balance || 0) - voucherCoverageAmount).toFixed(2)));
+  }, [appliedVoucher, voucherCoverageAmount]);
+
+  const finalPayableTotal = Math.max(0, Number((scopedSummary.total - voucherCoverageAmount).toFixed(2)));
   const isOrderFullyCoveredByVoucher = Boolean(appliedVoucher && finalPayableTotal === 0 && scopedSummary.total > 0);
 
   // Dynamic Payment Methods loaded from Admin Configuration
@@ -374,13 +381,12 @@ function Checkout() {
                   paymentSubMethod: 'voucher'
                 };
               }
-              const currentValid = fetched.some(m => m.code === prev.paymentMethod);
-              if (!currentValid) {
-                const def = fetched[0];
+              const currentValid = prev.paymentMethod && fetched.some(m => m.code === prev.paymentMethod);
+              if (prev.paymentMethod && !currentValid) {
                 return {
                   ...prev,
-                  paymentMethod: def.code,
-                  paymentSubMethod: def.code === 'cash_on_delivery' ? 'cash' : def.code
+                  paymentMethod: '',
+                  paymentSubMethod: ''
                 };
               }
               return prev;
@@ -397,7 +403,30 @@ function Checkout() {
     return () => { isMounted = false; };
   }, [isFastFoodScope, finalPayableTotal]);
 
-  const selectedPaymentMethodObj = availablePaymentMethods.find(m => m.code === formData.paymentMethod) || availablePaymentMethods[0];
+  // Load Loyalty Points Configuration
+  useEffect(() => {
+    const fetchLoyaltyConfig = async () => {
+      try {
+        const res = await api.get('/loyalty/config');
+        if (res.data?.data) {
+          const config = res.data.data;
+          setLoyaltyConfig({
+            pointsAmount: config.pointsAmount || 10,
+            kesAmount: config.kesAmount || 1
+          });
+          console.log('✅ Loyalty config loaded:', { pointsAmount: config.pointsAmount, kesAmount: config.kesAmount });
+        }
+      } catch (error) {
+        console.error('Failed to load loyalty config, using defaults:', error);
+        // Keep default: 10 points = 1 KES
+      }
+    };
+    fetchLoyaltyConfig();
+  }, []);
+
+  const selectedPaymentMethodObj = formData.paymentMethod
+    ? (availablePaymentMethods.find(m => m.code === formData.paymentMethod) || null)
+    : null;
   const isCodAvailable = availablePaymentMethods.some(m => m.code === 'cash_on_delivery');
   const isPrepayAvailable = availablePaymentMethods.some(m => m.code !== 'cash_on_delivery');
   const activePrepayMethod = availablePaymentMethods.find(m => m.code === 'mpesa_till' || m.code === 'mpesa_paybill' || m.type === 'manual_verification') || selectedPaymentMethodObj;
@@ -1245,6 +1274,12 @@ function Checkout() {
         setLoading(false);
         return;
       }
+      if (formData.paymentMethod === 'loyalty_points' && (!user?.loyaltyPoints || user.loyaltyPoints < Math.ceil(finalPayableTotal * (loyaltyConfig.pointsAmount / loyaltyConfig.kesAmount)))) {
+        const pointsNeeded = Math.ceil(finalPayableTotal * (loyaltyConfig.pointsAmount / loyaltyConfig.kesAmount));
+        showAlert(`You need ${pointsNeeded} loyalty points to pay by points. You have ${user?.loyaltyPoints || 0} points.`, 'warning');
+        setLoading(false);
+        return;
+      }
       if (formData.paymentMethod === 'prepay' && !paymentCompleted && !isOrderFullyCoveredByVoucher) {
         showAlert('Please initiate and complete your payment first.', 'warning');
         setLoading(false);
@@ -1288,9 +1323,13 @@ function Checkout() {
           pickStationId: formData.deliveryMethod === 'pick_station' ? (formData.pickStationId || null) : null,
           paymentMethod: formData.paymentMethod === 'voucher'
             ? (appliedVoucher ? `Stored-Value Voucher (${appliedVoucher.code})` : 'Stored-Value Voucher')
-            : `${(formData.paymentMethod || 'cash_on_delivery').replace(/_/g, ' ').replace(/\b\w/g, l => l.toUpperCase())} - ${(formData.paymentSubMethod || 'default').replace(/_/g, ' ').replace(/\b\w/g, l => l.toUpperCase())}`,
-          paymentType: formData.paymentMethod === 'cash_on_delivery' ? 'cash_on_delivery' : (formData.paymentMethod === 'voucher' ? 'voucher' : 'prepay'),
-          paymentSubType: formData.paymentSubMethod || formData.paymentMethod,
+            : formData.paymentMethod === 'loyalty_points'
+              ? 'Loyalty Points'
+              : formData.paymentMethod === 'wallet'
+                ? 'wallet'
+                : `${(formData.paymentMethod || 'cash_on_delivery').replace(/_/g, ' ').replace(/\b\w/g, l => l.toUpperCase())} - ${(formData.paymentSubMethod || 'default').replace(/_/g, ' ').replace(/\b\w/g, l => l.toUpperCase())}`,
+          paymentType: formData.paymentMethod === 'cash_on_delivery' ? 'cash_on_delivery' : (formData.paymentMethod === 'voucher' || formData.paymentMethod === 'loyalty_points' ? 'prepay' : 'prepay'),
+          paymentSubType: formData.paymentMethod === 'wallet' ? 'wallet' : formData.paymentMethod === 'loyalty_points' ? 'loyalty_points' : (formData.paymentSubMethod || formData.paymentMethod),
           paymentId: paymentId, // Attach payment ID for prepay
           primaryReferralCode: formData.referralCode.trim() || null, // Include referral code if provided (order-specific)
           promoCode: appliedPromo?.code || null, // Include applied promo code
@@ -1396,8 +1435,37 @@ function Checkout() {
           }
 
           // Step 5: Show success dialog immediately to prevent "empty cart" redirect
-          setCreatedOrder(data.order);
+          // Only use voucher data confirmed by the backend — do not fall back to local
+          // appliedVoucher state, which may be stale and would corrupt the payment label
+          // for wallet/loyalty_points orders.
+          const fallbackVoucherCode = data.order?.voucherCode || null;
+          const fallbackVoucherAmount = Number(data.order?.voucherAmount ?? 0);
+          setCreatedOrder({
+            ...data.order,
+            voucherCode: fallbackVoucherCode,
+            voucherAmount: fallbackVoucherAmount
+          });
           setIsSuccessDialogOpen(true);
+
+          // Refresh user data to update loyalty points, wallet balance, etc.
+          if (user) {
+            try {
+              const response = await api.get('/auth/me');
+              const updatedUser = response.data;
+              localStorage.setItem('user', JSON.stringify(updatedUser));
+              console.log('✅ User data refreshed after order placement');
+            } catch (err) {
+              console.warn('⚠️ Failed to refresh user data after order:', err.message);
+            }
+            // Re-fetch wallet balance so it reflects the deduction immediately
+            try {
+              const walletRes = await api.get('/wallet');
+              const newBal = walletRes.data?.balance ?? 0;
+              setInternalWalletBalance(Number(newBal) || 0);
+            } catch (err) {
+              console.warn('⚠️ Failed to refresh wallet balance after order:', err.message);
+            }
+          }
 
           // Step 6: Clear cart (handles both backend and local storage)
           await clearCart();
@@ -1602,32 +1670,64 @@ function Checkout() {
                   </div>
                 )}
 
-                {appliedVoucher && voucherCoverageAmount > 0 && (
-                  <div className="flex justify-between text-sm text-emerald-600 font-bold">
-                    <span>Voucher Credit ({appliedVoucher.code})</span>
-                    <span>-{formatPrice(voucherCoverageAmount)}</span>
-                  </div>
-                )}
+                {(() => {
+                  const grossOrderAmount = Math.max(0, (formData.deliveryMethod === 'home_delivery'
+                    ? (scopedSummary.subtotal + scopedSummary.deliveryFee)
+                    : formData.deliveryMethod === 'pick_station'
+                      ? (scopedSummary.subtotal + (isFastFoodScope
+                        ? calculateFastFoodPickupPointTotal(scopedItems, selectedStation?.price || 0)
+                        : (selectedStation?.price || 0) * totalQuantity))
+                      : scopedSummary.subtotal) - (appliedPromo ? scopedSummary.discountAmount : 0));
+                  const hasAppliedVoucher = Boolean(appliedVoucher && voucherCoverageAmount > 0);
+                  const balanceDueAmount = Math.max(0, Number((grossOrderAmount - voucherCoverageAmount).toFixed(2)));
 
-                <div className="border-t border-gray-100 pt-3">
-                  <div className="flex justify-between text-xl font-bold text-blue-900 leading-none">
-                    <span>Total Due</span>
-                    <span>{formatPrice(
-                      Math.max(0, ((formData.deliveryMethod === 'home_delivery'
-                        ? (scopedSummary.subtotal + scopedSummary.deliveryFee)
-                        : formData.deliveryMethod === 'pick_station'
-                          ? (scopedSummary.subtotal + (isFastFoodScope
-                            ? calculateFastFoodPickupPointTotal(scopedItems, selectedStation?.price || 0)
-                            : (selectedStation?.price || 0) * totalQuantity))
-                          : scopedSummary.subtotal) - (appliedPromo ? scopedSummary.discountAmount : 0)) - voucherCoverageAmount)
-                    )}</span>
-                  </div>
-                  {isOrderFullyCoveredByVoucher && (
-                    <p className="text-[11px] text-emerald-600 font-semibold mt-1 text-right">
-                      ✓ 100% Covered by Voucher Balance
-                    </p>
-                  )}
-                </div>
+                  if (!hasAppliedVoucher) {
+                    return (
+                      <div className="border-t border-gray-100 pt-3">
+                        <div className="flex justify-between text-xl font-bold text-blue-900 leading-none">
+                          <span>Order Amount</span>
+                          <span>{formatPrice(grossOrderAmount)}</span>
+                        </div>
+                      </div>
+                    );
+                  }
+
+                  return (
+                    <div className="border-t border-gray-200 pt-3 space-y-2">
+                      <div className="flex justify-between text-base font-bold text-gray-900">
+                        <span>Order Amount</span>
+                        <span>{formatPrice(grossOrderAmount)}</span>
+                      </div>
+                      <div className="flex justify-between text-sm text-emerald-700 font-bold bg-emerald-50 px-2.5 py-1.5 rounded-lg border border-emerald-200">
+                        <span>🎟️ Paid by Voucher ({appliedVoucher.code})</span>
+                        <span>-{formatPrice(voucherCoverageAmount)}</span>
+                      </div>
+                      {remainingVoucherBalance > 0 && (
+                        <div className="flex justify-between text-xs text-emerald-700 font-semibold px-1">
+                          <span>Voucher Balance Remaining</span>
+                          <span>{formatPrice(remainingVoucherBalance)}</span>
+                        </div>
+                      )}
+                      <div className="border-t border-gray-200 pt-2.5">
+                        <div className={`flex justify-between text-lg font-extrabold leading-none ${balanceDueAmount === 0 ? 'text-emerald-700' : formData.paymentMethod === 'cash_on_delivery' ? 'text-orange-600' : 'text-blue-900'}`}>
+                          <span>
+                            {balanceDueAmount === 0
+                              ? 'Balance Due'
+                              : formData.paymentMethod === 'cash_on_delivery'
+                                ? 'Balance Due on Delivery'
+                                : 'Balance to Pay'}
+                          </span>
+                          <span>{formatPrice(balanceDueAmount)}</span>
+                        </div>
+                        {balanceDueAmount === 0 && (
+                          <p className="text-[11px] text-emerald-600 font-semibold mt-1 text-right">
+                            ✓ 100% Covered by Voucher Balance
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
 
               {/* Batch selection visibility fixed */}
@@ -2583,16 +2683,26 @@ function Checkout() {
                 <div className="space-y-6">
                   {appliedVoucher && finalPayableTotal > 0 && (
                     <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-300 text-xs text-emerald-950 space-y-1.5 shadow-sm">
-                      <div className="flex justify-between font-bold text-emerald-900">
-                        <span>🎟️ Voucher Applied ({appliedVoucher.code}):</span>
-                        <span className="text-emerald-700 font-mono">-KES {Number(voucherCoverageAmount).toLocaleString()}</span>
+                      <div className="flex justify-between font-bold text-gray-900">
+                        <span>Order Amount:</span>
+                        <span className="font-mono">{formatPrice(scopedSummary.total)}</span>
                       </div>
-                      <div className="flex justify-between font-extrabold text-sm pt-1 border-t border-emerald-200">
-                        <span>Remaining Balance to Pay:</span>
-                        <span className="text-blue-900 font-mono">KES {Number(finalPayableTotal).toLocaleString()}</span>
+                      <div className="flex justify-between font-bold text-emerald-800">
+                        <span>🎟️ Paid by Voucher ({appliedVoucher.code}):</span>
+                        <span className="text-emerald-700 font-mono">-{formatPrice(voucherCoverageAmount)}</span>
+                      </div>
+                      {remainingVoucherBalance > 0 && (
+                        <div className="flex justify-between font-semibold text-emerald-700">
+                          <span>Voucher Balance Remaining:</span>
+                          <span className="font-mono">{formatPrice(remainingVoucherBalance)}</span>
+                        </div>
+                      )}
+                      <div className={`flex justify-between font-extrabold text-sm pt-1 border-t border-emerald-200 ${formData.paymentMethod === 'cash_on_delivery' ? 'text-orange-600' : 'text-blue-900'}`}>
+                        <span>{formData.paymentMethod === 'cash_on_delivery' ? 'Balance Due on Delivery:' : 'Remaining Balance to Pay:'}</span>
+                        <span className="font-mono">{formatPrice(finalPayableTotal)}</span>
                       </div>
                       <p className="text-[11px] text-emerald-800 pt-0.5 leading-relaxed">
-                        Please select how you want to pay the remaining <strong>KES {Number(finalPayableTotal).toLocaleString()}</strong>: either before delivery (Prepay via M-Pesa) or upon delivery (Cash / M-Pesa to the delivery rider).
+                        Please select how you want to pay the remaining <strong>{formatPrice(finalPayableTotal)}</strong>: either before delivery (Prepay via M-Pesa) or upon delivery (Cash / M-Pesa to the delivery rider).
                       </p>
                     </div>
                   )}
@@ -2663,14 +2773,14 @@ function Checkout() {
                                 </h4>
                                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                                   <div
-                                    onClick={() => setFormData(prev => ({ ...prev, paymentSubMethod: 'cash' }))}
+                                    onClick={() => setFormData(prev => ({ ...prev, paymentSubMethod: 'cash', paymentProofUrl: '' }))}
                                     className={`p-3 border rounded-xl cursor-pointer transition-all ${formData.paymentSubMethod === 'cash' ? 'border-green-600 bg-white font-semibold shadow-xs' : 'border-gray-200 bg-white/50'
                                       }`}
                                   >
                                     <span className="text-sm">💵 Cash to Delivery Agent</span>
                                   </div>
                                   <div
-                                    onClick={() => setFormData(prev => ({ ...prev, paymentSubMethod: 'mpesa' }))}
+                                    onClick={() => setFormData(prev => ({ ...prev, paymentSubMethod: 'mpesa', paymentProofUrl: '' }))}
                                     className={`p-3 border rounded-xl cursor-pointer transition-all ${formData.paymentSubMethod === 'mpesa' ? 'border-green-600 bg-white font-semibold shadow-xs' : 'border-gray-200 bg-white/50'
                                       }`}
                                   >
@@ -2678,14 +2788,9 @@ function Checkout() {
                                   </div>
                                 </div>
                                 {formData.paymentSubMethod === 'mpesa' && (
-                                  <div className="mt-4">
-                                    <MpesaManualInstructions
-                                      amount={finalPayableTotal}
-                                      tillNumber={selectedPaymentMethodObj.paybillOrTill || '174379'}
-                                      accountName={selectedPaymentMethodObj.accountName || 'COMRADES360'}
-                                      onScreenshotUpload={(url) => setFormData(prev => ({ ...prev, paymentProofUrl: url }))}
-                                    />
-                                  </div>
+                                  <p className="mt-3 text-xs text-green-800 bg-white/80 border border-green-200 rounded-lg px-3 py-2">
+                                    📱 Payment details (Till/Paybill, account name, and amount) will be sent to you right after you place your order.
+                                  </p>
                                 )}
                               </div>
                             )}
@@ -2760,22 +2865,29 @@ function Checkout() {
                                         Change / Remove
                                       </button>
                                     </div>
-                                    <div className="flex justify-between text-xs text-gray-700 pt-1">
-                                      <span>Amount Deducted from Voucher:</span>
-                                      <strong className="text-emerald-700 font-mono">KES {Number(voucherCoverageAmount).toLocaleString()}</strong>
+                                    <div className="flex justify-between text-xs font-bold text-gray-900 pt-1">
+                                      <span>Order Amount:</span>
+                                      <strong className="font-mono">{formatPrice(scopedSummary.total)}</strong>
                                     </div>
                                     <div className="flex justify-between text-xs text-gray-700">
-                                      <span>Remaining Voucher Balance:</span>
-                                      <strong className="font-mono">KES {Number(appliedVoucher.remainingBalance || 0).toLocaleString()}</strong>
+                                      <span>Amount Deducted from Voucher:</span>
+                                      <strong className="text-emerald-700 font-mono">-{formatPrice(voucherCoverageAmount)}</strong>
                                     </div>
+                                    {remainingVoucherBalance > 0 && (
+                                      <div className="flex justify-between text-xs text-emerald-700">
+                                        <span>Voucher Balance Remaining:</span>
+                                        <strong className="font-mono">{formatPrice(remainingVoucherBalance)}</strong>
+                                      </div>
+                                    )}
                                     {finalPayableTotal === 0 ? (
                                       <p className="text-xs font-bold text-emerald-800 pt-1 border-t border-emerald-100">
                                         ✨ This order is 100% covered by your voucher! No extra payment required.
                                       </p>
                                     ) : (
-                                      <p className="text-xs text-amber-800 pt-1 border-t border-amber-100">
-                                        Remaining balance: <strong>KES {Number(finalPayableTotal).toLocaleString()}</strong>.
-                                      </p>
+                                      <div className="flex justify-between text-xs font-extrabold text-orange-600 pt-1 border-t border-amber-100">
+                                        <span>{formData.paymentMethod === 'cash_on_delivery' ? 'Balance Due on Delivery:' : 'Remaining Balance to Pay:'}</span>
+                                        <strong className="font-mono">{formatPrice(finalPayableTotal)}</strong>
+                                      </div>
                                     )}
                                   </div>
                                 ) : applyingVoucher && !voucherOtpSent ? (
@@ -2949,12 +3061,16 @@ function Checkout() {
                                       </p>
                                     </div>
                                   </div>
-                                  {user && internalWalletBalance != null && (
-                                    <div className={`px-3 py-1.5 rounded-lg text-xs font-bold border ${internalWalletBalance >= finalPayableTotal
-                                      ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
-                                      : 'bg-red-50 text-red-700 border-red-200'
+                                  {user && (
+                                    <div className={`px-3 py-1.5 rounded-lg text-xs font-bold border ${loadingWalletBalance
+                                      ? 'bg-gray-100 text-gray-500 border-gray-200'
+                                      : internalWalletBalance != null && internalWalletBalance >= finalPayableTotal
+                                        ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
+                                        : 'bg-red-50 text-red-700 border-red-200'
                                       }`}>
-                                      Available Balance: KES {internalWalletBalance.toLocaleString()}
+                                      {loadingWalletBalance
+                                        ? 'Loading balance...'
+                                        : `Available Balance: KES ${(internalWalletBalance ?? 0).toLocaleString()}`}
                                     </div>
                                   )}
                                 </div>
@@ -2980,21 +3096,98 @@ function Checkout() {
                                     </p>
                                   </div>
                                 ) : (
-                                  <div className="bg-emerald-100/70 border border-emerald-300 rounded-lg p-3 text-xs text-emerald-900 flex items-center gap-2">
-                                    <span>✅</span>
-                                    <span>
-                                      Instant confirmation. <strong>KES {Number(finalPayableTotal).toLocaleString()}</strong> will be debited from your wallet immediately when you click <strong>Place Order</strong>.
-                                    </span>
+                                  <div className="bg-emerald-100/70 border border-emerald-300 rounded-lg p-3 text-xs text-emerald-900 space-y-2">
+                                    <div className="flex items-center gap-2">
+                                      <span>✅</span>
+                                      <span>
+                                        Instant confirmation. <strong>KES {Number(finalPayableTotal).toLocaleString()}</strong> will be debited from your wallet immediately when you click <strong>Place Order</strong>.
+                                      </span>
+                                    </div>
+                                    {!loadingWalletBalance && (
+                                      <div className="border-t border-emerald-300 pt-2 space-y-1">
+                                        <div className="flex justify-between">
+                                          <span className="text-emerald-800">Current wallet balance:</span>
+                                          <span className="font-bold">KES {Number(internalWalletBalance ?? 0).toLocaleString()}</span>
+                                        </div>
+                                        <div className="flex justify-between">
+                                          <span className="text-emerald-800">Amount to be deducted:</span>
+                                          <span className="font-bold text-red-600">− KES {Number(finalPayableTotal).toLocaleString()}</span>
+                                        </div>
+                                        <div className="flex justify-between border-t border-emerald-300 pt-1">
+                                          <span className="text-emerald-900 font-semibold">Balance after payment:</span>
+                                          <span className="font-bold text-emerald-700">KES {Number((internalWalletBalance ?? 0) - finalPayableTotal).toLocaleString()}</span>
+                                        </div>
+                                      </div>
+                                    )}
                                   </div>
                                 )}
                               </div>
                             )}
 
-                            {/* Case 5: Manual Verification Methods (Till, Paybill, Bank Transfer) */}
+                            {/* Case 5: Loyalty Points Payment */}
+                            {selectedPaymentMethodObj.code === 'loyalty_points' && (
+                              <div className="bg-purple-50 border border-purple-200 rounded-xl p-4 space-y-3">
+                                <div className="flex items-center gap-2.5">
+                                  <span className="w-8 h-8 bg-purple-600 text-white rounded-lg flex items-center justify-center font-bold text-sm">🎁</span>
+                                  <div>
+                                    <h4 className="font-bold text-purple-950 text-sm">Pay with Loyalty Points</h4>
+                                    <p className="text-xs text-purple-800">Convert your loyalty points directly to pay for this order.</p>
+                                  </div>
+                                </div>
+                                <div className="bg-white p-3.5 rounded-xl border border-purple-200 space-y-3">
+                                  <div className="flex justify-between items-start">
+                                    <div>
+                                      <p className="text-xs font-semibold text-gray-700">Your Loyalty Points</p>
+                                      <p className="text-2xl font-bold text-purple-600 mt-1">{(user?.loyaltyPoints || 0).toLocaleString()}</p>
+                                    </div>
+                                    <div className="text-right">
+                                      <p className="text-xs font-semibold text-gray-700">Order Total</p>
+                                      <p className="text-2xl font-bold text-gray-900 mt-1">KES {Number(finalPayableTotal).toLocaleString()}</p>
+                                    </div>
+                                  </div>
+
+                                  <div className="bg-purple-50 p-3 rounded-lg border border-purple-200 space-y-2">
+                                    <p className="text-xs font-semibold text-purple-900">Conversion Rate</p>
+                                    <p className="text-sm text-purple-800">
+                                      <strong>{loyaltyConfig.pointsAmount} Points = KES {loyaltyConfig.kesAmount}</strong>
+                                    </p>
+                                    <div className="pt-2 border-t border-purple-200 space-y-1.5">
+                                      <div className="flex justify-between text-xs text-gray-700">
+                                        <span>Points needed for this order:</span>
+                                        <span className="font-bold text-purple-600">{Math.ceil(finalPayableTotal * (loyaltyConfig.pointsAmount / loyaltyConfig.kesAmount)).toLocaleString()} points</span>
+                                      </div>
+                                      <div className="flex justify-between text-xs text-gray-700">
+                                        <span>Points after payment:</span>
+                                        <span className={`font-bold ${(user?.loyaltyPoints || 0) >= Math.ceil(finalPayableTotal * (loyaltyConfig.pointsAmount / loyaltyConfig.kesAmount)) ? 'text-green-600' : 'text-red-600'}`}>
+                                          {Math.max(0, (user?.loyaltyPoints || 0) - Math.ceil(finalPayableTotal * (loyaltyConfig.pointsAmount / loyaltyConfig.kesAmount))).toLocaleString()} points
+                                        </span>
+                                      </div>
+                                    </div>
+                                  </div>
+
+                                  {(user?.loyaltyPoints || 0) < Math.ceil(finalPayableTotal * (loyaltyConfig.pointsAmount / loyaltyConfig.kesAmount)) ? (
+                                    <div className="bg-red-50 p-3 rounded-lg border border-red-200">
+                                      <p className="text-xs text-red-800 font-semibold">
+                                        ❌ Insufficient points! You need {(Math.ceil(finalPayableTotal * (loyaltyConfig.pointsAmount / loyaltyConfig.kesAmount)) - (user?.loyaltyPoints || 0)).toLocaleString()} more points.
+                                      </p>
+                                    </div>
+                                  ) : (
+                                    <div className="bg-green-50 p-3 rounded-lg border border-green-200">
+                                      <p className="text-xs text-green-800 font-semibold">
+                                        ✅ You have enough points! Click "Place Order" to complete payment.
+                                      </p>
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                            )}
+
+                            {/* Case 6: Manual Verification Methods (Till, Paybill, Bank Transfer) */}
                             {selectedPaymentMethodObj.code !== 'cash_on_delivery' &&
                               selectedPaymentMethodObj.code !== 'stk_push' &&
                               selectedPaymentMethodObj.code !== 'voucher' &&
-                              selectedPaymentMethodObj.code !== 'wallet' && (
+                              selectedPaymentMethodObj.code !== 'wallet' &&
+                              selectedPaymentMethodObj.code !== 'loyalty_points' && (
                                 <div className="bg-blue-50 border border-blue-200 rounded-xl p-4">
                                   <h4 className="font-semibold text-blue-900 mb-2 text-xs uppercase tracking-wider">
                                     {selectedPaymentMethodObj.name} Instructions
@@ -3065,8 +3258,8 @@ function Checkout() {
 
               <button
                 type="submit"
-                disabled={loading || (formData.paymentMethod === 'prepay' && !paymentCompleted && !isOrderFullyCoveredByVoucher) || (formData.paymentMethod === 'voucher' && !appliedVoucher) || (formData.paymentMethod === 'wallet' && (!user || (internalWalletBalance != null && internalWalletBalance < finalPayableTotal)))}
-                className={`w-full py-4 rounded-xl font-black text-xl shadow-xl transition-all transform active:scale-95 ${(formData.paymentMethod === 'prepay' && !paymentCompleted && !isOrderFullyCoveredByVoucher) || (formData.paymentMethod === 'voucher' && !appliedVoucher) || (formData.paymentMethod === 'wallet' && (!user || (internalWalletBalance != null && internalWalletBalance < finalPayableTotal)))
+                disabled={loading || (formData.paymentMethod === 'prepay' && !paymentCompleted && !isOrderFullyCoveredByVoucher) || (formData.paymentMethod === 'voucher' && !appliedVoucher) || (formData.paymentMethod === 'loyalty_points' && (!user?.loyaltyPoints || user.loyaltyPoints < Math.ceil(finalPayableTotal * (loyaltyConfig.pointsAmount / loyaltyConfig.kesAmount)))) || (formData.paymentMethod === 'wallet' && (!user || (internalWalletBalance != null && internalWalletBalance < finalPayableTotal)))}
+                className={`w-full py-4 rounded-xl font-black text-xl shadow-xl transition-all transform active:scale-95 ${(formData.paymentMethod === 'prepay' && !paymentCompleted && !isOrderFullyCoveredByVoucher) || (formData.paymentMethod === 'voucher' && !appliedVoucher) || (formData.paymentMethod === 'loyalty_points' && (!user?.loyaltyPoints || user.loyaltyPoints < Math.ceil(finalPayableTotal * (loyaltyConfig.pointsAmount / loyaltyConfig.kesAmount)))) || (formData.paymentMethod === 'wallet' && (!user || (internalWalletBalance != null && internalWalletBalance < finalPayableTotal)))
                   ? 'bg-gray-300 text-gray-400 cursor-not-allowed'
                   : 'bg-gradient-to-r from-orange-500 to-orange-600 text-white hover:shadow-orange-200'
                   }`}
@@ -3113,25 +3306,92 @@ function Checkout() {
                 {createdOrder?.status === 'super_admin_confirmed' || createdOrder?.status === 'order_placed' ? 'Order Placed' : createdOrder?.status?.replace('_', ' ')}
               </span>
             </div>
-            {createdOrder?.voucherCode && Number(createdOrder?.voucherAmount) > 0 && (
-              <div className="flex justify-between text-sm text-emerald-700 font-semibold pt-1 border-t border-gray-100">
-                <span>Voucher Credit ({createdOrder.voucherCode}):</span>
-                <span>-{formatPrice(createdOrder.voucherAmount)}</span>
+            {createdOrder?.voucherCode && Number(createdOrder?.voucherAmount) > 0 ? (() => {
+              const voucherPaid = Number(createdOrder.voucherAmount || 0);
+              const remainingDue = Number(createdOrder.total || 0);
+              const grossAmount = Number((remainingDue + voucherPaid).toFixed(2));
+              return (
+                <div className="space-y-1.5 pt-1 border-t border-gray-100">
+                  <div className="flex justify-between text-sm font-bold text-gray-900">
+                    <span>Order Amount:</span>
+                    <span>{formatPrice(grossAmount)}</span>
+                  </div>
+                  <div className="flex justify-between text-sm text-emerald-700 font-semibold">
+                    <span>🎟️ Paid by Voucher ({createdOrder.voucherCode}):</span>
+                    <span>{remainingDue <= 0 ? formatPrice(voucherPaid) : `-${formatPrice(voucherPaid)}`}</span>
+                  </div>
+                  <div className="flex justify-between text-sm pt-2 border-t border-gray-200">
+                    <span className="font-semibold text-gray-700">
+                      {remainingDue <= 0
+                        ? 'Balance Due:'
+                        : createdOrder?.paymentConfirmed
+                          ? 'Balance Paid:'
+                          : 'Balance Due on Delivery:'}
+                    </span>
+                    <span className={`font-bold ${remainingDue <= 0 || createdOrder?.paymentConfirmed ? 'text-emerald-700' : 'text-orange-600'}`}>
+                      {remainingDue <= 0
+                        ? `${formatPrice(0)} (Paid via Voucher)`
+                        : formatPrice(remainingDue)}
+                    </span>
+                  </div>
+                </div>
+              );
+            })() : (
+              <div className="flex justify-between text-sm pt-2 border-t border-gray-200">
+                <span className="text-gray-500">
+                  {(createdOrder?.paymentConfirmed || createdOrder?.paymentMethod === 'wallet')
+                    ? 'Total Paid:'
+                    : 'Total Due on Delivery:'}
+                </span>
+                <span className={`font-bold ${(createdOrder?.paymentConfirmed || createdOrder?.paymentMethod === 'wallet') ? 'text-emerald-700' : 'text-gray-900'}`}>
+                  {(createdOrder?.paymentConfirmed || createdOrder?.paymentMethod === 'wallet')
+                    ? `${formatPrice(createdOrder?.total || 0)} (Paid via Wallet)`
+                    : formatPrice(createdOrder?.total || 0)}
+                </span>
               </div>
             )}
-            <div className="flex justify-between text-sm pt-2 border-t border-gray-200">
-              <span className="text-gray-500">
-                {createdOrder?.paymentConfirmed
-                  ? 'Total Paid:'
-                  : createdOrder?.voucherCode
-                    ? 'Due on Delivery (Remaining):'
-                    : 'Total Due on Delivery:'}
-              </span>
-              <span className="font-bold text-gray-900">{formatPrice(createdOrder?.total || 0)}</span>
-            </div>
           </div>
 
-          <DialogFooter className="sm:flex-col space-y-2 sm:space-x-0">
+          {createdOrder?.paymentType === 'cash_on_delivery' &&
+            createdOrder?.paymentSubType === 'mpesa' &&
+            !createdOrder?.paymentConfirmed &&
+            Number(createdOrder?.total || 0) > 0 &&
+            createdOrder?.mobileMoneyDetails && (
+              <div className="bg-green-50 border border-green-200 rounded-lg p-3 sm:p-4 mb-4 space-y-1.5 text-sm">
+                <p className="font-bold text-green-900">📱 Mobile Money Payment Details</p>
+                <div className="flex justify-between">
+                  <span className="text-green-800">
+                    {createdOrder.mobileMoneyDetails.type === 'paybill' ? 'Paybill Number:' : 'Buy Goods Till:'}
+                  </span>
+                  <span className="font-bold text-gray-900">{createdOrder.mobileMoneyDetails.number}</span>
+                </div>
+                {createdOrder.mobileMoneyDetails.accountNumber && (
+                  <div className="flex justify-between">
+                    <span className="text-green-800">Account Number:</span>
+                    <span className="font-bold text-gray-900">{createdOrder.mobileMoneyDetails.accountNumber}</span>
+                  </div>
+                )}
+                <div className="flex justify-between">
+                  <span className="text-green-800">Account Name:</span>
+                  <span className="font-bold text-gray-900">{createdOrder.mobileMoneyDetails.accountName}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-green-800">Amount Due:</span>
+                  <span className="font-bold text-gray-900">{formatPrice(createdOrder.mobileMoneyDetails.amount)}</span>
+                </div>
+                <p className="text-xs text-green-700 pt-1">
+                  These payment details have also been sent to your phone, email, and notifications.
+                </p>
+              </div>
+            )}
+
+          <DialogFooter className="!flex-row sm:!justify-between gap-3 !space-x-0 mt-6">
+            <button
+              onClick={() => navigate('/')}
+              className="flex-1 bg-gray-100 text-gray-700 py-2.5 px-4 rounded-lg hover:bg-gray-200 transition-colors font-medium border border-gray-200 whitespace-nowrap"
+            >
+              Back to Home
+            </button>
             <button
               onClick={() => {
                 const isMarketing = localStorage.getItem('marketing_mode') === 'true';
@@ -3146,15 +3406,9 @@ function Checkout() {
                   navigate(`/track/${createdOrder?.orderNumber}`);
                 }
               }}
-              className="w-full bg-orange-500 text-white py-2.5 rounded-lg hover:bg-orange-600 transition-colors font-medium"
+              className="flex-1 bg-orange-500 text-white py-2.5 px-4 rounded-lg hover:bg-orange-600 transition-colors font-medium whitespace-nowrap"
             >
               {user ? 'View My Orders' : 'Track My Order'}
-            </button>
-            <button
-              onClick={() => navigate('/')}
-              className="w-full bg-gray-100 text-gray-700 py-2.5 rounded-lg hover:bg-gray-200 transition-colors font-medium border border-gray-200"
-            >
-              Back to Home
             </button>
           </DialogFooter>
         </DialogContent>

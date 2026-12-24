@@ -465,9 +465,9 @@ const initiateAirtelMoneyPayment = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Failed to initiate Airtel payment', error: result.error });
     }
 
-    await payment.update({ 
+    await payment.update({
       status: 'processing',
-      externalTransactionId: result.transactionId 
+      externalTransactionId: result.transactionId
     });
 
     res.json({
@@ -532,7 +532,7 @@ const handleAirtelCallback = async (req, res) => {
             orderId: payment.orderId
           });
         }
-      } catch (e) {}
+      } catch (e) { }
 
     } else {
       await payment.update({
@@ -651,8 +651,8 @@ const handleMpesaCallback = async (req, res) => {
 
           for (const ord of groupOrders) {
             const routePolicy = await getOrderRoutePolicy(ord.id, t);
-            const nextStatus = (routePolicy.isFastFoodOnlyOrder && ['order_placed', 'super_admin_confirmed'].includes(ord.status)) 
-              ? 'awaiting_delivery_assignment' 
+            const nextStatus = (routePolicy.isFastFoodOnlyOrder && ['order_placed', 'super_admin_confirmed'].includes(ord.status))
+              ? 'awaiting_delivery_assignment'
               : ord.status;
 
             await ord.update({
@@ -665,7 +665,7 @@ const handleMpesaCallback = async (req, res) => {
               try {
                 const { autoCreateDeliveryTask } = require('../../orders/controllers/transition.controller');
                 await autoCreateDeliveryTask(ord, ord.status, nextStatus); // Note: ord.status might still be old in memory, but update was done
-                
+
                 const configRecord = await PlatformConfig.findOne({ where: { key: 'logistic_settings' }, transaction: t });
                 const settings = configRecord ? (typeof configRecord.value === 'string' ? JSON.parse(configRecord.value) : configRecord.value) : {};
                 if (settings.autoDispatchOrders) {
@@ -686,8 +686,8 @@ const handleMpesaCallback = async (req, res) => {
           console.log(`✅ Group orders (${groupOrders.length}) updated for group ${payment.checkoutGroupId}`);
         } else if (payment.order) {
           const routePolicy = await getOrderRoutePolicy(payment.order.id, t);
-          const nextStatus = (routePolicy.isFastFoodOnlyOrder && ['order_placed', 'super_admin_confirmed'].includes(payment.order.status)) 
-            ? 'awaiting_delivery_assignment' 
+          const nextStatus = (routePolicy.isFastFoodOnlyOrder && ['order_placed', 'super_admin_confirmed'].includes(payment.order.status))
+            ? 'awaiting_delivery_assignment'
             : payment.order.status;
 
           await payment.order.update({
@@ -700,7 +700,7 @@ const handleMpesaCallback = async (req, res) => {
             try {
               const { autoCreateDeliveryTask } = require('../../orders/controllers/transition.controller');
               await autoCreateDeliveryTask(payment.order, payment.order.status, nextStatus);
-              
+
               const configRecord = await PlatformConfig.findOne({ where: { key: 'logistic_settings' }, transaction: t });
               const settings = configRecord ? (typeof configRecord.value === 'string' ? JSON.parse(configRecord.value) : configRecord.value) : {};
               if (settings.autoDispatchOrders) {
@@ -714,11 +714,42 @@ const handleMpesaCallback = async (req, res) => {
           // Create commission records
           try {
             await createCommissionRecords(payment.order.id, payment.order.primaryReferralCode, payment.order.secondaryReferralCode, { transaction: t });
-            
+
             // NEW: Credit delivery agent immediately if assigned
             await creditAgentByOrder(payment.order.id, t);
           } catch (commissionError) {
             console.warn('⚠️ Failed to create commission or credit agent:', commissionError);
+          }
+        } else {
+          // ── Wallet Top-up ──────────────────────────────────────────────
+          let meta = {};
+          try { meta = JSON.parse(payment.metadata || '{}'); } catch (_) { }
+          if (meta.purpose === 'wallet_topup' && payment.userId) {
+            const { Wallet, Transaction } = require('../../../database/models.registry');
+            let wallet = await Wallet.findOne({ where: { userId: payment.userId }, transaction: t });
+            if (!wallet) {
+              wallet = await Wallet.create({ userId: payment.userId, balance: 0, pendingBalance: 0, successBalance: 0 }, { transaction: t });
+            }
+            await wallet.increment({ balance: payment.amount }, { transaction: t });
+            await Transaction.create({
+              userId: payment.userId,
+              amount: payment.amount,
+              type: 'credit',
+              status: 'completed',
+              description: `Wallet Top-up via M-Pesa (Ref: ${transactionData.mpesaReceiptNumber})`,
+              walletType: 'customer',
+              metadata: JSON.stringify({ mpesaReceipt: transactionData.mpesaReceiptNumber, paymentId: payment.id })
+            }, { transaction: t });
+            console.log(`👛 [WalletTopup] Credited KES ${payment.amount} to user ${payment.userId}'s wallet`);
+            try {
+              const { createNotification } = require('../../../utils/notificationHelpers');
+              await createNotification(
+                payment.userId,
+                '✅ Wallet Topped Up',
+                `KES ${payment.amount} has been added to your wallet via M-Pesa (${transactionData.mpesaReceiptNumber}).`,
+                'success'
+              );
+            } catch (_) { }
           }
         }
 
@@ -943,7 +974,7 @@ const verifyPayment = async (req, res) => {
     // Handle explicit manual verification (e.g., from agent dashboard after seeing screenshot)
     if (manual) {
       verificationResult = await paymentVerificationService.verifyManualPayment(paymentId, verifierUserId, verificationData || {});
-    } 
+    }
     // Automated or specific method verification
     else if (payment.paymentMethod === 'mpesa') {
       verificationResult = await paymentVerificationService.verifyMpesaPayment(paymentId);
@@ -1527,8 +1558,8 @@ const confirmManualPayment = async (req, res) => {
 
       // 5. Update order status
       const routePolicy = await getOrderRoutePolicy(order.id, t);
-      const nextStatus = (routePolicy.isFastFoodOnlyOrder && ['order_placed', 'super_admin_confirmed'].includes(order.status)) 
-        ? 'awaiting_delivery_assignment' 
+      const nextStatus = (routePolicy.isFastFoodOnlyOrder && ['order_placed', 'super_admin_confirmed'].includes(order.status))
+        ? 'awaiting_delivery_assignment'
         : (['order_placed', 'super_admin_confirmed'].includes(order.status) ? 'paid' : order.status);
 
       await order.update({
@@ -1553,7 +1584,7 @@ const confirmManualPayment = async (req, res) => {
       } catch (ce) {
         console.warn('Manual Confirmation Commission Error:', ce);
       }
-      
+
       // 9. Credit agent if assigned
       try {
         await creditAgentByOrder(order.id, t);
@@ -1589,6 +1620,121 @@ const confirmManualPayment = async (req, res) => {
   }
 };
 
+/**
+ * Initiate M-Pesa STK Push to top up a customer's wallet balance.
+ * POST /payments/wallet/topup
+ */
+const initiateWalletTopup = async (req, res) => {
+  const { phoneNumber, amount } = req.body;
+  const userId = req.user.id;
+
+  try {
+    if (!phoneNumber) {
+      return res.status(400).json({ success: false, message: 'Phone number is required' });
+    }
+    if (!amount || Number(amount) < 1) {
+      return res.status(400).json({ success: false, message: 'Amount must be at least KES 1' });
+    }
+
+    const normalizedPhone = normalizeKenyanPhone(phoneNumber);
+    if (!normalizedPhone) {
+      return res.status(400).json({ success: false, message: 'Invalid phone number format. Use 07... or 01... or +254...' });
+    }
+
+    const topupAmount = Number(amount);
+
+    // Block duplicate active requests
+    const existing = await Payment.findOne({
+      where: {
+        userId,
+        paymentMethod: 'mpesa',
+        status: { [Op.in]: ['pending', 'processing'] },
+        orderId: null,
+        checkoutGroupId: null,
+        metadata: { [Op.like]: '%"purpose":"wallet_topup"%' }
+      }
+    });
+
+    if (existing) {
+      const age = Date.now() - new Date(existing.initiatedAt).getTime();
+      if (age < 5 * 60 * 1000) {
+        return res.status(400).json({
+          success: false,
+          message: 'A wallet top-up payment is already in progress. Please wait or check your M-Pesa.',
+          paymentId: existing.id
+        });
+      }
+      await existing.update({ status: 'cancelled', failureReason: 'Replaced by new top-up' });
+    }
+
+    // Create payment record
+    const payment = await Payment.create({
+      orderId: null,
+      checkoutGroupId: null,
+      userId,
+      paymentMethod: 'mpesa',
+      paymentType: 'prepay',
+      amount: topupAmount,
+      currency: 'KES',
+      status: 'pending',
+      mpesaPhoneNumber: normalizedPhone,
+      initiatedAt: new Date(),
+      ipAddress: req.ip,
+      userAgent: req.get('User-Agent'),
+      metadata: JSON.stringify({
+        purpose: 'wallet_topup',
+        userId,
+        requestedAt: new Date().toISOString()
+      })
+    });
+
+    // Initiate STK Push
+    const stkResult = await mpesaService.initiateSTKPush(
+      normalizedPhone,
+      topupAmount,
+      `TOPUP-${userId}-${Date.now()}`
+    );
+
+    if (!stkResult.success) {
+      await payment.update({ status: 'failed', failureReason: stkResult.error });
+      return res.status(400).json({
+        success: false,
+        message: 'Failed to initiate M-Pesa payment: ' + (stkResult.error || 'Unknown error')
+      });
+    }
+
+    await payment.update({
+      status: 'processing',
+      mpesaMerchantRequestId: stkResult.merchantRequestId,
+      mpesaCheckoutRequestId: stkResult.checkoutRequestId,
+      metadata: JSON.stringify({
+        purpose: 'wallet_topup',
+        userId,
+        requestedAt: new Date().toISOString(),
+        stkPushResponse: stkResult,
+        processingStartedAt: new Date().toISOString()
+      })
+    });
+
+    console.log(`👛 [WalletTopup] STK Push initiated for user ${userId}, amount KES ${topupAmount}, payment ${payment.id}`);
+
+    return res.json({
+      success: true,
+      message: 'M-Pesa payment request sent to your phone. Enter your PIN to complete.',
+      payment: {
+        id: payment.id,
+        checkoutRequestId: stkResult.checkoutRequestId,
+        customerMessage: stkResult.customerMessage,
+        status: 'processing'
+      }
+    });
+
+  } catch (error) {
+    console.error('[WalletTopup] Error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to initiate wallet top-up' });
+  }
+};
+
 module.exports = {
   createPayment,
   initiateMpesaPayment,
@@ -1604,6 +1750,7 @@ module.exports = {
   getUserPayments,
   processRefund,
   initiateWalletPayment,
+  initiateWalletTopup,
   confirmManualPayment,
   mpesaSimulate // Keep existing function for backward compatibility
 };

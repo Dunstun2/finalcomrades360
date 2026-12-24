@@ -258,6 +258,19 @@ const testConnection = async () => {
       }
     }
 
+    // Self-healing: Ensure loyalty points tables exist
+    try {
+      const { LoyaltyPointsConfig, LoyaltyEarningRule, LoyaltyPointsLedger } = require('./models.registry');
+      if (LoyaltyPointsConfig && LoyaltyEarningRule && LoyaltyPointsLedger) {
+        await LoyaltyPointsConfig.sync({ alter: true });
+        await LoyaltyEarningRule.sync({ alter: true });
+        await LoyaltyPointsLedger.sync({ alter: true });
+        console.error('✅ Loyalty Points tables verified/synced.');
+      }
+    } catch (loyaltyErr) {
+      console.warn('⚠️ Warning: Loyalty Points tables sync:', loyaltyErr.message);
+    }
+
     // Self-healing: Enforce default roles
     try {
       const Role = sequelize.models.Role || sequelize.define('Role', {
@@ -423,7 +436,7 @@ const testConnection = async () => {
               sellerConfirmed: `Hello {name}, good news! 🥗\n\nYour order #{orderNumber} has been confirmed by {sellerName} and is now being prepared.\n\n🔍 Track your order:\n{trackUrl}\n\nThank you for choosing Comrades360!`,
               orderOutForDelivery: `Hello {name}, your order #{orderNumber} is out for delivery! 🚚\n\nAgent {agentName} ({agentPhone}) is heading to your location now. Please keep your phone reachable.\n\n🔍 Track here:\n{trackUrl}`,
               orderThankYou: `Hello {name}, thank you for shopping with Comrades360! 🌟\n\nYour order #{orderNumber} has been delivered.{suffix}\n\nWe look forward to serving you again!`,
-              sellerOrderPlaced: `🛍️ New Order Received!\n\nHello {name}, you have a new order #{orderNumber}.\n\nItems: {itemsList}\nTotal Earning: KES {amount}\n\nConfirm and prepare here:\n{dashboardUrl}\n\nThank you for selling with Comrades360!`,
+              sellerOrderPlaced: `🛍️ New Order Received!\n\nHello {name}, you have a new order #{orderNumber}.\n\nItems:\n{itemsList}\nTotal Earning: KES {amount}\n\nConfirm and prepare here:\n{dashboardUrl}\n\nThank you for selling with Comrades360!`,
               marketerOrderPlaced: `Success! 🚀 You placed order #{orderNumber} for {customerName}.\n\nTotal: KES {total}\nYour Commission: KES {commission}`,
               WELCOME_MARKETER_CREATED: `Hello {name}, your Comrades360 account has been created by {marketerName}! 🎉\n\n✨ WELCOME TO COMRADES360 ✨\nYour premier marketplace for products, fast food, and services - all in one place!\n\n⚠️ IMPORTANT: VERIFY YOUR ACCOUNT WITHIN 30 DAYS\nClick here to verify: {verificationUrl}\n\n🔐 Your temporary password: {tempPassword}\n📱 Login here: {loginUrl}\n\n💡 What you can do on Comrades360:\n✅ Shop from verified sellers\n✅ Order delicious fast food\n✅ Book professional services\n✅ Track orders in real-time\n✅ Earn loyalty points\n\n⚠️ Note: Unverified accounts will be automatically deleted after 30 days.\n\nWelcome to the Comrades360 family! 🛍️`,
               phoneVerification: 'Your Comrades360 verification OTP is {otp}. It expires in 10 minutes.\n\n@comrades360.shop #{otp}',
@@ -442,7 +455,17 @@ const testConnection = async () => {
               mealRescheduled: `Hello {name}, your meal delivery has been rescheduled. 🔄\n\n📅 New Date: {newDate}\n⏰ New Time: {newTime}\n\nWe'll send you a reminder before delivery.`,
               subscriptionRenewed: `Hello {name}, your "{planName}" subscription has been automatically renewed! ✅\n\nKES {amount} has been deducted from your wallet.\n\nYour subscription is active and your meal deliveries continue as scheduled.`,
               subscriptionExpired: `Hello {name}, your meal plan subscription has expired. ⚠️\n\nReason: {reason}\n\nTo continue receiving meal deliveries, please renew or subscribe to a new plan on Comrades360.`,
-              subscriptionExpiryWarning: `Hello {name}, your "{planName}" subscription is expiring on {expiryDate}. ⏳\n\nRenew now to continue enjoying uninterrupted meal deliveries.\n\n📱 Manage here:\n{manageUrl}`
+              subscriptionExpiryWarning: `Hello {name}, your "{planName}" subscription is expiring on {expiryDate}. ⏳\n\nRenew now to continue enjoying uninterrupted meal deliveries.\n\n📱 Manage here:\n{manageUrl}`,
+              voucherPurchasePending: `✅ *Voucher Purchase Received*\n\nHi {name},\n\nYour payment for voucher *{voucherCode}* (KES {amount}) for "{packageName}" has been received and is pending admin verification.\n\n{proofStatus}\n\nYour voucher will be activated within 24 hours once payment is confirmed. You'll receive a notification.\n\n_Comrades360_`,
+              voucherPurchaseReady: `🎉 *Your Comrades360 Voucher is Ready!*\n\nHi {name},\n\nYour voucher is active and ready to use!\n\n💰 Value: *KES {value}*\n💳 Balance: *KES {balance}*\n📅 Expires: *{expiresAt}*\n🎯 Valid for: *{scope}*\n\n🛍️ *Ready to Shop?*\n👉 Tap here to redeem:\n{redeemUrl}\n\nOr manually enter code: *{voucherCode}*\n\n📌 _Save this message for future use_`,
+              voucherGiftReceived: `🎁 *You received a Gift Voucher!*\n\nHi {recipientName},\n{buyerName} sent you a Comrades360 voucher worth *KES {value}*!\n\n💰 Balance: *KES {balance}*\n📅 Expires: *{expiresAt}*\n{giftMessage}\n🛍️ *Ready to Shop?*\n👉 Tap here to redeem:\n{redeemUrl}\n\nOr manually enter code: *{voucherCode}*\n\n📌 _Save this message for future use_`,
+              voucherGiftBuyerActivated: `✅ *Gift Voucher Activated!*\n\nHi {buyerName},\n\nYour gift voucher *{voucherCode}* (KES {value}) for {recipientName} has been activated and sent to them!\n\n📅 Valid Until: {expiresAt}\n\n_Comrades360_`,
+              voucherPaymentRejected: `❌ *Voucher Payment Rejected*\n\nHi {name},\n\nUnfortunately, we could not verify your payment for voucher *{voucherCode}*.\n\nReason: {reason}\n\nPlease contact support if you believe this is an error or try purchasing again at comrades360.shop\n\n_Comrades360_`,
+              voucherAdminPendingAlert: `🔔 *New Manual Payment Voucher*\n\nVoucher: {voucherCode}\nBuyer: {buyerName} ({buyerPhone})\nPackage: {packageName}\nAmount: KES {amount}\n{proofStatus}\n\nPlease verify in Admin → Voucher Management → Pending Verification.`,
+              voucherBalanceAdjusted: `💳 *Voucher Balance Updated*\n\nHi {name},\n\nThe balance on your voucher *{voucherCode}* has been updated by an administrator.\n\nPrevious Balance: KES {previousBalance}\nNew Balance: *KES {newBalance}*\nReason: {reason}\n\n📅 Expires: {expiresAt}\n👉 Redeem here: {redeemUrl}\n\n_Comrades360_`,
+              voucherExpiryExtended: `📅 *Voucher Expiry Extended*\n\nHi {name},\n\nGood news! The expiry date for your voucher *{voucherCode}* has been updated.\n\nPrevious Expiry: {previousExpiry}\nNew Expiry: *{expiresAt}*\n💳 Available Balance: *KES {balance}*\n👉 Redeem here: {redeemUrl}\n\n_Comrades360_`,
+              voucherRevoked: `🚫 *Voucher Revoked*\n\nHi {name},\n\nYour voucher *{voucherCode}* has been revoked by an administrator and can no longer be used.\n\nReason: {reason}\n\nIf you believe this is an error, please contact Comrades360 support.\n\n_Comrades360_`,
+              voucherRestored: `✅ *Voucher Restored*\n\nHi {name},\n\nGood news! Your voucher *{voucherCode}* has been restored and its status is now *{status}*.\n\n💳 Balance: *KES {balance}*\n📅 Expires: *{expiresAt}*\nReason: {reason}\n👉 Redeem here: {redeemUrl}\n\n_Comrades360_`
             },
             channels: {
               passwordReset: { whatsapp: false, sms: true, email: true, in_app: false }

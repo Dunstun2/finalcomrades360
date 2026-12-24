@@ -126,11 +126,11 @@ export default function CustomerOrders() {
     if (['delivered', 'completed'].includes(actualStatus)) {
       return { label: 'Delivered', icon: FaCheckCircle, color: 'text-emerald-600', bg: 'bg-emerald-100', step: 4 };
     }
-    
+
     // In-transit check: show "In Transit" ONLY if moving to customer
-    const isTerminalLeg = finalCustomerTaskActive || ['in_transit'].includes(actualStatus) || 
-                          (['in_transit', 'shipped'].includes(actualStatus) && finalCustomerTaskActive);
-                          
+    const isTerminalLeg = finalCustomerTaskActive || ['in_transit'].includes(actualStatus) ||
+      (['in_transit', 'shipped'].includes(actualStatus) && finalCustomerTaskActive);
+
     if (isTerminalLeg) {
       return { label: 'In Transit', icon: FaTruck, color: 'text-orange-600', bg: 'bg-orange-100', step: 3 };
     }
@@ -149,10 +149,10 @@ export default function CustomerOrders() {
 
     // Processing states
     if (['seller_confirmed', 'super_admin_confirmed', 'processing'].includes(actualStatus)) {
-        if (isFastFood && actualStatus === 'super_admin_confirmed') {
-          return { label: 'Preparing', icon: FaClock, color: 'text-orange-600', bg: 'bg-orange-50', step: 2 };
-        }
-        return { label: 'Processing', icon: FaBox, color: 'text-blue-600', bg: 'bg-blue-100', step: 2 };
+      if (isFastFood && actualStatus === 'super_admin_confirmed') {
+        return { label: 'Preparing', icon: FaClock, color: 'text-orange-600', bg: 'bg-orange-50', step: 2 };
+      }
+      return { label: 'Processing', icon: FaBox, color: 'text-blue-600', bg: 'bg-blue-100', step: 2 };
     }
 
     // Logistics nodes before final leg: show as Shipped on customer side
@@ -305,7 +305,7 @@ export default function CustomerOrders() {
             o.paymentType === 'cash_on_delivery' &&
             ['delivered', 'completed'].includes(String(o.status || '').toLowerCase())
           );
-          group.paymentConfirmed = group.orders.every((o) => Boolean(o.paymentConfirmed)) || hasCodDelivered;
+          group.paymentConfirmed = group.orders.every((o) => Boolean(o.paymentConfirmed) || o.paymentMethod === 'wallet' || o.paymentMethod === 'loyalty_points') || hasCodDelivered;
         } else {
           standalone.push({ ...order, isGroup: false });
         }
@@ -316,8 +316,8 @@ export default function CustomerOrders() {
 
       const targetOrderNumber = searchParams.get('orderNumber');
       if (targetOrderNumber) {
-        const matched = finalOrders.find(o => 
-          o.orderNumber === targetOrderNumber || 
+        const matched = finalOrders.find(o =>
+          o.orderNumber === targetOrderNumber ||
           String(o.id) === targetOrderNumber ||
           (o.isGroup && o.orders?.some(subO => subO.orderNumber === targetOrderNumber || String(subO.id) === targetOrderNumber))
         );
@@ -553,11 +553,16 @@ export default function CustomerOrders() {
                         </div>
                         <div className="flex items-center gap-2 mt-1">
                           <p className="text-[10px] sm:text-xs text-gray-500 font-bold uppercase tracking-wider">
-                            {order.estimatedDelivery ? (
-                              <span className="text-blue-700 font-bold">
-                                📅 Delivery: {new Date(order.estimatedDelivery).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })}{order.deliveryTimePreference ? ` · ${order.deliveryTimePreference}` : ''}
-                              </span>
-                            ) : (
+                            {order.estimatedDelivery ? (() => {
+                              const etaDate = new Date(order.estimatedDelivery);
+                              const isSameDayAsPlaced = order.createdAt && etaDate.toDateString() === new Date(order.createdAt).toDateString();
+                              const displayTime = order.deliveryTimePreference || (isSameDayAsPlaced ? etaDate.toLocaleTimeString('en-KE', { hour: '2-digit', minute: '2-digit' }) : null);
+                              return (
+                                <span className="text-blue-700 font-bold">
+                                  📅 Delivery: {etaDate.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })}{displayTime ? ` · ${displayTime}` : ''}
+                                </span>
+                              );
+                            })() : (
                               formatDate(order.createdAt)
                             )}
                           </p>
@@ -576,12 +581,28 @@ export default function CustomerOrders() {
                         {statusInfo.label || order.status.replace('_', ' ').toUpperCase()}
                       </div>
                       <div className="flex flex-col items-end">
-                        <p className={"text-base sm:text-xl font-black tracking-tight " + (isMealSub ? "text-emerald-700" : "text-gray-900")}>
-                          {isMealSub ? 'Plan Covered' : formatPrice(order.total)}
-                        </p>
-                        <p className="text-[8px] sm:text-[10px] text-gray-400 font-bold uppercase tracking-widest sm:hidden">
-                          {isMealSub ? 'Prepaid Subscription' : 'Total Amount'}
-                        </p>
+                        {!isMealSub && Number(order.voucherAmount || 0) > 0 ? (
+                          <>
+                            <p className="text-base sm:text-xl font-black tracking-tight text-gray-900">
+                              {formatPrice(Number(order.total || 0) + Number(order.voucherAmount || 0))}
+                            </p>
+                            <p className="text-[10px] font-bold text-emerald-700 whitespace-nowrap">
+                              🎟️ -{formatPrice(order.voucherAmount)} •{' '}
+                              <span className={(order.paymentConfirmed || order.paymentMethod === 'wallet' || order.paymentMethod === 'loyalty_points') || Number(order.total || 0) <= 0 ? 'text-emerald-600' : 'text-orange-600'}>
+                                {(order.paymentConfirmed || order.paymentMethod === 'wallet' || order.paymentMethod === 'loyalty_points') || Number(order.total || 0) <= 0 ? 'Paid' : `Due: ${formatPrice(order.total)}`}
+                              </span>
+                            </p>
+                          </>
+                        ) : (
+                          <>
+                            <p className={"text-base sm:text-xl font-black tracking-tight " + (isMealSub ? "text-emerald-700" : "text-gray-900")}>
+                              {isMealSub ? 'Plan Covered' : formatPrice(order.total)}
+                            </p>
+                            <p className="text-[8px] sm:text-[10px] text-gray-400 font-bold uppercase tracking-widest sm:hidden">
+                              {isMealSub ? 'Prepaid Subscription' : 'Total Amount'}
+                            </p>
+                          </>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -643,9 +664,9 @@ export default function CustomerOrders() {
                                     <p className="text-xs font-black text-indigo-700 uppercase tracking-widest mb-1 flex items-center justify-between">
                                       <span>{isStationPickup ? '📦 Order at Pick Station!' : '🛵 Order On the Way!'}</span>
                                       {order.isGroup && (
-                                          <span className="text-[10px] bg-indigo-200 text-indigo-800 px-2 py-0.5 rounded-full">
-                                            {activeSubOrder.seller?.name || `Package ${index + 1}`}
-                                          </span>
+                                        <span className="text-[10px] bg-indigo-200 text-indigo-800 px-2 py-0.5 rounded-full">
+                                          {activeSubOrder.seller?.name || `Package ${index + 1}`}
+                                        </span>
                                       )}
                                     </p>
                                     <p className="text-[11px] text-indigo-600 font-medium">
@@ -757,17 +778,17 @@ export default function CustomerOrders() {
                                       <div>
                                         <span className="text-gray-400 font-medium block mb-0.5">Pick Station</span>
                                         <span className="font-bold text-blue-600 block">{pStationName}</span>
-                                      {pStationLoc && (
-                                        <span className="text-xs text-gray-500 block mt-0.5 italic">{pStationLoc}</span>
+                                        {pStationLoc && (
+                                          <span className="text-xs text-gray-500 block mt-0.5 italic">{pStationLoc}</span>
+                                        )}
+                                      </div>
+                                      {actualAddress && (
+                                        <div className="pt-2 border-t border-gray-200">
+                                          <span className="text-[10px] text-gray-400 uppercase font-bold block mb-0.5">Billing Address</span>
+                                          <span className="text-xs text-gray-500 block truncate">{actualAddress}</span>
+                                        </div>
                                       )}
                                     </div>
-                                    {actualAddress && (
-                                      <div className="pt-2 border-t border-gray-200">
-                                        <span className="text-[10px] text-gray-400 uppercase font-bold block mb-0.5">Billing Address</span>
-                                        <span className="text-xs text-gray-500 block truncate">{actualAddress}</span>
-                                      </div>
-                                    )}
-                                  </div>
                                   )}
                                 </>
                               );
@@ -823,13 +844,14 @@ export default function CustomerOrders() {
                             {(() => {
                               const paymentSettled = order.isGroup
                                 ? order.orders.every((o) => Boolean(o.paymentConfirmed)) ||
-                                  order.orders.some((o) =>
-                                    o.paymentType === 'cash_on_delivery' &&
-                                    ['delivered', 'completed'].includes(String(o.status || '').toLowerCase())
-                                  )
-                                : Boolean(order.paymentConfirmed) ||
-                                  (order.paymentType === 'cash_on_delivery' &&
-                                    ['delivered', 'completed'].includes(String(order.status || '').toLowerCase()));
+                                order.orders.some((o) =>
+                                  o.paymentMethod === 'wallet' || o.paymentMethod === 'loyalty_points' ||
+                                  (o.paymentType === 'cash_on_delivery' &&
+                                    ['delivered', 'completed'].includes(String(o.status || '').toLowerCase()))
+                                )
+                                : Boolean(order.paymentConfirmed) || order.paymentMethod === 'wallet' || order.paymentMethod === 'loyalty_points' ||
+                                (order.paymentType === 'cash_on_delivery' &&
+                                  ['delivered', 'completed'].includes(String(order.status || '').toLowerCase()));
 
                               const hasVoucher = Boolean(order.voucherCode || (order.isGroup && order.orders.some(o => o.voucherCode)));
 
@@ -887,7 +909,7 @@ export default function CustomerOrders() {
 
                       {/* Order Items */}
                       {(() => {
-                        const { itemsTotal, deliveryTotal, orderTotal } = computeOrderTotals(order);
+                        const { itemsTotal, deliveryTotal, voucherTotal, orderTotal } = computeOrderTotals(order);
                         const isPickStation = order.deliveryMethod === 'pick_station';
                         const DeliveryIcon = isPickStation ? FaStore : FaMotorcycle;
                         const deliveryLabel = isPickStation ? 'Pick Station Fee' : 'Home Delivery Fee';
@@ -922,25 +944,16 @@ export default function CustomerOrders() {
                                         </h5>
                                         {item.returnStatus && item.returnStatus !== 'none' && (
                                           <div className="mt-1">
-                                            <span className={`text-[8px] sm:text-[9px] px-2 py-0.5 rounded-full font-black uppercase tracking-widest ${
-                                              item.returnStatus === 'rejected' ? 'bg-red-100 text-red-700' : 'bg-orange-100 text-orange-700 shadow-sm'
-                                            }`}>
-                                              {item.returnStatus === 'requested' ? 'Return Requested' : 
-                                               item.returnStatus === 'approved' ? 'Return Approved' :
-                                               item.returnStatus === 'completed' ? 'Returned' : 
-                                               `Return: ${item.returnStatus}`}
+                                            <span className={`text-[8px] sm:text-[9px] px-2 py-0.5 rounded-full font-black uppercase tracking-widest ${item.returnStatus === 'rejected' ? 'bg-red-100 text-red-700' : 'bg-orange-100 text-orange-700 shadow-sm'
+                                              }`}>
+                                              {item.returnStatus === 'requested' ? 'Return Requested' :
+                                                item.returnStatus === 'approved' ? 'Return Approved' :
+                                                  item.returnStatus === 'completed' ? 'Returned' :
+                                                    `Return: ${item.returnStatus}`}
                                             </span>
                                           </div>
                                         )}
                                         <p className="text-[8px] sm:text-[10px] text-gray-500 font-bold uppercase tracking-widest mt-0.5">Qty: {item.quantity}</p>
-
-                                        {/* Seller Info */}
-                                        {(item.Product?.seller?.name || item.product?.seller?.name || item.FastFood?.vendorDetail?.name || item.fastFood?.vendorDetail?.name || order.seller?.name) && (
-                                          <p className="text-[8px] sm:text-[10px] text-blue-600 mt-1 font-black uppercase tracking-wider flex items-center gap-1">
-                                            <FaStore className="text-[10px]" />
-                                            {item.Product?.seller?.name || item.product?.seller?.name || item.FastFood?.vendorDetail?.name || item.fastFood?.vendorDetail?.name || order.seller?.name}
-                                          </p>
-                                        )}
                                       </div>
                                     </div>
 
@@ -973,22 +986,40 @@ export default function CustomerOrders() {
                                     <span className="text-green-600 font-medium">Free</span>
                                   )}
                                 </div>
-                                {((order.voucherAmount && Number(order.voucherAmount) > 0) || (voucherTotal > 0)) && (
-                                  <div className="flex justify-between items-center text-sm text-emerald-700 font-bold bg-emerald-50 px-2 py-1 rounded">
-                                    <span>🎟️ Voucher Paid ({order.voucherCode || 'Voucher Credit'})</span>
-                                    <span>-{formatPrice(order.voucherAmount || voucherTotal)}</span>
+                                {((order.voucherAmount && Number(order.voucherAmount) > 0) || (voucherTotal > 0)) ? (() => {
+                                  const effectiveVoucher = Number(order.voucherAmount || voucherTotal || 0);
+                                  const effectiveDue = Number(orderTotal || 0);
+                                  const effectiveOrderAmount = Number((effectiveDue + effectiveVoucher).toFixed(2));
+                                  return (
+                                    <>
+                                      <div className="flex justify-between items-center pt-2 border-t border-gray-200 text-sm font-bold text-gray-900">
+                                        <span>Order Amount</span>
+                                        <span>{formatPrice(effectiveOrderAmount)}</span>
+                                      </div>
+                                      <div className="flex justify-between items-center text-sm text-emerald-700 font-bold bg-emerald-50 px-2 py-1 rounded">
+                                        <span>🎟️ Paid by Voucher ({order.voucherCode || 'Voucher Credit'})</span>
+                                        <span>-{formatPrice(effectiveVoucher)}</span>
+                                      </div>
+                                      <div className="flex justify-between items-center pt-2 border-t border-gray-200">
+                                        <span className="font-semibold text-gray-900">
+                                          {(order.paymentConfirmed || order.paymentMethod === 'wallet' || order.paymentMethod === 'loyalty_points') || effectiveDue <= 0
+                                            ? 'Balance Paid'
+                                            : 'Balance Due on Delivery'}
+                                        </span>
+                                        <span className={`font-bold text-base ${(order.paymentConfirmed || order.paymentMethod === 'wallet' || order.paymentMethod === 'loyalty_points') || effectiveDue <= 0 ? 'text-emerald-700' : 'text-orange-600'}`}>
+                                          {formatPrice(effectiveDue)}
+                                        </span>
+                                      </div>
+                                    </>
+                                  );
+                                })() : (
+                                  <div className="flex justify-between items-center pt-2 border-t border-gray-200">
+                                    <span className="font-semibold text-gray-900">
+                                      {(order.paymentConfirmed || order.paymentMethod === 'wallet' || order.paymentMethod === 'loyalty_points') ? 'Total Paid' : 'Order Total'}
+                                    </span>
+                                    <span className="font-bold text-gray-900 text-base">{formatPrice(orderTotal)}</span>
                                   </div>
                                 )}
-                                <div className="flex justify-between items-center pt-2 border-t border-gray-200">
-                                  <span className="font-semibold text-gray-900">
-                                    {order.paymentConfirmed
-                                      ? 'Total Paid'
-                                      : (order.voucherCode || voucherTotal > 0)
-                                        ? 'Remaining Balance Due'
-                                        : 'Order Total'}
-                                  </span>
-                                  <span className="font-bold text-gray-900 text-base">{formatPrice(orderTotal)}</span>
-                                </div>
                               </div>
                             </div>
                           </div>

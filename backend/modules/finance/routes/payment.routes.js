@@ -14,6 +14,7 @@ const {
   getUserPayments,
   processRefund,
   initiateWalletPayment,
+  initiateWalletTopup,
   mpesaSimulate
 } = require('../controllers/payment.controller');
 const { auth } = require('../../../middleware/auth');
@@ -41,6 +42,7 @@ router.get('/verification-info/:paymentId', getPaymentVerificationInfo);
 router.get('/user', getUserPayments);
 router.post('/refund/:paymentId', processRefund);
 router.post('/wallet/pay', initiateWalletPayment);
+router.post('/wallet/topup', initiateWalletTopup);
 
 // Legacy route for backward compatibility
 router.post("/mpesa", mpesaSimulate);

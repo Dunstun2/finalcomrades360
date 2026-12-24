@@ -1,6 +1,7 @@
 const axios = require('axios');
 const africastalking = require('africastalking');
 const { sendWhatsAppCloud } = require('./metaWhatsAppService');
+const { stripWhatsAppFormatting } = require('./templateUtils');
 
 // State & Config caching
 let configCache = new Map();
@@ -184,6 +185,7 @@ const sendMessage = async (to, message, method = 'whatsapp') => {
  * SMS Dispatcher via Africa's Talking
  */
 const sendSms = async (to, message) => {
+    const cleanMessage = stripWhatsAppFormatting(message);
     let username = '';
     let apiKey = '';
     let from = '';
@@ -217,7 +219,7 @@ const sendSms = async (to, message) => {
     if (!from) from = (process.env.AFRICASTALKING_FROM || '').trim();
 
     if (!username || !apiKey) {
-        console.log(`⚠️ [SMS MOCK] Credentials missing. To: ${to}, Message: ${message}`);
+        console.log(`⚠️ [SMS MOCK] Credentials missing. To: ${to}, Message: ${cleanMessage}`);
         return { success: true, mock: true };
     }
 
@@ -227,7 +229,7 @@ const sendSms = async (to, message) => {
 
         const options = {
             to: [to],
-            message,
+            message: cleanMessage,
             enqueue: true
         };
 

@@ -98,9 +98,8 @@ const subscribeSchema = Joi.object({
   paymentSubType: Joi.string().allow('', null).optional(),
   paymentProofUrl: Joi.string()
     .trim()
-    .pattern(/^(\/uploads\/[a-zA-Z0-9_\-\.\/]+|https?:\/\/[^\s]+|pending_stk_push)$/)
+    .pattern(/^(\/uploads\/[a-zA-Z0-9_\-\.\/]+|https?:\/\/[^\s]+)$/)
     .custom((value, helpers) => {
-      if (value === 'pending_stk_push') return value;
       const validExtensions = /\.(jpg|jpeg|png|webp|pdf)$/i;
       const cleanUrl = value.split('?')[0].split('#')[0];
       if (!validExtensions.test(cleanUrl)) {

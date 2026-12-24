@@ -168,6 +168,8 @@ const AdminConfig = lazy(() => import('./modules/admin/pages/AdminConfig'));
 const PricingPromotions = lazy(() => import('./modules/marketing/pages/PricingPromotions'));
 const LearningResources = lazy(() => import('./modules/finance/pages/LearningResources'));
 const CustomerWallet = lazy(() => import('./modules/finance/pages/CustomerWallet'));
+const MyLoyaltyPoints = lazy(() => import('./modules/users/pages/MyLoyaltyPoints'));
+const LoyaltyPointsAdmin = lazy(() => import('./modules/admin/pages/LoyaltyPointsAdmin'));
 const AdminDepositRequests = lazy(() => import('./modules/finance/pages/AdminDepositRequests'));
 import ScrollToTop from './shared/components/ScrollToTop';
 
@@ -330,13 +332,13 @@ const AppContent = () => {
     // Listen for real-time maintenance updates to re-sync global state
     window.addEventListener('maintenance-settings-updated', fetchPlatformStatus);
     const loginFrom = location.state?.from;
-  const loginRedirectTarget = typeof loginFrom === 'string'
-    ? loginFrom
-    : loginFrom?.pathname
-      ? `${loginFrom.pathname}${loginFrom.search || ''}`
-      : '/';
+    const loginRedirectTarget = typeof loginFrom === 'string'
+      ? loginFrom
+      : loginFrom?.pathname
+        ? `${loginFrom.pathname}${loginFrom.search || ''}`
+        : '/';
 
-  return () => window.removeEventListener('maintenance-settings-updated', fetchPlatformStatus);
+    return () => window.removeEventListener('maintenance-settings-updated', fetchPlatformStatus);
   }, []);
 
   // Handle referral links and marketing mode from URL
@@ -386,13 +388,13 @@ const AppContent = () => {
     syncMarketingMode();
     window.addEventListener('storage', onStorage);
     const loginFrom = location.state?.from;
-  const loginRedirectTarget = typeof loginFrom === 'string'
-    ? loginFrom
-    : loginFrom?.pathname
-      ? `${loginFrom.pathname}${loginFrom.search || ''}`
-      : '/';
+    const loginRedirectTarget = typeof loginFrom === 'string'
+      ? loginFrom
+      : loginFrom?.pathname
+        ? `${loginFrom.pathname}${loginFrom.search || ''}`
+        : '/';
 
-  return () => window.removeEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
   }, [location.pathname, location.search]);
 
   const handleClearReferrer = () => {
@@ -628,6 +630,7 @@ const AppContent = () => {
                   <Route path="finance/payouts" element={<PendingPayouts />} />
                   <Route path="finance/deposit-requests" element={<AdminDepositRequests />} />
                   <Route path="finance/learning" element={<LearningResources />} />
+                  <Route path="loyalty" element={<LoyaltyPointsAdmin />} />
                   <Route path="marketing/hero-promotions" element={<AdminHeroPromotions />} />
                   <Route path="marketing/hero-promotions/create" element={<AdminCreateHeroPromotion />} />
                   <Route path="marketing/hero-promotions/edit/:id" element={<AdminCreateHeroPromotion />} />
@@ -764,6 +767,7 @@ const AppContent = () => {
                   <Route path="returns" element={<CustomerReturnsList />} />
                   <Route path="wishlist" element={<Wishlist />} />
                   <Route path="wallet" element={<CustomerWallet />} />
+                  <Route path="loyalty-points" element={<MyLoyaltyPoints />} />
                   <Route path="meal-plans" element={<CustomerMealPlans />} />
                   <Route path="benefit-packages" element={<CustomerBenefitPackages />} />
                   <Route path="meal-plans/create" element={<CreatePersonalMealPlan />} />

@@ -16,7 +16,21 @@ module.exports = (sequelize) => {
     value: {
       type: DataTypes.DECIMAL(10, 4),
       allowNull: false,
-      comment: 'Config value'
+      comment: 'Config value (for backward compatibility)'
+    },
+    // For redemption rate specifically: how many points
+    pointsAmount: {
+      type: DataTypes.INTEGER,
+      allowNull: true,
+      defaultValue: null,
+      comment: 'Points amount for redemption ratio (e.g., 100 in "100 points = 10 KES")'
+    },
+    // For redemption rate specifically: how much KES
+    kesAmount: {
+      type: DataTypes.DECIMAL(10, 2),
+      allowNull: true,
+      defaultValue: null,
+      comment: 'KES amount for redemption ratio (e.g., 10 in "100 points = 10 KES")'
     },
     description: {
       type: DataTypes.TEXT,

@@ -59,7 +59,7 @@ class EarningRulesController {
    */
   async createRule(req, res) {
     try {
-      const { name, ruleType, value, description, conditions, priority, startDate, endDate } = req.body;
+      const { name, ruleType, value, amount, description, productCategory, applicableProducts, conditions, priority, startDate, endDate } = req.body;
       const adminId = req.user.id;
 
       // Validate required fields
@@ -76,7 +76,10 @@ class EarningRulesController {
         name,
         ruleType,
         value: parseFloat(value),
+        amount: amount ? parseFloat(amount) : null,
         description: description || null,
+        productCategory: productCategory || null,
+        applicableProducts: applicableProducts || null,
         conditions: conditions || null,
         priority: priority || 100,
         startDate: startDate ? new Date(startDate) : null,
@@ -103,7 +106,7 @@ class EarningRulesController {
   async updateRule(req, res) {
     try {
       const { id } = req.params;
-      const { name, value, description, conditions, priority, startDate, endDate, isActive } = req.body;
+      const { name, value, amount, description, productCategory, applicableProducts, conditions, priority, startDate, endDate, isActive } = req.body;
       const adminId = req.user.id;
 
       const rule = await LoyaltyEarningRule.findByPk(id);
@@ -119,7 +122,10 @@ class EarningRulesController {
       const updateData = {};
       if (name !== undefined) updateData.name = name;
       if (value !== undefined) updateData.value = parseFloat(value);
+      if (amount !== undefined) updateData.amount = amount ? parseFloat(amount) : null;
       if (description !== undefined) updateData.description = description;
+      if (productCategory !== undefined) updateData.productCategory = productCategory || null;
+      if (applicableProducts !== undefined) updateData.applicableProducts = applicableProducts || null;
       if (conditions !== undefined) updateData.conditions = conditions;
       if (priority !== undefined) updateData.priority = priority;
       if (startDate !== undefined) updateData.startDate = startDate ? new Date(startDate) : null;
@@ -203,6 +209,7 @@ class EarningRulesController {
           name: 'Base Earning Rate',
           description: 'Standard points earned per KES spent',
           exampleValue: 0.1,
+          exampleAmount: 10,
           exampleDescription: '1 point per 10 KES',
           conditions: null
         },
@@ -215,10 +222,20 @@ class EarningRulesController {
           conditions: { subscriptionRequired: true }
         },
         {
+          ruleType: 'subscription_package',
+          name: 'Subscription Package Points',
+          description: 'Points earned when customers subscribe to packages',
+          exampleValue: 1,
+          exampleAmount: 100,
+          exampleDescription: '1 point per 100 KES of subscription value',
+          conditions: null
+        },
+        {
           ruleType: 'category_multiplier',
           name: 'Category Multiplier',
           description: 'Different earning rate for specific product categories',
           exampleValue: 1.5,
+          exampleProductCategory: 'fastfood',
           exampleDescription: '1.5x multiplier for FastFood category',
           conditions: { category: 'fastfood' }
         },
@@ -227,15 +244,17 @@ class EarningRulesController {
           name: 'Order Type Multiplier',
           description: 'Different earning rate based on order type',
           exampleValue: 2.0,
-          exampleDescription: '2x multiplier for FastFood orders',
-          conditions: { orderType: 'fastfood' }
+          exampleProductCategory: 'delivery',
+          exampleDescription: '2x multiplier for Delivery orders',
+          conditions: { orderType: 'delivery' }
         },
         {
           ruleType: 'tier_multiplier',
           name: 'Tiered Multiplier',
           description: 'Bonus based on order value threshold',
           exampleValue: 1.25,
-          exampleDescription: '1.25x for orders over 10,000 KES',
+          exampleProductCategory: 'Premium',
+          exampleDescription: '1.25x for Premium tier members',
           conditions: { minOrderValue: 10000 }
         },
         {
@@ -243,6 +262,7 @@ class EarningRulesController {
           name: 'Seasonal Bonus',
           description: 'Temporary multiplier during special periods',
           exampleValue: 3.0,
+          exampleProductCategory: 'Ramadan',
           exampleDescription: '3x multiplier during Ramadan',
           conditions: { seasonName: 'Ramadan' }
         },
@@ -251,8 +271,35 @@ class EarningRulesController {
           name: 'Custom Event Bonus',
           description: 'Bonus for specific events (referrals, reviews, etc)',
           exampleValue: 1.5,
+          exampleProductCategory: 'Referral',
           exampleDescription: '1.5x for referred customer orders',
           conditions: { eventType: 'referral' }
+        },
+        {
+          ruleType: 'spending_milestone',
+          name: 'Spending Milestone',
+          description: 'Earn points when spending a specific amount on specific dates',
+          exampleValue: 50,
+          exampleAmount: 5000,
+          exampleDescription: '50 points when spending 5000 KES',
+          conditions: null
+        },
+        {
+          ruleType: 'product_purchase',
+          name: 'Product Purchase Bonus',
+          description: 'Earn points when purchasing specific products',
+          exampleValue: 25,
+          exampleApplicableProducts: 'iPhone 15, Samsung S24',
+          exampleDescription: '25 points per product purchase',
+          conditions: null
+        },
+        {
+          ruleType: 'custom',
+          name: 'Custom Rule',
+          description: 'Create a custom loyalty rule',
+          exampleValue: 10,
+          exampleDescription: 'Custom rule implementation',
+          conditions: null
         }
       ];
 

@@ -3,8 +3,8 @@ import api, { orderApi } from '@/shared/services/api';
 import { fastFoodService } from '@/modules/fastfood/services/fastFoodService';
 import { useAuth } from '@/contexts/AuthContext';
 import { normalizeKenyanPhone } from '@/utils/validation';
-import { 
-  ClipboardList, Send, CheckCircle2, XCircle, AlertCircle, Loader2, Phone, MapPin, 
+import {
+  ClipboardList, Send, CheckCircle2, XCircle, AlertCircle, Loader2, Phone, MapPin,
   ShoppingCart, UserCheck, UserPlus, ArrowRight, RefreshCw, Package,
   Clock, ChevronDown, ChevronRight, PlusCircle, ListOrdered, Store, User, Shield, Mail, Trash2, Copy
 } from 'lucide-react';
@@ -12,12 +12,12 @@ import { toast } from '@/shared/components/use-toast';
 import PhoneVerification from '@/modules/auth/components/PhoneVerification';
 
 const STATUS_COLORS = {
-  order_placed:    { bg: 'bg-blue-50',   text: 'text-blue-700',   label: 'Placed' },
-  confirmed:       { bg: 'bg-indigo-50', text: 'text-indigo-700', label: 'Confirmed' },
-  processing:      { bg: 'bg-amber-50',  text: 'text-amber-700',  label: 'Processing' },
-  in_transit:      { bg: 'bg-purple-50', text: 'text-purple-700', label: 'In Transit' },
-  delivered:       { bg: 'bg-green-50',  text: 'text-green-700',  label: 'Delivered' },
-  cancelled:       { bg: 'bg-red-50',    text: 'text-red-700',    label: 'Cancelled' },
+  order_placed: { bg: 'bg-blue-50', text: 'text-blue-700', label: 'Placed' },
+  confirmed: { bg: 'bg-indigo-50', text: 'text-indigo-700', label: 'Confirmed' },
+  processing: { bg: 'bg-amber-50', text: 'text-amber-700', label: 'Processing' },
+  in_transit: { bg: 'bg-purple-50', text: 'text-purple-700', label: 'In Transit' },
+  delivered: { bg: 'bg-green-50', text: 'text-green-700', label: 'Delivered' },
+  cancelled: { bg: 'bg-red-50', text: 'text-red-700', label: 'Cancelled' },
 };
 
 const StatusBadge = ({ status }) => {
@@ -40,7 +40,7 @@ const OrderRow = ({ order, showMarketer = false }) => {
 
   return (
     <div className="bg-white rounded-xl border border-gray-100 overflow-hidden shadow-sm">
-      <button 
+      <button
         onClick={() => setExpanded(e => !e)}
         className="w-full flex items-center justify-between p-4 hover:bg-gray-50 transition-colors text-left"
       >
@@ -69,7 +69,9 @@ const OrderRow = ({ order, showMarketer = false }) => {
           )}
 
           <StatusBadge status={order.status} />
-          <span className="text-xs font-bold text-gray-700 hidden sm:block">KES {parseFloat(order.total || 0).toLocaleString()}</span>
+          <span className="text-xs font-bold text-gray-700 hidden sm:block">
+            KES {(parseFloat(order.total || 0) + parseFloat(order.voucherAmount || 0)).toLocaleString()}
+          </span>
           {expanded ? <ChevronDown className="w-4 h-4 text-gray-400" /> : <ChevronRight className="w-4 h-4 text-gray-400" />}
         </div>
       </button>
@@ -146,7 +148,7 @@ const OrderRow = ({ order, showMarketer = false }) => {
           <div className="flex justify-between items-center text-xs pt-1 border-t border-gray-100">
             <div>
               {order.originalTextBlock && (
-                <button 
+                <button
                   onClick={(e) => { e.stopPropagation(); setShowSourceBlock(true); }}
                   className="flex items-center gap-1.5 px-2 py-1 bg-amber-50 text-amber-600 rounded-md hover:bg-amber-100 transition-colors font-bold uppercase text-[9px]"
                 >
@@ -155,13 +157,29 @@ const OrderRow = ({ order, showMarketer = false }) => {
                 </button>
               )}
             </div>
-            <span className="font-black text-gray-900">Total Amount: KES {parseFloat(order.total || 0).toLocaleString()}</span>
+            {parseFloat(order.voucherAmount || 0) > 0 ? (
+              <div className="text-right space-y-0.5 text-xs">
+                <div className="font-black text-gray-900">
+                  Order Amount: KES {(parseFloat(order.total || 0) + parseFloat(order.voucherAmount || 0)).toLocaleString()}
+                </div>
+                <div className="font-semibold text-emerald-700">
+                  🎟️ Paid by Voucher{order.voucherCode ? ` (${order.voucherCode})` : ''}: -KES {parseFloat(order.voucherAmount || 0).toLocaleString()}
+                </div>
+                <div className={`font-extrabold ${(order.paymentConfirmed || order.paymentMethod === 'wallet' || order.paymentMethod === 'loyalty_points') || parseFloat(order.total || 0) <= 0 ? 'text-emerald-700' : 'text-orange-600'}`}>
+                  {(order.paymentConfirmed || order.paymentMethod === 'wallet' || order.paymentMethod === 'loyalty_points') || parseFloat(order.total || 0) <= 0
+                    ? `Balance Paid: KES ${parseFloat(order.total || 0).toLocaleString()}`
+                    : `Balance Due on Delivery: KES ${parseFloat(order.total || 0).toLocaleString()}`}
+                </div>
+              </div>
+            ) : (
+              <span className="font-black text-gray-900">Total Amount: KES {parseFloat(order.total || 0).toLocaleString()}</span>
+            )}
           </div>
 
           {/* Source Block Modal */}
           {showSourceBlock && (
             <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in duration-200" onClick={() => setShowSourceBlock(false)}>
-              <div 
+              <div
                 className="bg-white rounded-3xl w-full max-w-md shadow-2xl overflow-hidden animate-in zoom-in-95 duration-200"
                 onClick={e => e.stopPropagation()}
               >
@@ -180,7 +198,7 @@ const OrderRow = ({ order, showMarketer = false }) => {
                     <pre className="text-xs text-gray-600 font-mono whitespace-pre-wrap leading-relaxed">
                       {order.originalTextBlock}
                     </pre>
-                    <button 
+                    <button
                       onClick={() => {
                         navigator.clipboard.writeText(order.originalTextBlock);
                         toast({ title: 'Copied!', description: 'Original block copied to clipboard.' });
@@ -191,7 +209,7 @@ const OrderRow = ({ order, showMarketer = false }) => {
                     </button>
                   </div>
 
-                  <button 
+                  <button
                     onClick={() => setShowSourceBlock(false)}
                     className="w-full py-3 bg-gray-900 text-white rounded-xl font-bold text-sm hover:bg-black transition-all"
                   >
@@ -211,7 +229,7 @@ const DirectOrders = () => {
   const { user: currentUser } = useAuth();
   const role = currentUser?.role;
   const roles = currentUser?.roles || [];
-  
+
   const isAdmin = ['admin', 'superadmin', 'super_admin'].includes(role) || roles.some(r => ['admin', 'superadmin', 'super_admin'].includes(r));
   const isMarketer = role === 'marketer' || roles.includes('marketer');
   const canPlace = isAdmin || isMarketer;
@@ -227,7 +245,7 @@ const DirectOrders = () => {
   const [parsedData, setParsedData] = useState({ items: [] });
   const [userExists, setUserExists] = useState(false);
   const [userConflict, setUserConflict] = useState(false);
-  const [isPhoneVerified, setIsPhoneVerified] = useState(true); 
+  const [isPhoneVerified, setIsPhoneVerified] = useState(true);
   const [confirmPhone, setConfirmPhone] = useState('');
   const [suggestedPickupStation, setSuggestedPickupStation] = useState(null);
   const [selectedPickupStationId, setSelectedPickupStationId] = useState(null);
@@ -304,7 +322,7 @@ const DirectOrders = () => {
     };
     if (canPlace) fetchRouteFees();
   }, [canPlace]);
-  
+
   useEffect(() => {
     const fetchBatchConfig = async () => {
       try {
@@ -366,7 +384,7 @@ const DirectOrders = () => {
       console.log('[DirectOrder] Sending parse request to backend...');
       const { data } = await orderApi.parseDirect({ textBlock, type });
       console.log('[DirectOrder] Backend Response received:', data);
-      
+
       if (data.success) {
         setParsedData(data.parsedData);
         setUserExists(data.userExists);
@@ -381,10 +399,10 @@ const DirectOrders = () => {
         if (data.parsedData.items.length === 0) missing.push('Items');
         if (!data.parsedData.customerPhone) missing.push('Phone Number');
         if (!data.parsedData.deliveryAddress || data.parsedData.deliveryAddress === 'N/A') missing.push('Delivery Address');
-        
+
         if (missing.length > 0) {
-          toast({ 
-            title: 'Partial Data', 
+          toast({
+            title: 'Partial Data',
             description: `We're missing: ${missing.join(', ')}. Please edit them below.`,
             variant: 'warning'
           });
@@ -437,14 +455,14 @@ const DirectOrders = () => {
     submittingRef.current = true;
 
     console.log('[DirectOrder] Finalizing Order. Items:', parsedData.items);
-    
+
     const unselectedIdx = parsedData.items.findIndex(i => !i.selectedId);
     if (unselectedIdx !== -1) {
       console.warn('[DirectOrder] Blocked: Item at index', unselectedIdx, 'has no selectedId');
-      toast({ 
-        title: 'Item Selection Missing', 
-        description: `Item #${unselectedIdx + 1} (${parsedData.items[unselectedIdx].name}) has no match selected.`, 
-        variant: 'destructive' 
+      toast({
+        title: 'Item Selection Missing',
+        description: `Item #${unselectedIdx + 1} (${parsedData.items[unselectedIdx].name}) has no match selected.`,
+        variant: 'destructive'
       });
       submittingRef.current = false;
       return;
@@ -479,10 +497,10 @@ const DirectOrders = () => {
     // Enforce batch selection if the batch system is enabled and active batches cover this time window
     if (batchSystemEnabled && type === 'fastfood' && batches.length > 0 && !selectedBatchId) {
       console.log('[DirectOrder] Blocked: Batch Selection Required');
-      toast({ 
-        title: 'Batch Selection Required', 
-        description: 'An active batch must be selected to place a fast food order during batch operating hours.', 
-        variant: 'destructive' 
+      toast({
+        title: 'Batch Selection Required',
+        description: 'An active batch must be selected to place a fast food order during batch operating hours.',
+        variant: 'destructive'
       });
       submittingRef.current = false;
       return;
@@ -511,7 +529,7 @@ const DirectOrders = () => {
 
       console.log('[DirectOrder] Sending confirm payload:', payload);
       const { data } = await orderApi.confirmDirect(payload);
-      
+
       if (data.success) {
         setOrderResult(data);
         setStep('success');
@@ -533,8 +551,8 @@ const DirectOrders = () => {
     setApplyingPromo(true);
     setPromoError('');
     try {
-      const res = await api.post('/promo-codes/apply', { 
-        code: promoCodeInput.trim().toUpperCase(), 
+      const res = await api.post('/promo-codes/apply', {
+        code: promoCodeInput.trim().toUpperCase(),
         orderType: type, // 'fastfood' or 'product'
         customerPhone: parsedData.customerPhone,
         customerEmail: parsedData.customerEmail
@@ -582,24 +600,24 @@ const DirectOrders = () => {
 
     let totalFee = 0;
     const items = parsedData?.items || [];
-    
+
     if (type === 'fastfood') {
       const quantities = {};
       const baseFees = {};
-      
+
       items.forEach(item => {
         const selectedMatch = item.matches?.find(m => m.id === item.selectedId);
         if (!selectedMatch) return;
-        
+
         const sellerId = selectedMatch.sellerId || 'unknown';
         const qty = item.quantity || 1;
         quantities[sellerId] = (quantities[sellerId] || 0) + qty;
-        
+
         if (baseFees[sellerId] === undefined) {
           baseFees[sellerId] = parseFloat(selectedMatch.deliveryFee || 0);
         }
       });
-      
+
       for (const sellerId in quantities) {
         const qty = quantities[sellerId];
         const baseFee = baseFees[sellerId] || 0;
@@ -613,13 +631,13 @@ const DirectOrders = () => {
         if (!selectedMatch) return;
         baseTotal += parseFloat(selectedMatch.deliveryFee || 0) * (item.quantity || 1);
       });
-      
+
       if (baseTotal === 0 && routeFees?.seller_to_customer?.fee !== undefined) {
         return parseFloat(routeFees.seller_to_customer.fee);
       }
       totalFee = baseTotal;
     }
-    
+
     return totalFee;
   };
 
@@ -627,23 +645,23 @@ const DirectOrders = () => {
     if (!appliedPromo) return 0;
     let promoProductIds = appliedPromo.applicableProductIds || [];
     if (typeof promoProductIds === 'string') {
-      try { promoProductIds = JSON.parse(promoProductIds); } catch(e) { promoProductIds = []; }
+      try { promoProductIds = JSON.parse(promoProductIds); } catch (e) { promoProductIds = []; }
     }
     if (Array.isArray(promoProductIds) && promoProductIds.length > 0) {
       return (parsedData?.items || []).reduce((sum, item) => {
         const selectedMatch = item.matches?.find(m => m.id === item.selectedId);
         if (!selectedMatch) return sum;
-        
+
         const price = parseFloat(selectedMatch.price || 0);
         const typePrefixId = `${item.type || type}_${selectedMatch.id}`;
-        
-        const isApplicable = promoProductIds.some(promoId => 
-          promoId === String(selectedMatch.id) || 
-          promoId === typePrefixId || 
-          promoId.startsWith(typePrefixId + ':') || 
+
+        const isApplicable = promoProductIds.some(promoId =>
+          promoId === String(selectedMatch.id) ||
+          promoId === typePrefixId ||
+          promoId.startsWith(typePrefixId + ':') ||
           promoId.startsWith(String(selectedMatch.id) + ':')
         );
-        
+
         return sum + (isApplicable ? price * (item.quantity || 1) : 0);
       }, 0);
     }
@@ -663,7 +681,7 @@ const DirectOrders = () => {
   const finalTotal = Math.max(0, subtotal + deliveryFee - discountAmount);
 
   const allFilteredOrders = orders.filter(o =>
-    !searchTerm || 
+    !searchTerm ||
     o.orderNumber?.toLowerCase().includes(searchTerm.toLowerCase()) ||
     o.customerPhone?.includes(searchTerm) ||
     o.customerName?.toLowerCase().includes(searchTerm.toLowerCase()) ||
@@ -673,19 +691,19 @@ const DirectOrders = () => {
     (o.marketer?.name || '').toLowerCase().includes(searchTerm.toLowerCase())
   );
 
-  const adminPlacedOrders = allFilteredOrders.filter(o => 
-    o.marketerId === null || 
+  const adminPlacedOrders = allFilteredOrders.filter(o =>
+    o.marketerId === null ||
     (o.marketer?.role && ['admin', 'superadmin', 'super_admin'].includes(o.marketer.role)) ||
     (o.marketer?.roles && o.marketer.roles.some(r => ['admin', 'superadmin', 'super_admin'].includes(r)))
   );
-  
-  const marketerPlacedOrders = allFilteredOrders.filter(o => 
-    o.marketerId !== null && 
+
+  const marketerPlacedOrders = allFilteredOrders.filter(o =>
+    o.marketerId !== null &&
     !(o.marketer?.role && ['admin', 'superadmin', 'super_admin'].includes(o.marketer.role)) &&
     !(o.marketer?.roles && o.marketer.roles.some(r => ['admin', 'superadmin', 'super_admin'].includes(r)))
   );
 
-  const displayOrders = isAdmin 
+  const displayOrders = isAdmin
     ? (manageSubTab === 'admin' ? adminPlacedOrders : marketerPlacedOrders)
     : allFilteredOrders;
 
@@ -758,7 +776,7 @@ const DirectOrders = () => {
             <div className="space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-300">
               {/* Header with Back Button */}
               <div className="flex items-center justify-between">
-                <button 
+                <button
                   onClick={() => setStep('input')}
                   className="px-4 py-2 bg-gray-100 text-gray-600 rounded-xl font-bold text-xs hover:bg-gray-200 transition-all flex items-center gap-2"
                 >
@@ -841,9 +859,8 @@ const DirectOrders = () => {
                       setAddressError(false);
                       setParsedData({ ...parsedData, deliveryAddress: e.target.value });
                     }}
-                    className={`w-full text-sm font-bold bg-gray-50 border rounded-lg px-3 py-2 h-[42px] resize-none outline-none focus:bg-white transition-all ${
-                      addressError ? 'border-red-400 ring-2 ring-red-400/20 bg-red-50' : 'border-gray-200'
-                    }`}
+                    className={`w-full text-sm font-bold bg-gray-50 border rounded-lg px-3 py-2 h-[42px] resize-none outline-none focus:bg-white transition-all ${addressError ? 'border-red-400 ring-2 ring-red-400/20 bg-red-50' : 'border-gray-200'
+                      }`}
                     placeholder="Type delivery address here (required)"
                   />
                   {addressError && (
@@ -867,7 +884,7 @@ const DirectOrders = () => {
                     </span>
                   )}
                 </div>
-                
+
                 <div className="flex gap-2">
                   <input
                     type="text"
@@ -905,7 +922,7 @@ const DirectOrders = () => {
                     <AlertCircle className="w-3 h-3" /> {promoError}
                   </p>
                 )}
-                
+
                 {appliedPromo && (
                   <div className="bg-green-50/50 border border-green-100 rounded-xl p-3.5 text-xs text-green-800 space-y-1">
                     <p className="font-bold">🎉 Promo Code Applied: <span className="font-black text-green-900">{appliedPromo.code}</span></p>
@@ -926,20 +943,18 @@ const DirectOrders = () => {
                       <button
                         key={batch.id}
                         onClick={() => setSelectedBatchId(selectedBatchId === batch.id ? null : batch.id)}
-                        className={`p-4 rounded-xl border-2 text-left transition-all relative overflow-hidden ${
-                          selectedBatchId === batch.id
+                        className={`p-4 rounded-xl border-2 text-left transition-all relative overflow-hidden ${selectedBatchId === batch.id
                             ? 'border-orange-500 bg-orange-50 ring-4 ring-orange-500/10 shadow-md'
                             : 'border-gray-100 bg-gray-50 hover:border-orange-200 hover:bg-orange-50/30'
-                        }`}
+                          }`}
                       >
                         {selectedBatchId === batch.id && (
                           <div className="absolute top-0 right-0 p-1.5 bg-orange-500 text-white rounded-bl-xl shadow-lg">
                             <CheckCircle2 className="w-3 h-3" />
                           </div>
                         )}
-                        <p className={`text-sm font-black uppercase tracking-tight ${
-                          selectedBatchId === batch.id ? 'text-orange-700' : 'text-gray-800'
-                        }`}>{batch.name}</p>
+                        <p className={`text-sm font-black uppercase tracking-tight ${selectedBatchId === batch.id ? 'text-orange-700' : 'text-gray-800'
+                          }`}>{batch.name}</p>
                         <div className="flex items-center gap-2 mt-1">
                           <Clock className="w-3 h-3 text-gray-400" />
                           <span className="text-[11px] font-bold text-gray-500">{batch.startTime} – {batch.endTime}</span>
@@ -964,7 +979,7 @@ const DirectOrders = () => {
               <div className="space-y-4">
                 <div className="flex items-center justify-between px-1">
                   <h3 className="text-xs font-black text-gray-400 uppercase tracking-widest">Order Items</h3>
-                  <button 
+                  <button
                     onClick={() => {
                       setParsedData({ ...parsedData, items: [...(parsedData?.items || []), { name: '', quantity: 1, matches: [], selectedId: null }] });
                     }}
@@ -989,7 +1004,7 @@ const DirectOrders = () => {
                         <span className="text-[10px] font-black text-blue-600 bg-blue-50 px-3 py-1 rounded-full uppercase tracking-widest">
                           Item #{idx + 1}
                         </span>
-                        <button 
+                        <button
                           onClick={() => {
                             const newItems = parsedData.items.filter((_, i) => i !== idx);
                             setParsedData({ ...parsedData, items: newItems });
@@ -1014,7 +1029,7 @@ const DirectOrders = () => {
                             className="flex-1 text-sm font-bold bg-gray-50 border border-gray-100 rounded-2xl px-4 py-3 focus:bg-white focus:ring-2 focus:ring-blue-500/20 transition-all outline-none"
                             placeholder="e.g. Bhajia"
                           />
-                          <button 
+                          <button
                             onClick={() => handleRefreshMatches(idx)}
                             className="p-3 bg-blue-600 text-white rounded-2xl hover:bg-blue-700 shadow-lg shadow-blue-600/20 transition-all"
                             title="Search for matches"
@@ -1031,7 +1046,7 @@ const DirectOrders = () => {
                           </h4>
                           <div className="flex items-center gap-2">
                             <span className="text-[10px] font-bold text-gray-400 uppercase">Qty:</span>
-                            <input 
+                            <input
                               type="number"
                               min="1"
                               value={item.quantity}
@@ -1065,7 +1080,7 @@ const DirectOrders = () => {
                               <p className={`text-sm font-black uppercase tracking-tight leading-tight ${item.selectedId === match.id ? (match.isOpen === false ? 'text-red-700' : 'text-blue-700') : 'text-gray-900'}`}>{match.name}</p>
                               <div className="flex items-center justify-between mt-1.5">
                                 <p className="text-xs font-bold text-gray-500 flex items-center gap-1">
-                                  <span className="text-[10px] text-gray-300">PRICE:</span> 
+                                  <span className="text-[10px] text-gray-300">PRICE:</span>
                                   KES {match.price?.toLocaleString()}
                                 </p>
                                 {match.isOpen === false && (
@@ -1102,7 +1117,7 @@ const DirectOrders = () => {
                     <p className="text-2xl font-black tracking-tight">{(parsedData?.items || []).length} Items Selected</p>
                     <p className="text-xs text-gray-400 font-medium mt-1">Customer: <span className="text-white font-bold">{parsedData?.customerName || parsedData?.customerPhone || '—'}</span></p>
                   </div>
-                  
+
                   {/* Price Breakdown */}
                   {subtotal > 0 && (
                     <div className="border-t border-gray-800 pt-3 space-y-1.5 text-xs text-gray-400 max-w-xs mx-auto lg:mx-0">
@@ -1131,7 +1146,7 @@ const DirectOrders = () => {
                     </div>
                   )}
                 </div>
-                
+
                 <div className="flex items-center gap-4 relative z-10 w-full lg:w-auto shrink-0">
                   <button onClick={reset} className="flex-1 lg:flex-none px-8 py-4 text-sm font-black text-gray-400 hover:text-white transition-all uppercase tracking-widest">Cancel</button>
                   <button
@@ -1234,10 +1249,10 @@ const DirectOrders = () => {
             <div className="space-y-3">
               <p className="text-xs text-gray-400 font-bold px-1">{displayOrders.length} order{displayOrders.length !== 1 ? 's' : ''} found</p>
               {displayOrders.map(order => (
-                <OrderRow 
-                  key={order.id} 
-                  order={order} 
-                  showMarketer={isAdmin && manageSubTab === 'marketers'} 
+                <OrderRow
+                  key={order.id}
+                  order={order}
+                  showMarketer={isAdmin && manageSubTab === 'marketers'}
                 />
               ))}
             </div>

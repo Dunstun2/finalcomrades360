@@ -3,13 +3,53 @@ const loyaltyService = require('../services/LoyaltyPointsService');
 
 class LoyaltyController {
   /**
+   * Public: Get loyalty points redemption configuration for checkout display
+   * GET /api/loyalty/config
+   */
+  async getConfig(req, res) {
+    try {
+      const config = await LoyaltyPointsConfig.findOne({
+        where: { key: 'redemption_rate', isActive: true }
+      });
+
+      if (!config) {
+        return res.json({
+          success: true,
+          data: {
+            key: 'redemption_rate',
+            pointsAmount: 10,
+            kesAmount: 1,
+            value: 10,
+            description: 'Default conversion rate: 10 points = 1 KES'
+          }
+        });
+      }
+
+      res.json({
+        success: true,
+        data: {
+          key: config.key,
+          pointsAmount: config.pointsAmount || 10,
+          kesAmount: config.kesAmount || 1,
+          value: config.value,
+          description: config.description,
+          category: config.category
+        }
+      });
+    } catch (error) {
+      console.error('[loyaltyController.getConfig] Error:', error);
+      res.status(500).json({ success: false, error: 'Failed to fetch loyalty config' });
+    }
+  }
+
+  /**
    * Customer: Get their loyalty points summary
    * GET /api/loyalty/my-summary
    */
   async getMyLoyaltySummary(req, res) {
     try {
       const userId = req.user.id;
-      
+
       if (!userId) {
         return res.status(401).json({ success: false, message: 'Authentication required' });
       }
@@ -73,7 +113,7 @@ class LoyaltyController {
       }
 
       const user = await User.findByPk(userId, { attributes: ['loyaltyPoints'] });
-      const redemptionRate = await loyaltyService.getConfig('redemption_rate');
+      const redemptionConfig = await LoyaltyPointsConfig.findOne({ where: { key: 'redemption_rate' } });
       const maxRedemption = await loyaltyService.getConfig('max_points_redemption_per_order');
 
       const pointsRequested = parseInt(points);
@@ -81,30 +121,45 @@ class LoyaltyController {
       if (pointsRequested > user.loyaltyPoints) {
         return res.json({
           success: false,
-          error: 'Insufficient points',
-          availablePoints: user.loyaltyPoints,
-          requestedPoints: pointsRequested
+          data: {
+            error: 'Insufficient points',
+            availablePoints: user.loyaltyPoints,
+            requestedPoints: pointsRequested
+          }
         });
       }
 
-      const discountAmount = (pointsRequested / redemptionRate) * 100;
+      // Calculate discount using new pointsAmount/kesAmount ratio
+      let discountAmount = 0;
+      if (redemptionConfig && redemptionConfig.pointsAmount && redemptionConfig.kesAmount) {
+        discountAmount = (pointsRequested / redemptionConfig.pointsAmount) * redemptionConfig.kesAmount;
+      } else {
+        // Fallback to old calculation
+        const redemptionRate = redemptionConfig ? Number(redemptionConfig.value) : 10;
+        discountAmount = (pointsRequested / redemptionRate) * 100;
+      }
 
       if (discountAmount > maxRedemption) {
+        const adjustedPoints = (maxRedemption / (redemptionConfig?.kesAmount || 100)) * (redemptionConfig?.pointsAmount || 10);
         return res.json({
           success: true,
-          warning: 'Exceeds max redemption per order',
-          requestedDiscount: Number(discountAmount.toFixed(2)),
-          maxAllowedDiscount: maxRedemption,
-          adjustedPoints: (maxRedemption / 100) * redemptionRate
+          data: {
+            warning: 'Exceeds max redemption per order',
+            requestedDiscount: Number(discountAmount.toFixed(2)),
+            maxAllowedDiscount: maxRedemption,
+            adjustedPoints: Math.floor(adjustedPoints)
+          }
         });
       }
 
       res.json({
         success: true,
-        pointsToRedeem: pointsRequested,
-        discountAmount: Number(discountAmount.toFixed(2)),
-        availablePoints: user.loyaltyPoints,
-        remainingPoints: user.loyaltyPoints - pointsRequested
+        data: {
+          pointsToRedeem: pointsRequested,
+          discountAmount: Number(discountAmount.toFixed(2)),
+          availablePoints: user.loyaltyPoints,
+          remainingPoints: user.loyaltyPoints - pointsRequested
+        }
       });
     } catch (err) {
       console.error('[loyaltyController.getRedemptionPreview] Error:', err);
@@ -145,7 +200,8 @@ class LoyaltyController {
     try {
       const { userId } = req.params;
 
-      const summary = await loyaltyService.getUserLoyaltySummary(parseInt(userId));
+      // Support search by ID, email, or phone number
+      const summary = await loyaltyService.getUserLoyaltySummaryByIdentifier(userId);
 
       res.json({
         success: true,
@@ -276,11 +332,7 @@ class LoyaltyController {
   async adminUpdateConfig(req, res) {
     try {
       const { key } = req.params;
-      const { value, description } = req.body;
-
-      if (!value || isNaN(value)) {
-        return res.status(400).json({ success: false, message: 'Invalid value' });
-      }
+      const { value, description, pointsAmount, kesAmount } = req.body;
 
       const config = await LoyaltyPointsConfig.findOne({ where: { key } });
 
@@ -288,10 +340,38 @@ class LoyaltyController {
         return res.status(404).json({ success: false, message: 'Config key not found' });
       }
 
-      await config.update({
-        value: parseFloat(value),
-        description: description || config.description
-      });
+      const updateData = {};
+
+      // For redemption_rate, handle pointsAmount and kesAmount
+      if (key === 'redemption_rate') {
+        if (pointsAmount !== undefined && kesAmount !== undefined) {
+          if (!pointsAmount || !kesAmount || isNaN(pointsAmount) || isNaN(kesAmount)) {
+            return res.status(400).json({ success: false, message: 'Invalid pointsAmount or kesAmount' });
+          }
+          updateData.pointsAmount = parseInt(pointsAmount);
+          updateData.kesAmount = parseFloat(kesAmount);
+          // Also calculate and set value for backward compatibility
+          updateData.value = parseFloat((parseFloat(kesAmount) / parseInt(pointsAmount)) * 100);
+          // Update description to reflect new ratio
+          updateData.description = `${parseInt(pointsAmount)} points = ${parseFloat(kesAmount)} KES discount`;
+        } else if (value !== undefined) {
+          if (isNaN(value)) {
+            return res.status(400).json({ success: false, message: 'Invalid value' });
+          }
+          updateData.value = parseFloat(value);
+        }
+      } else {
+        // For other configs, require value
+        if (value === undefined || isNaN(value)) {
+          return res.status(400).json({ success: false, message: 'Invalid value' });
+        }
+        updateData.value = parseFloat(value);
+        if (description !== undefined) {
+          updateData.description = description;
+        }
+      }
+
+      await config.update(updateData);
 
       res.json({
         success: true,
@@ -300,6 +380,96 @@ class LoyaltyController {
       });
     } catch (err) {
       console.error('[loyaltyController.adminUpdateConfig] Error:', err);
+      res.status(500).json({ success: false, error: err.message });
+    }
+  }
+
+  /**
+   * Admin: Get all customers with loyalty data (paginated)
+   * GET /api/admin/loyalty/customers?limit=50&offset=0&search=&sort=
+   */
+  async adminGetAllCustomers(req, res) {
+    try {
+      const {
+        limit = 50,
+        offset = 0,
+        search = '',
+        sort = 'cumulative',
+        minPoints,
+        maxPoints,
+        minEarned,
+        maxEarned,
+        minRedeemed,
+        maxRedeemed,
+        memberSince,
+        memberUntil,
+        nameSearch,
+        emailSearch,
+        phoneSearch
+      } = req.query;
+
+      console.log('[adminGetAllCustomers] raw query:', JSON.stringify(req.query));
+
+      const customers = await loyaltyService.getAllCustomers({
+        limit: parseInt(limit),
+        offset: parseInt(offset),
+        search: search || null,
+        sort: sort || 'cumulative',
+        minPoints: minPoints !== undefined && minPoints !== '' ? parseFloat(minPoints) : undefined,
+        maxPoints: maxPoints !== undefined && maxPoints !== '' ? parseFloat(maxPoints) : undefined,
+        minEarned: minEarned !== undefined && minEarned !== '' ? parseFloat(minEarned) : undefined,
+        maxEarned: maxEarned !== undefined && maxEarned !== '' ? parseFloat(maxEarned) : undefined,
+        minRedeemed: minRedeemed !== undefined && minRedeemed !== '' ? parseFloat(minRedeemed) : undefined,
+        maxRedeemed: maxRedeemed !== undefined && maxRedeemed !== '' ? parseFloat(maxRedeemed) : undefined,
+        memberSince: memberSince || null,
+        memberUntil: memberUntil || null,
+        nameSearch: nameSearch || null,
+        emailSearch: emailSearch || null,
+        phoneSearch: phoneSearch || null
+      });
+
+      res.json({
+        success: true,
+        data: customers
+      });
+    } catch (err) {
+      console.error('[loyaltyController.adminGetAllCustomers] Error:', err);
+      res.status(500).json({ success: false, error: err.message });
+    }
+  }
+
+  /**
+   * Customer: Convert loyalty points to wallet balance
+   * POST /api/loyalty/convert-to-wallet
+   */
+  async convertPointsToWallet(req, res) {
+    try {
+      const userId = req.user.id;
+      const { points } = req.body;
+
+      if (!userId) {
+        return res.status(401).json({ success: false, message: 'Authentication required' });
+      }
+
+      if (!points || points <= 0) {
+        return res.status(400).json({ success: false, message: 'Invalid points amount' });
+      }
+
+      const result = await loyaltyService.convertPointsToWallet({
+        userId: parseInt(userId),
+        points: parseInt(points)
+      });
+
+      if (!result.success) {
+        return res.status(400).json({ success: false, error: result.error });
+      }
+
+      res.json({
+        success: true,
+        data: result
+      });
+    } catch (err) {
+      console.error('[loyaltyController.convertPointsToWallet] Error:', err);
       res.status(500).json({ success: false, error: err.message });
     }
   }

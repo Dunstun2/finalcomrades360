@@ -19,6 +19,7 @@ const GuestVoucherLookup = () => {
   const [phone, setPhone] = useState(user?.phone || '');
   const [loading, setLoading] = useState(false);
   const [voucher, setVoucher] = useState(null);
+  const [matchingVouchers, setMatchingVouchers] = useState([]);
   const [error, setError] = useState('');
   const [copied, setCopied] = useState(false);
   const [claiming, setClaiming] = useState(false);
@@ -29,21 +30,30 @@ const GuestVoucherLookup = () => {
     setError('');
     setClaimSuccess('');
     setVoucher(null);
+    setMatchingVouchers([]);
 
-    if (!code.trim() || !phone.trim()) {
-      setError('Please enter both your voucher code and phone number.');
+    const trimmedCode = code.trim().toUpperCase();
+    const trimmedPhone = phone.trim();
+
+    if (!trimmedCode && !trimmedPhone) {
+      setError('Please enter either your voucher code or your phone number.');
       return;
     }
 
     setLoading(true);
     try {
-      const res = await voucherApi.lookupVoucher({
-        code: code.trim().toUpperCase(),
-        phone: phone.trim()
-      });
+      const payload = {};
+      if (trimmedCode) payload.code = trimmedCode;
+      if (trimmedPhone) payload.phone = trimmedPhone;
+
+      const res = await voucherApi.lookupVoucher(payload);
 
       if (res.data?.success && res.data?.data) {
-        setVoucher(res.data.data);
+        const list = Array.isArray(res.data.vouchers) && res.data.vouchers.length > 0
+          ? res.data.vouchers
+          : [res.data.data];
+        setMatchingVouchers(list);
+        setVoucher(list[0]);
       } else {
         setError(res.data?.message || 'Voucher not found.');
       }
@@ -98,13 +108,16 @@ const GuestVoucherLookup = () => {
         {/* Lookup Form */}
         <div className="p-6 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
           <form onSubmit={handleLookup} className="space-y-4">
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Enter <span className="font-semibold text-slate-700 dark:text-slate-200">either</span> your voucher code <span className="font-semibold text-slate-700 dark:text-slate-200">or</span> your phone number — you don&apos;t need both.
+            </p>
+
             <div>
               <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                Voucher Code *
+                Voucher Code <span className="font-normal text-slate-400">(optional if phone entered)</span>
               </label>
               <input
                 type="text"
-                required
                 placeholder="e.g. COM-7K9A-4M2P"
                 value={code}
                 onChange={(e) => setCode(e.target.value)}
@@ -112,13 +125,18 @@ const GuestVoucherLookup = () => {
               />
             </div>
 
+            <div className="flex items-center gap-3">
+              <div className="h-px flex-1 bg-slate-200 dark:bg-slate-800" />
+              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">OR</span>
+              <div className="h-px flex-1 bg-slate-200 dark:bg-slate-800" />
+            </div>
+
             <div>
               <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                Phone Number (Buyer or Recipient) *
+                Phone Number (Buyer or Recipient) <span className="font-normal text-slate-400">(optional if code entered)</span>
               </label>
               <input
                 type="tel"
-                required
                 placeholder="0712345678"
                 value={phone}
                 onChange={(e) => setPhone(e.target.value)}
@@ -144,8 +162,46 @@ const GuestVoucherLookup = () => {
           </form>
         </div>
 
+        {/* Multiple matches selector (when searching by phone) */}
+        {matchingVouchers.length > 1 && (
+          <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm space-y-2.5">
+            <p className="text-xs font-bold text-slate-700 dark:text-slate-300">
+              Found {matchingVouchers.length} vouchers matching this phone number:
+            </p>
+            <div className="flex flex-wrap gap-2">
+              {matchingVouchers.map(v => {
+                const isPending = v.paymentStatus !== 'completed' && v.paymentVerificationStatus === 'pending';
+                const isSelected = voucher?.code === v.code;
+                return (
+                  <button
+                    key={v.code}
+                    type="button"
+                    onClick={() => { setVoucher(v); setClaimSuccess(''); }}
+                    className={`px-3 py-2 rounded-xl text-xs font-mono font-bold border transition-all flex items-center gap-2 ${
+                      isSelected
+                        ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
+                        : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-emerald-400'
+                    }`}
+                  >
+                    <span>{v.code}</span>
+                    <span className={`text-[10px] font-sans px-1.5 py-0.5 rounded ${
+                      isPending
+                        ? (isSelected ? 'bg-amber-300 text-slate-900' : 'bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-300')
+                        : (isSelected ? 'bg-white/20 text-white' : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/50 dark:text-emerald-300')
+                    }`}>
+                      {isPending ? 'Pending' : `KES ${Number(v.currentBalance).toLocaleString()}`}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
         {/* Voucher Result Display */}
-        {voucher && (
+        {voucher && (() => {
+          const isPendingVerification = voucher.paymentStatus !== 'completed' && voucher.paymentVerificationStatus === 'pending';
+          return (
           <div className="space-y-6 animate-fadeIn">
             
             {/* Voucher Card */}
@@ -154,7 +210,9 @@ const GuestVoucherLookup = () => {
 
               <div className="flex justify-between items-start mb-4">
                 <div>
-                  <span className="text-[10px] tracking-widest uppercase opacity-75">Verified Voucher</span>
+                  <span className="text-[10px] tracking-widest uppercase opacity-75">
+                    {isPendingVerification ? 'Pending Payment Verification' : 'Verified Voucher'}
+                  </span>
                   <div className="flex items-center gap-2 mt-0.5">
                     <span className="font-mono text-xl font-extrabold text-emerald-300">{voucher.code}</span>
                     <button
@@ -172,14 +230,24 @@ const GuestVoucherLookup = () => {
                     {voucher.applicableScope?.toUpperCase() || 'ALL STORE'}
                   </span>
                   <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                    isPendingVerification ? 'bg-amber-400 text-slate-900' :
                     voucher.status === 'active' ? 'bg-emerald-400 text-slate-900' :
                     voucher.status === 'partially_redeemed' ? 'bg-amber-400 text-slate-900' :
                     'bg-slate-300 text-slate-900'
                   }`}>
-                    {voucher.status.replace('_', ' ').toUpperCase()}
+                    {isPendingVerification ? 'PENDING VERIFICATION' : voucher.status.replace('_', ' ').toUpperCase()}
                   </span>
                 </div>
               </div>
+
+              {isPendingVerification && (
+                <div className="mb-4 p-3 rounded-xl bg-amber-400/20 border border-amber-300/40 text-amber-100 text-xs flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 flex-shrink-0 mt-0.5 text-amber-300" />
+                  <span>
+                    Your payment screenshot has been submitted and is awaiting admin verification. Your voucher will be activated within 24 hours and you&apos;ll be notified once ready.
+                  </span>
+                </div>
+              )}
 
               {/* Balances */}
               <div className="grid grid-cols-2 gap-4 my-4 p-4 rounded-2xl bg-black/30 backdrop-blur-md border border-white/10">
@@ -216,18 +284,21 @@ const GuestVoucherLookup = () => {
                 {(() => {
                   const isExpired = voucher.expiresAt && new Date(voucher.expiresAt) < new Date();
                   const isRedeemable =
+                    !isPendingVerification &&
                     Number(voucher.currentBalance) > 0 &&
                     !isExpired &&
                     !['fully_redeemed', 'expired', 'revoked'].includes(voucher.status);
 
                   if (!isRedeemable) {
                     return (
-                      <span className="px-3 py-1.5 rounded-xl bg-white/10 text-slate-300 font-semibold">
-                        {isExpired || voucher.status === 'expired'
-                          ? 'Expired'
-                          : voucher.status === 'revoked'
-                            ? 'Revoked'
-                            : 'Fully Redeemed'}
+                      <span className={`px-3 py-1.5 rounded-xl font-semibold ${isPendingVerification ? 'bg-amber-400/20 text-amber-200' : 'bg-white/10 text-slate-300'}`}>
+                        {isPendingVerification
+                          ? 'Awaiting Activation'
+                          : isExpired || voucher.status === 'expired'
+                            ? 'Expired'
+                            : voucher.status === 'revoked'
+                              ? 'Revoked'
+                              : 'Fully Redeemed'}
                       </span>
                     );
                   }
@@ -300,7 +371,7 @@ const GuestVoucherLookup = () => {
             </div>
 
             {/* Claim to user account banner if logged in */}
-            {user && (
+            {user && !isPendingVerification && (
               <div className="p-4 rounded-2xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-500/20 flex items-center justify-between gap-4">
                 <div className="space-y-0.5">
                   <p className="text-xs font-bold text-emerald-900 dark:text-emerald-100">
@@ -406,7 +477,8 @@ const GuestVoucherLookup = () => {
             </div>
 
           </div>
-        )}
+          );
+        })()}
 
         {/* Back Link */}
         <div className="text-center">

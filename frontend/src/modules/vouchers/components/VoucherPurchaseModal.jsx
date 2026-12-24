@@ -92,11 +92,10 @@ const VoucherPurchaseModal = ({ pkg, isOpen, onClose, initialIsGift = false }) =
       setBuyerEmail(user.email || '');
 
       // Fetch wallet balance
-      api.get('/finance/wallet')
+      api.get('/wallet')
         .then(res => {
-          if (res.data?.success && res.data?.data) {
-            setWalletBalance(res.data.data.balance || 0);
-          }
+          const bal = res.data?.balance ?? res.data?.data?.balance ?? 0;
+          setWalletBalance(Number(bal) || 0);
         })
         .catch(() => { });
     }

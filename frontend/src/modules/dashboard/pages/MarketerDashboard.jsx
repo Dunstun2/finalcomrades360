@@ -2051,8 +2051,8 @@ const MarketerDashboard = () => {
                       )}
                       <div>
                         <p className="text-xs text-gray-500 uppercase font-medium">Payment</p>
-                        <span className={`mt-1 inline-flex items-center px-2.5 py-1 rounded-lg text-xs font-bold uppercase ${selectedOrder.paymentConfirmed ? 'bg-green-100 text-green-700' : 'bg-amber-100 text-amber-700'}`}>
-                          {selectedOrder.paymentConfirmed ? 'Confirmed' : 'Pending'}
+                        <span className={`mt-1 inline-flex items-center px-2.5 py-1 rounded-lg text-xs font-bold uppercase ${(selectedOrder.paymentConfirmed || selectedOrder.paymentMethod === 'wallet' || selectedOrder.paymentMethod === 'loyalty_points') ? 'bg-green-100 text-green-700' : 'bg-amber-100 text-amber-700'}`}>
+                          {(selectedOrder.paymentConfirmed || selectedOrder.paymentMethod === 'wallet' || selectedOrder.paymentMethod === 'loyalty_points') ? 'Confirmed' : 'Pending'}
                         </span>
                       </div>
                       <div>

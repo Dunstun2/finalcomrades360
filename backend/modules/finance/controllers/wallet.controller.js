@@ -1,5 +1,196 @@
 const { User, Wallet, Transaction, PlatformConfig, sequelize, Subscription, Plan, Benefit, Feature } = require('../../../database/models.registry');
 const { calculateWithdrawalFee, getUserRoleBalances, transferEarningsToCustomerWallet } = require('../../../utils/walletHelpers');
+const { createNotification } = require('../../../utils/notificationHelpers');
+
+// Admin endpoints for withdrawal management
+const getAdminWithdrawals = async (req, res) => {
+  try {
+    const { status = 'pending', role, limit = 50, offset = 0 } = req.query;
+
+    const where = { type: 'debit', status: status };
+    if (role) where.walletType = role;
+
+    const { count, rows } = await Transaction.findAndCountAll({
+      where,
+      include: [{ model: User, as: 'user', attributes: ['id', 'name', 'email', 'phone'] }],
+      order: [['createdAt', 'DESC']],
+      limit: parseInt(limit),
+      offset: parseInt(offset)
+    });
+
+    const formatted = rows.map(tx => {
+      let meta = {};
+      try { meta = JSON.parse(tx.metadata || '{}'); } catch (e) { }
+
+      return {
+        id: tx.id,
+        userId: tx.userId,
+        userName: tx.user?.name || 'Unknown',
+        userEmail: tx.user?.email,
+        userPhone: tx.user?.phone,
+        amount: tx.amount,
+        fee: tx.fee || 0,
+        netAmount: (tx.amount - (tx.fee || 0)),
+        status: tx.status,
+        description: tx.description,
+        note: tx.note,
+        walletType: tx.walletType,
+        paymentMethod: meta.method || 'unknown',
+        paymentDetails: meta.details,
+        isExpress: meta.isExpress || false,
+        createdAt: tx.createdAt,
+        metadata: meta
+      };
+    });
+
+    res.json({
+      success: true,
+      total: count,
+      limit: parseInt(limit),
+      offset: parseInt(offset),
+      data: formatted
+    });
+  } catch (error) {
+    console.error('[getAdminWithdrawals] Error:', error);
+    res.status(500).json({ error: 'Failed to fetch withdrawals' });
+  }
+};
+
+const approveWithdrawal = async (req, res) => {
+  const { txId } = req.params;
+  const { note, confirmationReference } = req.body;
+
+  const t = await sequelize.transaction();
+  try {
+    const tx = await Transaction.findByPk(txId, { transaction: t, lock: t.LOCK.UPDATE });
+    if (!tx || tx.status !== 'pending') {
+      await t.rollback();
+      return res.status(400).json({ error: 'Transaction not found or not pending' });
+    }
+
+    const user = await User.findByPk(tx.userId);
+
+    await tx.update({
+      status: 'completed',
+      description: tx.description + ' (APPROVED)',
+      note: `${tx.note || ''} | Admin note: ${note || ''} | Ref: ${confirmationReference || 'N/A'}`
+    }, { transaction: t });
+
+    await t.commit();
+
+    // Notify customer about approval
+    try {
+      await createNotification(
+        tx.userId,
+        '✅ Withdrawal Approved',
+        `Your withdrawal request of KES ${tx.amount.toFixed(2)} has been approved. Net amount KES ${(tx.amount - (tx.fee || 0)).toFixed(2)} will be processed shortly.`,
+        'success'
+      );
+    } catch (notifyErr) {
+      console.error('Error notifying user of approval:', notifyErr.message);
+    }
+
+    res.json({
+      success: true,
+      message: 'Withdrawal approved successfully',
+      transactionId: txId
+    });
+  } catch (error) {
+    await t.rollback();
+    console.error('[approveWithdrawal] Error:', error);
+    res.status(500).json({ error: 'Failed to approve withdrawal' });
+  }
+};
+
+const rejectWithdrawal = async (req, res) => {
+  const { txId } = req.params;
+  const { reason } = req.body;
+
+  const t = await sequelize.transaction();
+  try {
+    const tx = await Transaction.findByPk(txId, { transaction: t, lock: t.LOCK.UPDATE });
+    if (!tx || tx.status !== 'pending') {
+      await t.rollback();
+      return res.status(400).json({ error: 'Transaction not found or not pending' });
+    }
+
+    const user = await User.findByPk(tx.userId);
+
+    // Refund the amount back to wallet
+    let wallet = await Wallet.findOne({ where: { userId: tx.userId }, transaction: t, lock: t.LOCK.UPDATE });
+    if (!wallet) {
+      wallet = await Wallet.create({ userId: tx.userId, balance: 0 }, { transaction: t });
+    }
+
+    await wallet.increment({ balance: tx.amount }, { transaction: t });
+
+    // Update withdrawal transaction status
+    await tx.update({
+      status: 'cancelled',
+      description: tx.description + ' (REJECTED)',
+      note: `Rejection reason: ${reason || 'No reason provided'} | Original note: ${tx.note || ''}`
+    }, { transaction: t });
+
+    // Create refund transaction record
+    await Transaction.create({
+      userId: tx.userId,
+      amount: tx.amount,
+      type: 'credit',
+      status: 'completed',
+      description: `Refund: Withdrawal rejection for ${tx.description}`,
+      note: `Refunded KES ${tx.amount} due to withdrawal rejection: ${reason || 'No reason provided'}`,
+      walletType: tx.walletType
+    }, { transaction: t });
+
+    await t.commit();
+
+    // Notify customer about rejection
+    try {
+      await createNotification(
+        tx.userId,
+        '❌ Withdrawal Rejected',
+        `Your withdrawal request of KES ${tx.amount.toFixed(2)} has been rejected and the amount has been refunded to your wallet. Reason: ${reason || 'Contact support for details'}`,
+        'error'
+      );
+    } catch (notifyErr) {
+      console.error('Error notifying user of rejection:', notifyErr.message);
+    }
+
+    res.json({
+      success: true,
+      message: 'Withdrawal rejected and amount refunded',
+      transactionId: txId
+    });
+  } catch (error) {
+    await t.rollback();
+    console.error('[rejectWithdrawal] Error:', error);
+    res.status(500).json({ error: 'Failed to reject withdrawal' });
+  }
+};
+
+const getAdminWithdrawalStats = async (req, res) => {
+  try {
+    const stats = {
+      pending: await Transaction.count({ where: { type: 'debit', status: 'pending' } }),
+      completed: await Transaction.count({ where: { type: 'debit', status: 'completed' } }),
+      cancelled: await Transaction.count({ where: { type: 'debit', status: 'cancelled' } }),
+      totalPendingAmount: 0,
+      avgProcessingTime: 0
+    };
+
+    const pendingTxs = await Transaction.findAll({
+      where: { type: 'debit', status: 'pending' },
+      attributes: ['amount']
+    });
+
+    stats.totalPendingAmount = pendingTxs.reduce((sum, tx) => sum + (tx.amount || 0), 0);
+
+    res.json({ success: true, data: stats });
+  } catch (error) {
+    console.error('[getAdminWithdrawalStats] Error:', error);
+    res.status(500).json({ error: 'Failed to fetch stats' });
+  }
+};
 
 const getWallet = async (req, res) => {
   try {
@@ -82,8 +273,8 @@ const creditWallet = async (req, res) => {
   const t = await sequelize.transaction();
   try {
     const userId = req.user.id;
-    let wallet = await Wallet.findOne({ 
-      where: { userId }, 
+    let wallet = await Wallet.findOne({
+      where: { userId },
       transaction: t,
       lock: t.LOCK.UPDATE
     });
@@ -93,7 +284,7 @@ const creditWallet = async (req, res) => {
     }
 
     await wallet.increment({ balance: amount }, { transaction: t });
-    
+
     await Transaction.create({
       userId,
       amount,
@@ -104,9 +295,22 @@ const creditWallet = async (req, res) => {
     }, { transaction: t });
 
     await t.commit();
-    
+
     // Refresh wallet to get new balance
     await wallet.reload();
+
+    // Notify customer
+    try {
+      await createNotification(
+        userId,
+        '💰 Wallet Credited',
+        `KES ${amount.toFixed(2)} has been added to your wallet. ${note || 'Balance updated.'}`,
+        'success'
+      );
+    } catch (notifyErr) {
+      console.error('Error sending credit notification:', notifyErr.message);
+    }
+
     res.json({ message: "Wallet credited", balance: wallet.balance });
   } catch (error) {
     await t.rollback();
@@ -133,15 +337,15 @@ const withdraw = async (req, res) => {
       await t.rollback();
       return res.status(404).json({ error: "User not found" });
     }
-    
+
     if (user.isDeactivated || user.isSuspended) {
       await t.rollback();
       return res.status(403).json({ error: "Your account is suspended. Withdrawals are disabled." });
     }
 
     // 1. Get Wallet with LOCK
-    let wallet = await Wallet.findOne({ 
-      where: { userId }, 
+    let wallet = await Wallet.findOne({
+      where: { userId },
       transaction: t,
       lock: t.LOCK.UPDATE
     });
@@ -158,7 +362,7 @@ const withdraw = async (req, res) => {
     // 2. Load Finance Settings
     let financeSettings = {};
     try {
-      const configRecord = await PlatformConfig.findOne({ 
+      const configRecord = await PlatformConfig.findOne({
         where: { key: 'finance_settings' },
         transaction: t
       });
@@ -173,13 +377,13 @@ const withdraw = async (req, res) => {
 
     // 3. Validate Minimum Payout Threshold
     const thresholds = financeSettings.minPayout || {};
-    const minAmount = isCustomerWalletTransfer ? 10 : (thresholds[userRole] || 500); 
+    const minAmount = isCustomerWalletTransfer ? 10 : (thresholds[userRole] || 500);
     if (amount < minAmount) {
       await t.rollback();
-      return res.status(400).json({ 
-        error: isCustomerWalletTransfer 
-          ? 'Minimum transfer to Customer Wallet is KES 10' 
-          : `Minimum withdrawal amount for ${userRole.replace('_', ' ')} is KES ${minAmount}` 
+      return res.status(400).json({
+        error: isCustomerWalletTransfer
+          ? 'Minimum transfer to Customer Wallet is KES 10'
+          : `Minimum withdrawal amount for ${userRole.replace('_', ' ')} is KES ${minAmount}`
       });
     }
 
@@ -220,7 +424,7 @@ const withdraw = async (req, res) => {
     // 5.8 Handle Instant Transfer to Customer Wallet (0 fee, instant confirmation)
     if (isCustomerWalletTransfer) {
       const roleNameFormatted = userRole.replace('_', ' ').replace(/\b\w/g, c => c.toUpperCase());
-      
+
       // 1. Debit from source earner role
       const tx = await Transaction.create({
         userId,
@@ -305,6 +509,41 @@ const withdraw = async (req, res) => {
 
     await t.commit();
 
+    // Notify customer about withdrawal request
+    try {
+      const paymentMethodLabel = paymentMethod === 'bank' ? 'Bank Transfer' : 'M-Pesa';
+      await createNotification(
+        userId,
+        '📤 Withdrawal Request Submitted',
+        `Your ${paymentMethodLabel} withdrawal request for KES ${amount.toFixed(2)} has been received. ${fee > 0 ? `Fee: KES ${fee.toFixed(2)}. Net amount: KES ${netAmount.toFixed(2)}.` : 'No fees.'} We'll process this shortly.`,
+        'info'
+      );
+    } catch (notifyErr) {
+      console.error('Error sending withdrawal notification to customer:', notifyErr.message);
+    }
+
+    // Notify admins about new withdrawal request
+    try {
+      const admins = await User.findAll({
+        where: { role: ['admin', 'super_admin'] },
+        attributes: ['id', 'name']
+      });
+
+      const paymentMethodLabel = paymentMethod === 'bank' ? 'Bank Transfer' : 'M-Pesa';
+      const userRoleLabel = userRole.charAt(0).toUpperCase() + userRole.slice(1).replace('_', ' ');
+
+      for (const admin of admins) {
+        await createNotification(
+          admin.id,
+          '🔔 New Withdrawal Request',
+          `${user.name} (${userRoleLabel}) submitted a ${paymentMethodLabel} withdrawal: KES ${amount.toFixed(2)} | Fee: KES ${fee.toFixed(2)} | Net: KES ${netAmount.toFixed(2)}`,
+          'warning'
+        );
+      }
+    } catch (adminNotifyErr) {
+      console.error('Error sending withdrawal notification to admins:', adminNotifyErr.message);
+    }
+
     res.json({
       success: true,
       message: "Withdrawal request submitted successfully",
@@ -322,39 +561,39 @@ const withdraw = async (req, res) => {
 };
 
 const withdrawFunds = async (req, res) => {
-    const { amount } = req.body;
-    const userId = req.user.id;
+  const { amount } = req.body;
+  const userId = req.user.id;
 
-    const t = await sequelize.transaction();
-    try {
-        const wallet = await Wallet.findOne({ 
-          where: { userId }, 
-          transaction: t,
-          lock: t.LOCK.UPDATE
-        });
-        
-        if (!wallet || wallet.balance < amount) {
-            await t.rollback();
-            return res.status(400).json({ message: 'Insufficient balance' });
-        }
+  const t = await sequelize.transaction();
+  try {
+    const wallet = await Wallet.findOne({
+      where: { userId },
+      transaction: t,
+      lock: t.LOCK.UPDATE
+    });
 
-        await wallet.decrement({ balance: amount }, { transaction: t });
-
-        await Transaction.create({
-            userId,
-            amount,
-            type: 'debit',
-            status: 'completed',
-            description: 'Withdrawal',
-            walletType: 'customer'
-        }, { transaction: t });
-
-        await t.commit();
-        res.json({ message: 'Withdrawal successful', balance: wallet.balance - amount });
-    } catch (error) {
-        await t.rollback();
-        res.status(500).json({ message: 'Error processing withdrawal' });
+    if (!wallet || wallet.balance < amount) {
+      await t.rollback();
+      return res.status(400).json({ message: 'Insufficient balance' });
     }
+
+    await wallet.decrement({ balance: amount }, { transaction: t });
+
+    await Transaction.create({
+      userId,
+      amount,
+      type: 'debit',
+      status: 'completed',
+      description: 'Withdrawal',
+      walletType: 'customer'
+    }, { transaction: t });
+
+    await t.commit();
+    res.json({ message: 'Withdrawal successful', balance: wallet.balance - amount });
+  } catch (error) {
+    await t.rollback();
+    res.status(500).json({ message: 'Error processing withdrawal' });
+  }
 };
 
 const buyAirtime = async (req, res) => {
@@ -364,8 +603,8 @@ const buyAirtime = async (req, res) => {
   const t = await sequelize.transaction();
   try {
     const userId = req.user.id;
-    const wallet = await Wallet.findOne({ 
-      where: { userId }, 
+    const wallet = await Wallet.findOne({
+      where: { userId },
       transaction: t,
       lock: t.LOCK.UPDATE
     });
@@ -376,7 +615,7 @@ const buyAirtime = async (req, res) => {
     }
 
     await wallet.decrement({ balance: amount }, { transaction: t });
-    
+
     await Transaction.create({
       userId,
       amount,
@@ -395,31 +634,31 @@ const buyAirtime = async (req, res) => {
 };
 
 const handlePendingBalance = async (userId, amount) => {
-    const t = await sequelize.transaction();
-    try {
-        const wallet = await Wallet.findOne({ 
-          where: { userId }, 
-          transaction: t,
-          lock: t.LOCK.UPDATE 
-        });
-        if (!wallet || wallet.pendingBalance < amount) {
-            throw new Error('Insufficient pending balance');
-        }
-        await wallet.decrement({ pendingBalance: amount }, { transaction: t });
-        await t.commit();
-    } catch (error) {
-        await t.rollback();
-        throw error;
+  const t = await sequelize.transaction();
+  try {
+    const wallet = await Wallet.findOne({
+      where: { userId },
+      transaction: t,
+      lock: t.LOCK.UPDATE
+    });
+    if (!wallet || wallet.pendingBalance < amount) {
+      throw new Error('Insufficient pending balance');
     }
+    await wallet.decrement({ pendingBalance: amount }, { transaction: t });
+    await t.commit();
+  } catch (error) {
+    await t.rollback();
+    throw error;
+  }
 };
 
 const validatePayoutThreshold = async (role, amount) => {
-    const config = await PlatformConfig.findOne({ where: { key: 'finance_settings' } });
-    const thresholds = config ? JSON.parse(config.value).minPayout || {} : {};
-    const minAmount = thresholds[role] || 0;
-    if (amount < minAmount) {
-        throw new Error(`Minimum payout for ${role} is ${minAmount}`);
-    }
+  const config = await PlatformConfig.findOne({ where: { key: 'finance_settings' } });
+  const thresholds = config ? JSON.parse(config.value).minPayout || {} : {};
+  const minAmount = thresholds[role] || 0;
+  if (amount < minAmount) {
+    throw new Error(`Minimum payout for ${role} is ${minAmount}`);
+  }
 };
 
 // ─────────────────────────────────────────────
@@ -483,10 +722,11 @@ const requestDeposit = async (req, res) => {
 
 /**
  * Admin confirms a pending deposit — credits the customer's wallet balance.
+ * Accepts optional overrideAmount if the proof shows a different amount than requested.
  */
 const confirmDeposit = async (req, res) => {
   const { txId } = req.params;
-  const { note } = req.body;
+  const { note, overrideAmount } = req.body;
 
   const t = await sequelize.transaction();
   try {
@@ -500,7 +740,13 @@ const confirmDeposit = async (req, res) => {
       return res.status(400).json({ error: `Cannot confirm — transaction is already "${tx.status}"` });
     }
 
-    const { userId, amount } = tx;
+    const { userId } = tx;
+    // Use admin-adjusted amount if provided, otherwise use original requested amount
+    const creditAmount = overrideAmount && parseFloat(overrideAmount) > 0
+      ? parseFloat(overrideAmount)
+      : parseFloat(tx.amount);
+
+    const wasAdjusted = creditAmount !== parseFloat(tx.amount);
 
     // Credit the actual balance
     let wallet = await Wallet.findOne({ where: { userId }, transaction: t, lock: t.LOCK.UPDATE });
@@ -508,20 +754,40 @@ const confirmDeposit = async (req, res) => {
       wallet = await Wallet.create({ userId, balance: 0, pendingBalance: 0, successBalance: 0 }, { transaction: t });
     }
 
-    await wallet.increment({ balance: amount }, { transaction: t });
+    await wallet.increment({ balance: creditAmount }, { transaction: t });
+
+    const adjustedNote = wasAdjusted
+      ? `Amount adjusted by admin from KES ${tx.amount} to KES ${creditAmount}${note ? ` | Note: ${note}` : ''}`
+      : (note ? `${tx.note || ''} | Admin note: ${note}` : tx.note);
 
     await tx.update({
+      amount: creditAmount,
       status: 'completed',
-      description: tx.description + ' (Confirmed)',
-      note: note ? `${tx.note || ''} | Admin note: ${note}` : tx.note
+      description: tx.description + (wasAdjusted ? ` (Confirmed — amount adjusted to KES ${creditAmount})` : ' (Confirmed)'),
+      note: adjustedNote
     }, { transaction: t });
 
     await t.commit();
     await wallet.reload();
 
+    // Notify customer
+    try {
+      await createNotification(
+        userId,
+        '✅ Deposit Confirmed',
+        `Your deposit of KES ${creditAmount.toFixed(2)} has been verified and credited to your wallet!${wasAdjusted ? ' (Amount was adjusted by admin based on proof.)' : ''}`,
+        'success'
+      );
+    } catch (notifyErr) {
+      console.error('Error sending deposit confirmation notification:', notifyErr.message);
+    }
+
     res.json({
       success: true,
-      message: `Deposit of KES ${amount} confirmed and credited to user ${userId}`,
+      message: `Deposit of KES ${creditAmount} confirmed and credited to user ${userId}`,
+      originalAmount: tx.amount,
+      creditedAmount: creditAmount,
+      wasAdjusted,
       newBalance: wallet.balance
     });
   } catch (error) {
@@ -553,11 +819,98 @@ const rejectDeposit = async (req, res) => {
     }, { transaction: t });
 
     await t.commit();
+
+    // Notify customer about deposit rejection
+    try {
+      await createNotification(
+        tx.userId,
+        '❌ Deposit Request Rejected',
+        `Your deposit request for KES ${tx.amount.toFixed(2)} has been rejected. ${reason ? `Reason: ${reason}` : 'Please contact support if you have questions.'}`,
+        'error'
+      );
+    } catch (notifyErr) {
+      console.error('Error sending deposit rejection notification:', notifyErr.message);
+    }
+
     res.json({ success: true, message: 'Deposit request rejected' });
   } catch (error) {
     await t.rollback();
     console.error('[rejectDeposit] Error:', error);
     res.status(500).json({ error: 'Failed to reject deposit' });
+  }
+};
+
+/**
+ * Admin: Get deposit history (completed + cancelled), with optional filters.
+ */
+const getDepositHistory = async (req, res) => {
+  try {
+    const { status, search, limit = 50, offset = 0 } = req.query;
+
+    const where = { type: 'credit', walletType: 'customer' };
+
+    // Status filter — if none provided, return everything that isn't pending_deposit
+    if (status && status !== 'all') {
+      where.status = status;
+    } else {
+      const { Op } = require('sequelize');
+      where.status = { [Op.in]: ['completed', 'cancelled'] };
+    }
+
+    const includeClause = [{
+      model: User,
+      as: 'user',
+      attributes: ['id', 'name', 'email', 'phone'],
+      ...(search ? {
+        where: {
+          [require('sequelize').Op.or]: [
+            { name: { [require('sequelize').Op.like]: `%${search}%` } },
+            { email: { [require('sequelize').Op.like]: `%${search}%` } },
+            { phone: { [require('sequelize').Op.like]: `%${search}%` } }
+          ]
+        },
+        required: true
+      } : {})
+    }];
+
+    const { count, rows } = await Transaction.findAndCountAll({
+      where,
+      include: includeClause,
+      order: [['createdAt', 'DESC']],
+      limit: parseInt(limit),
+      offset: parseInt(offset)
+    });
+
+    res.json({
+      success: true,
+      total: count,
+      limit: parseInt(limit),
+      offset: parseInt(offset),
+      data: rows.map(tx => {
+        let meta = {};
+        try { meta = JSON.parse(tx.metadata || '{}'); } catch (e) { }
+        return {
+          id: tx.id,
+          userId: tx.userId,
+          userName: tx.user?.name || 'Unknown',
+          userEmail: tx.user?.email,
+          userPhone: tx.user?.phone,
+          amount: tx.amount,
+          status: tx.status,
+          description: tx.description,
+          note: tx.note,
+          paymentMethod: meta.paymentMethod,
+          paymentReference: meta.paymentReference,
+          paymentProofUrl: meta.paymentProofUrl,
+          requestedAt: meta.requestedAt || tx.createdAt,
+          createdAt: tx.createdAt,
+          updatedAt: tx.updatedAt
+        };
+      })
+    });
+  } catch (error) {
+    console.error('[getDepositHistory] Error:', error);
+    res.status(500).json({ error: 'Failed to fetch deposit history' });
   }
 };
 
@@ -574,7 +927,7 @@ const getPendingDeposits = async (req, res) => {
 
     res.json(deposits.map(tx => {
       let meta = {};
-      try { meta = JSON.parse(tx.metadata || '{}'); } catch (e) {}
+      try { meta = JSON.parse(tx.metadata || '{}'); } catch (e) { }
       return {
         id: tx.id,
         userId: tx.userId,
@@ -629,5 +982,10 @@ module.exports = {
   confirmDeposit,
   rejectDeposit,
   getPendingDeposits,
-  convertEarnings
+  getDepositHistory,
+  convertEarnings,
+  getAdminWithdrawals,
+  approveWithdrawal,
+  rejectWithdrawal,
+  getAdminWithdrawalStats
 };

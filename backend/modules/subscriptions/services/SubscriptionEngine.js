@@ -1,4 +1,4 @@
-﻿const { Subscription, Plan, SubscriptionInvoice, SubscriptionEvent, MealSchedule, sequelize } = require('../../../database/models.registry');
+const { Subscription, Plan, SubscriptionInvoice, SubscriptionEvent, MealSchedule, sequelize } = require('../../../database/models.registry');
 const BillingService = require('./BillingService');
 const SellerSubscriptionService = require('./SellerSubscriptionService');
 const subscriptionEventBus = require('../events/subscriptionEvents');
@@ -46,11 +46,22 @@ class SubscriptionEngine {
     const {
       planId, customSchedule, billingCycle = 'weekly',
       guestName, guestEmail, guestPhone, guestDeliveryAddress,
-      paymentProofUrl, paymentMethod, paymentSubType
+      paymentProofUrl, paymentMethod, paymentSubType,
+      allowPendingStkPush = false
     } = payload;
 
     const isGuest = !userId;
     const isCustomMeal = !planId && customSchedule && customSchedule.length > 0;
+    const cleanProofUrl = typeof paymentProofUrl === 'string' ? paymentProofUrl.trim() : '';
+    const isInternalStkToken = allowPendingStkPush && cleanProofUrl === 'pending_stk_push';
+    const isManualOrPrepay = Boolean(
+      (paymentMethod && /prepay|mpesa|airtel|bank/i.test(String(paymentMethod))) ||
+      (paymentSubType && /prepay|mpesa|airtel|bank/i.test(String(paymentSubType)))
+    );
+    const isExplicitWallet = !isGuest && (
+      String(paymentMethod || '').toLowerCase() === 'wallet' ||
+      String(paymentSubType || '').toLowerCase() === 'wallet'
+    );
 
     if (!planId && !isCustomMeal) {
       throw new Error('Either planId or a customSchedule with food items is required');
@@ -134,6 +145,25 @@ class SubscriptionEngine {
       price = await this.calculateCustomPrice(customSchedule);
       cycleDays = billingCycle === 'monthly' ? 30 : (billingCycle === 'daily' ? 1 : 7);
       scheduleToCreate = customSchedule;
+    }
+
+    // Require valid payment proof upfront before creating any subscription records:
+    // - Guests have no internal wallet, so paid guest subscriptions always require proof (or internal STK flow)
+    // - Registered users choosing manual/prepay methods (not wallet) also require proof
+    if (price > 0) {
+      if (isGuest && !cleanProofUrl) {
+        throw new Error('Payment proof screenshot is required to subscribe as a guest.');
+      }
+      if (!isGuest && isManualOrPrepay && !isExplicitWallet && !cleanProofUrl) {
+        throw new Error('Payment proof screenshot is required for manual/prepay subscription payments.');
+      }
+      if (cleanProofUrl) {
+        const validExtensions = /\.(jpg|jpeg|png|webp|pdf)$/i;
+        const pathWithoutQuery = cleanProofUrl.split('?')[0].split('#')[0];
+        if (!isInternalStkToken && !validExtensions.test(pathWithoutQuery)) {
+          throw new Error('Invalid payment proof format. Must be an uploaded image (JPG, PNG, WEBP) or PDF receipt document.');
+        }
+      }
     }
 
     const now = new Date();
@@ -265,16 +295,9 @@ class SubscriptionEngine {
       }, { transaction: t });
 
       if (isGuest) {
-        // For guests: if they already uploaded a payment proof at subscribe time,
-        // create an Order immediately so it appears in the admin payment verification queue.
-        if (paymentProofUrl && price > 0) {
-          const validExtensions = /\.(jpg|jpeg|png|webp|pdf)$/i;
-          const isInternalToken = paymentProofUrl === 'pending_stk_push';
-          const cleanUrl = String(paymentProofUrl).split('?')[0].split('#')[0];
-          if (!isInternalToken && !validExtensions.test(cleanUrl)) {
-            throw new Error('Invalid payment proof format. Must be an uploaded image (JPG, PNG, WEBP) or PDF receipt document.');
-          }
-
+        // For guests: paid subscriptions require payment proof and create an Order immediately
+        // so they appear in the admin payment verification queue.
+        if (cleanProofUrl && price > 0) {
           let resolvedSubType = paymentSubType || 'mpesa_prepay';
           if (resolvedSubType === 'mpesa') resolvedSubType = 'mpesa_prepay';
           else if (resolvedSubType === 'airtel_money') resolvedSubType = 'airtel_money_prepay';
@@ -292,7 +315,7 @@ class SubscriptionEngine {
             paymentSubType: resolvedSubType,
             paymentConfirmed: false,
             items: 1,
-            paymentProofUrl,
+            paymentProofUrl: cleanProofUrl,
             needsPaymentVerification: true,
             paymentVerificationStatus: 'pending',
             guestData: { name: guestName, phone: guestPhone, email: guestEmail || null }
@@ -300,24 +323,23 @@ class SubscriptionEngine {
 
           invoice.status = 'pending_verification';
           await invoice.save({ transaction: t });
+        } else if (price <= 0) {
+          invoice.status = 'paid';
+          invoice.paidAt = now;
+          invoice.paymentReference = `FREE-${Date.now()}`;
+          await invoice.save({ transaction: t });
+          sub.status = 'Active';
+          await sub.save({ transaction: t });
         }
 
-        console.log(`[Guest Subscription] Created for ${guestName} (${guestPhone}). Token: ${sub.guestManageToken}${paymentProofUrl ? ' — payment proof submitted, order created for admin review' : ''}`);
+        console.log(`[Guest Subscription] Created for ${guestName} (${guestPhone}). Token: ${sub.guestManageToken}${cleanProofUrl ? ' — payment proof submitted, order created for admin review' : ''}`);
         // TODO: trigger M-Pesa STK push to guestPhone for ${price}
 
       } else {
         // Registered user: for prepay subscriptions with payment verification
         // Check if this is a prepay with payment proof (manual verification)
 
-        if (paymentProofUrl && price > 0) {
-          // Validate payment proof URL/path format to prevent arbitrary or malicious strings
-          const validExtensions = /\.(jpg|jpeg|png|webp|pdf)$/i;
-          const isInternalToken = paymentProofUrl === 'pending_stk_push';
-          const cleanUrl = String(paymentProofUrl).split('?')[0].split('#')[0];
-          if (!isInternalToken && !validExtensions.test(cleanUrl)) {
-            throw new Error('Invalid payment proof format. Must be an uploaded image (JPG, PNG, WEBP) or PDF receipt document.');
-          }
-
+        if (cleanProofUrl && price > 0) {
           // Create an order for payment verification instead of charging wallet immediately
           const { Order, User } = require('../../../database/models.registry');
 
@@ -355,7 +377,7 @@ class SubscriptionEngine {
             paymentSubType: resolvedSubType,
             paymentConfirmed: false,
             items: 1,
-            paymentProofUrl: paymentProofUrl,
+            paymentProofUrl: cleanProofUrl,
             needsPaymentVerification: true,
             paymentVerificationStatus: 'pending',
             guestData: customerData // Store user info for admin visibility
@@ -447,7 +469,7 @@ class SubscriptionEngine {
         subscription: sub,
         guestManageToken: isGuest ? sub.guestManageToken : null,
         customPrice: isCustomMeal ? price : null,
-        needsPaymentVerification: paymentProofUrl && price > 0 && !isGuest
+        needsPaymentVerification: Boolean(cleanProofUrl && price > 0)
       };
     });
 
@@ -467,7 +489,7 @@ class SubscriptionEngine {
     }
 
     // Real-time alert to admins for new payment verification submissions (Gap #7)
-    if (paymentProofUrl && price > 0) {
+    if (cleanProofUrl && price > 0) {
       (async () => {
         try {
           const { User } = require('../../../database/models.registry');

@@ -169,6 +169,7 @@ const adminMenuItems = [
     roles: ['admin', 'superadmin', 'super_admin', 'finance_manager'],
     children: [
       { name: 'Finance Dashboard', path: '/dashboard/finance/dashboard', icon: <FaTachometerAlt className="mr-2" /> },
+      { name: 'Customer Deposit Requests', path: '/dashboard/finance/deposit-requests', icon: <FaMoneyBill className="mr-2" /> },
       { name: 'Commissions', path: '/dashboard/finance/commissions', icon: <FaHandshake className="mr-2" /> },
       { name: 'Referrals', path: '/dashboard/finance/referrals', icon: <FaAward className="mr-2" /> },
       { name: 'Financial Reports', path: '/dashboard/finance/reports', icon: <FaChartLine className="mr-2" /> },
@@ -234,6 +235,12 @@ const adminMenuItems = [
     name: 'Subscriptions',
     path: '/dashboard/subscriptions',
     icon: <FaClipboardList className="mr-3" />,
+    roles: ['admin', 'superadmin', 'super_admin'],
+  },
+  {
+    name: 'Loyalty Points',
+    path: '/dashboard/loyalty',
+    icon: <FaAward className="mr-3" />,
     roles: ['admin', 'superadmin', 'super_admin'],
   },
   {
@@ -343,6 +350,12 @@ const customerMenuItems = [
     name: 'Wallet',
     path: '/customer/wallet',
     icon: <FaMoneyBill className="mr-3" />,
+    roles: ['customer']
+  },
+  {
+    name: 'Loyalty Points',
+    path: '/customer/loyalty-points',
+    icon: <FaAward className="mr-3" />,
     roles: ['customer']
   },
   {

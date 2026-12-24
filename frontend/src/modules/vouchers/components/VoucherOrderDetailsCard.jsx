@@ -162,7 +162,7 @@ const VoucherOrderDetailsCard = ({ order, fallbackOrderNumber, fallbackOrderId, 
   const pStationName = order.PickupStation?.name || order.pickStation || 'Station pending';
   const pStationLoc = order.PickupStation?.location || order.PickupStation?.address;
 
-  const paymentSettled = Boolean(order.paymentConfirmed) || (
+  const paymentSettled = Boolean(order.paymentConfirmed) || order.paymentMethod === 'wallet' || order.paymentMethod === 'loyalty_points' || (
     order.paymentType === 'cash_on_delivery' &&
     ['delivered', 'completed'].includes(String(order.status || '').toLowerCase())
   );
@@ -227,12 +227,33 @@ const VoucherOrderDetailsCard = ({ order, fallbackOrderNumber, fallbackOrderId, 
             </div>
 
             <div className="text-right">
-              <p className={`text-sm sm:text-base font-black tracking-tight ${isMealSub ? 'text-emerald-700' : 'text-slate-900 dark:text-white'}`}>
-                {isMealSub ? 'Plan Covered' : formatPrice(orderTotal)}
-              </p>
-              <p className="text-[9px] text-slate-400 font-bold uppercase">
-                {paymentSettled ? 'Balance Due' : 'Payable Total'}
-              </p>
+              {isMealSub ? (
+                <>
+                  <p className="text-sm sm:text-base font-black tracking-tight text-emerald-700">Plan Covered</p>
+                  <p className="text-[9px] text-slate-400 font-bold uppercase">Subscription</p>
+                </>
+              ) : hasVoucher && voucherTotal > 0 ? (
+                <>
+                  <p className="text-sm sm:text-base font-black tracking-tight text-slate-900 dark:text-white">
+                    {formatPrice(Number(orderTotal || 0) + voucherTotal)}
+                  </p>
+                  <p className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400">
+                    🎟️ -{formatPrice(voucherTotal)} •{' '}
+                    <span className={paymentSettled || Number(orderTotal || 0) <= 0 ? 'text-emerald-600' : 'text-orange-600'}>
+                      {paymentSettled || Number(orderTotal || 0) <= 0 ? 'Paid' : `Due: ${formatPrice(orderTotal)}`}
+                    </span>
+                  </p>
+                </>
+              ) : (
+                <>
+                  <p className="text-sm sm:text-base font-black tracking-tight text-slate-900 dark:text-white">
+                    {formatPrice(orderTotal)}
+                  </p>
+                  <p className="text-[9px] text-slate-400 font-bold uppercase">
+                    {paymentSettled ? 'Paid' : 'Payable Total'}
+                  </p>
+                </>
+              )}
             </div>
 
             <button
@@ -433,11 +454,10 @@ const VoucherOrderDetailsCard = ({ order, fallbackOrderNumber, fallbackOrderId, 
 
                   <div className="flex justify-between items-center gap-2 pt-1.5 border-t border-slate-100 dark:border-slate-700">
                     <span className="text-slate-400 font-medium">Payment Status</span>
-                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-tight text-right ${
-                      paymentSettled
+                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-tight text-right ${paymentSettled
                         ? 'bg-emerald-50 text-emerald-600 dark:bg-emerald-950 dark:text-emerald-300'
                         : 'bg-orange-50 text-orange-600 dark:bg-orange-950 dark:text-orange-300'
-                    }`}>
+                      }`}>
                       {paymentSettled
                         ? (hasVoucher && orderTotal > 0 ? 'Fully Paid (Voucher + Prepay)' : hasVoucher ? 'Fully Paid (Voucher)' : 'Paid')
                         : (hasVoucher ? `Partially Paid (Voucher) • ${formatPrice(orderTotal)} Due on Delivery` : 'Pending on Delivery')}
@@ -485,14 +505,6 @@ const VoucherOrderDetailsCard = ({ order, fallbackOrderNumber, fallbackOrderId, 
                 </h4>
                 <div className="space-y-2.5">
                   {items.map((item, idx) => {
-                    const vendorName =
-                      item.Product?.seller?.businessName ||
-                      item.Product?.seller?.name ||
-                      item.FastFood?.vendorDetail?.businessName ||
-                      item.FastFood?.vendorDetail?.name ||
-                      order.seller?.businessName ||
-                      order.seller?.name;
-
                     return (
                       <div
                         key={item.id || idx}
@@ -514,9 +526,8 @@ const VoucherOrderDetailsCard = ({ order, fallbackOrderNumber, fallbackOrderId, 
                               {item.itemLabel || item.name || item.Product?.name || item.FastFood?.name || item.Service?.title || 'Order Item'}
                             </h5>
                             {item.returnStatus && item.returnStatus !== 'none' && (
-                              <span className={`inline-block mt-1 text-[9px] px-2 py-0.5 rounded-full font-black uppercase ${
-                                item.returnStatus === 'rejected' ? 'bg-red-100 text-red-700' : 'bg-orange-100 text-orange-700'
-                              }`}>
+                              <span className={`inline-block mt-1 text-[9px] px-2 py-0.5 rounded-full font-black uppercase ${item.returnStatus === 'rejected' ? 'bg-red-100 text-red-700' : 'bg-orange-100 text-orange-700'
+                                }`}>
                                 {item.returnStatus === 'requested'
                                   ? 'Return Requested'
                                   : item.returnStatus === 'approved'
@@ -529,12 +540,6 @@ const VoucherOrderDetailsCard = ({ order, fallbackOrderNumber, fallbackOrderId, 
                             <p className="text-[10px] text-slate-500 dark:text-slate-400 font-bold uppercase tracking-wider mt-0.5">
                               Qty: {item.quantity}
                             </p>
-                            {vendorName && (
-                              <p className="text-[10px] text-blue-600 dark:text-blue-400 mt-0.5 font-black uppercase tracking-wider flex items-center gap-1">
-                                <FaStore className="text-[10px]" />
-                                <span>{vendorName}</span>
-                              </p>
-                            )}
                           </div>
                         </div>
 
@@ -577,24 +582,37 @@ const VoucherOrderDetailsCard = ({ order, fallbackOrderNumber, fallbackOrderId, 
                         <span>-{formatPrice(discountTotal)}</span>
                       </div>
                     )}
-                    {voucherTotal > 0 && (
-                      <div className="flex justify-between items-center text-emerald-700 dark:text-emerald-300 font-bold bg-emerald-50 dark:bg-emerald-950/40 px-2.5 py-1 rounded-lg">
-                        <span>🎟️ Voucher Paid ({order.voucherCode || 'Voucher Credit'})</span>
-                        <span>-{formatPrice(voucherTotal)}</span>
+                    {voucherTotal > 0 ? (
+                      <>
+                        <div className="flex justify-between items-center pt-2 border-t border-slate-200 dark:border-slate-700 font-bold text-slate-900 dark:text-white">
+                          <span>Order Amount</span>
+                          <span>{formatPrice(Number(orderTotal || 0) + voucherTotal)}</span>
+                        </div>
+                        <div className="flex justify-between items-center text-emerald-700 dark:text-emerald-300 font-bold bg-emerald-50 dark:bg-emerald-950/40 px-2.5 py-1 rounded-lg">
+                          <span>🎟️ Paid by Voucher ({order.voucherCode || 'Voucher Credit'})</span>
+                          <span>-{formatPrice(voucherTotal)}</span>
+                        </div>
+                        <div className="flex justify-between items-center pt-2 border-t border-slate-200 dark:border-slate-700">
+                          <span className="font-semibold text-slate-900 dark:text-white">
+                            {order.paymentConfirmed || Number(orderTotal || 0) <= 0
+                              ? 'Balance Paid'
+                              : 'Balance Due on Delivery'}
+                          </span>
+                          <span className={`font-bold text-base ${order.paymentConfirmed || Number(orderTotal || 0) <= 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-orange-600 dark:text-orange-400'}`}>
+                            {formatPrice(orderTotal)}
+                          </span>
+                        </div>
+                      </>
+                    ) : (
+                      <div className="flex justify-between items-center pt-2 border-t border-slate-200 dark:border-slate-700">
+                        <span className="font-semibold text-slate-900 dark:text-white">
+                          {order.paymentConfirmed ? 'Total Paid' : 'Order Total'}
+                        </span>
+                        <span className="font-bold text-slate-900 dark:text-white text-base">
+                          {formatPrice(orderTotal)}
+                        </span>
                       </div>
                     )}
-                    <div className="flex justify-between items-center pt-2 border-t border-slate-200 dark:border-slate-700">
-                      <span className="font-semibold text-slate-900 dark:text-white">
-                        {order.paymentConfirmed
-                          ? 'Total Paid'
-                          : hasVoucher
-                            ? 'Remaining Balance Due'
-                            : 'Order Total'}
-                      </span>
-                      <span className="font-bold text-slate-900 dark:text-white text-base">
-                        {formatPrice(orderTotal)}
-                      </span>
-                    </div>
                   </div>
                 </div>
               </div>
@@ -602,6 +620,132 @@ const VoucherOrderDetailsCard = ({ order, fallbackOrderNumber, fallbackOrderId, 
           </div>
         </div>
       )}
+    </div>
+  );
+};
+
+/**
+ * Deduplicate all orders linked to a voucher (via redemptions or associatedOrders).
+ */
+export const collectVoucherOrders = (voucher) => {
+  if (!voucher) return [];
+  const entries = [];
+  const seenKeys = new Set();
+
+  const pushEntry = (orderObj, fallbackOrderId = null, fallbackOrderNumber = null, redemptionAmount = null) => {
+    const id = orderObj?.id || fallbackOrderId || null;
+    const num = orderObj?.orderNumber || fallbackOrderNumber || null;
+    const key = id ? `id:${id}` : (num ? `num:${num}` : null);
+    if (!key || seenKeys.has(key)) return;
+    seenKeys.add(key);
+    entries.push({
+      key,
+      order: orderObj || null,
+      fallbackOrderId: id,
+      fallbackOrderNumber: num,
+      redemptionAmount
+    });
+  };
+
+  (voucher.redemptions || []).forEach((r) => {
+    if (r.order || r.orderId || r.orderNumber) {
+      pushEntry(r.order, r.orderId, r.orderNumber, r.amount);
+    }
+  });
+
+  (voucher.associatedOrders || []).forEach((ord) => {
+    pushEntry(ord, ord.id, ord.orderNumber, ord.voucherAmount);
+  });
+
+  return entries;
+};
+
+/**
+ * Shared collapsible voucher expansion panel showing:
+ * 1) Orders that used this voucher (each expandable via VoucherOrderDetailsCard)
+ * 2) Redemption & Audit Ledger
+ */
+export const VoucherExpandedDetails = ({ voucher, user }) => {
+  const orderEntries = collectVoucherOrders(voucher);
+  const redemptions = Array.isArray(voucher?.redemptions) ? voucher.redemptions : [];
+
+  return (
+    <div className="space-y-5">
+      {/* Orders Using This Voucher */}
+      <div className="space-y-2.5">
+        <div className="flex items-center justify-between">
+          <h4 className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
+            <FaBox className="w-3.5 h-3.5 text-emerald-600" />
+            <span>Orders Using This Voucher ({orderEntries.length})</span>
+          </h4>
+          {orderEntries.length > 0 && (
+            <span className="text-[11px] text-slate-400">Click an order to view full details</span>
+          )}
+        </div>
+
+        {orderEntries.length === 0 ? (
+          <p className="text-xs text-slate-400 py-1">No orders have redeemed this voucher yet.</p>
+        ) : (
+          <div className="space-y-2.5">
+            {orderEntries.map((entry) => (
+              <VoucherOrderDetailsCard
+                key={entry.key}
+                order={entry.order}
+                fallbackOrderId={entry.fallbackOrderId}
+                fallbackOrderNumber={entry.fallbackOrderNumber}
+                user={user}
+                defaultExpanded={false}
+              />
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Redemption & Audit Ledger */}
+      <div className="space-y-2.5 pt-3 border-t border-slate-200/70 dark:border-slate-800">
+        <h4 className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider">
+          Redemption & Audit Ledger ({redemptions.length})
+        </h4>
+
+        {redemptions.length === 0 ? (
+          <p className="text-xs text-slate-400">No ledger transactions recorded yet.</p>
+        ) : (
+          <div className="divide-y divide-slate-200/60 dark:divide-slate-800 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800 px-4">
+            {redemptions.map((r, i) => (
+              <div key={r.id || i} className="py-2.5 flex items-center justify-between text-xs gap-4">
+                <div className="space-y-0.5 flex-1 min-w-0">
+                  <span className={`font-semibold capitalize ${r.type === 'purchase' ? 'text-emerald-600' :
+                      r.type === 'refund_restoration' ? 'text-blue-600' :
+                        r.type === 'redemption' ? 'text-rose-600' :
+                          'text-slate-900 dark:text-white'
+                    }`}>
+                    {String(r.type || 'transaction').replace(/_/g, ' ')}
+                  </span>
+                  <div className="text-[11px] text-slate-400 flex items-center gap-1.5 flex-wrap">
+                    {(r.orderNumber || r.orderId) ? (
+                      <span className="font-semibold text-slate-600 dark:text-slate-300">
+                        Order #{r.orderNumber || r.orderId}
+                      </span>
+                    ) : (
+                      <span>{r.notes || `Transaction #${r.id || i + 1}`}</span>
+                    )}
+                    <span>•</span>
+                    <span>{formatDate(r.createdAt)}</span>
+                  </div>
+                </div>
+                <div className="text-right shrink-0">
+                  <span className={`font-bold ${r.type === 'redemption' ? 'text-rose-600' : 'text-emerald-600'}`}>
+                    {r.type === 'redemption' ? '-' : '+'}KES {Number(r.amount || 0).toLocaleString()}
+                  </span>
+                  <p className="text-[11px] text-slate-400">
+                    New Balance: KES {Number(r.newBalance || 0).toLocaleString()}
+                  </p>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
     </div>
   );
 };

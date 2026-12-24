@@ -96,7 +96,17 @@ async function runMigrations() {
 
         if (isDuplicateOrExists) {
           console.warn(`⚠️ Note: ${file} experienced: ${err.message}. Marking as applied.`);
-          await sequelize.query('INSERT IGNORE INTO SequelizeMeta (name) VALUES (:name);', {
+
+          // Use dialect-specific syntax for insert or ignore
+          const dialect = sequelize.getDialect();
+          let insertSQL;
+          if (dialect === 'sqlite') {
+            insertSQL = 'INSERT OR IGNORE INTO SequelizeMeta (name) VALUES (:name);';
+          } else {
+            insertSQL = 'INSERT IGNORE INTO SequelizeMeta (name) VALUES (:name);';
+          }
+
+          await sequelize.query(insertSQL, {
             replacements: { name: file }
           });
           console.log(`✅ Marked as applied: ${file}`);

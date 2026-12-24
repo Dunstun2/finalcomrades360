@@ -3,9 +3,11 @@ import {
   Tag, Plus, Search, Filter, RefreshCw, Edit, Trash2,
   ShieldCheck, AlertCircle, CheckCircle2, Clock, Gift,
   ArrowUpRight, DollarSign, Wallet, FileText, Ban, Calendar, X, Send,
-  FileImage, Eye
+  FileImage, Eye, ChevronDown, ChevronUp
 } from 'lucide-react';
+import { useAuth } from '../../../contexts/AuthContext';
 import voucherApi from '../../vouchers/services/voucherApi';
+import { VoucherExpandedDetails, collectVoucherOrders } from '../../vouchers/components/VoucherOrderDetailsCard';
 
 const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:6000/api';
 const SERVER_BASE = API_BASE.replace('/api', '');
@@ -18,7 +20,9 @@ const getImageUrl = (url) => {
 };
 
 export default function AdminVoucherManagement() {
+  const { user } = useAuth();
   const [activeTab, setActiveTab] = useState('analytics'); // 'analytics', 'packages', 'vouchers', 'issue', 'ledger'
+  const [expandedVoucherId, setExpandedVoucherId] = useState(null);
 
   // Data states
   const [analytics, setAnalytics] = useState(null);
@@ -42,7 +46,20 @@ export default function AdminVoucherManagement() {
   const [revokeModal, setRevokeModal] = useState({ isOpen: false, voucher: null, reason: '' });
   const [restoreModal, setRestoreModal] = useState({ isOpen: false, voucher: null, reason: '' });
   const [verifyModal, setVerifyModal] = useState({ isOpen: false, voucher: null, action: '', reason: '' });
+  const [viewedScreenshots, setViewedScreenshots] = useState(() => new Set());
   const [pendingVerificationCount, setPendingVerificationCount] = useState(0);
+
+  const markScreenshotViewed = (voucherId) => {
+    if (!voucherId) return;
+    setViewedScreenshots(prev => {
+      if (prev.has(voucherId)) return prev;
+      const next = new Set(prev);
+      next.add(voucherId);
+      return next;
+    });
+  };
+
+  const canApproveVoucher = (v) => Boolean(v && v.paymentProofUrl && viewedScreenshots.has(v.id));
 
   // Package Form state
   const [pkgForm, setPkgForm] = useState({
@@ -297,6 +314,14 @@ export default function AdminVoucherManagement() {
 
   const handleApprovePayment = async () => {
     if (!verifyModal.voucher) return;
+    if (!verifyModal.voucher.paymentProofUrl) {
+      showMsg('Cannot approve: no payment screenshot uploaded for this voucher.', 'error');
+      return;
+    }
+    if (!viewedScreenshots.has(verifyModal.voucher.id)) {
+      showMsg('Please open and review the payment screenshot before approving.', 'error');
+      return;
+    }
     try {
       await voucherApi.approveManualPayment(verifyModal.voucher.id);
       showMsg(`✅ Voucher ${verifyModal.voucher.code} approved and activated!`);
@@ -455,23 +480,31 @@ export default function AdminVoucherManagement() {
 
                       {/* Payment Proof */}
                       {v.paymentProofUrl ? (
-                        <div className="flex items-center gap-2 p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-100 dark:border-emerald-900">
-                          <FileImage className="w-4 h-4 text-emerald-600 flex-shrink-0" />
-                          <span className="text-xs text-emerald-700 dark:text-emerald-400 flex-1">Payment screenshot uploaded</span>
+                        <div className={`flex items-center gap-2 p-2.5 rounded-xl border ${viewedScreenshots.has(v.id)
+                          ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800'
+                          : 'bg-amber-50 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800'
+                          }`}>
+                          <FileImage className={`w-4 h-4 flex-shrink-0 ${viewedScreenshots.has(v.id) ? 'text-emerald-600' : 'text-amber-600'}`} />
+                          <span className={`text-xs flex-1 ${viewedScreenshots.has(v.id) ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-800 dark:text-amber-300 font-medium'}`}>
+                            {viewedScreenshots.has(v.id)
+                              ? 'Payment screenshot viewed — ready to approve'
+                              : 'Payment screenshot uploaded — open it first to enable approval'}
+                          </span>
                           <a
                             href={getImageUrl(v.paymentProofUrl)}
                             target="_blank"
                             rel="noopener noreferrer"
+                            onClick={() => markScreenshotViewed(v.id)}
                             className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold transition-colors"
                           >
                             <Eye className="w-3 h-3" />
-                            View Screenshot
+                            {viewedScreenshots.has(v.id) ? 'View Again' : 'View Screenshot'}
                           </a>
                         </div>
                       ) : (
-                        <div className="flex items-center gap-2 p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-100 dark:border-amber-900">
-                          <AlertCircle className="w-4 h-4 text-amber-500 flex-shrink-0" />
-                          <span className="text-xs text-amber-700 dark:text-amber-400">No screenshot uploaded — verify payment manually via M-Pesa statement</span>
+                        <div className="flex items-center gap-2 p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800">
+                          <AlertCircle className="w-4 h-4 text-rose-500 flex-shrink-0" />
+                          <span className="text-xs text-rose-700 dark:text-rose-400">No screenshot uploaded — approval is blocked until payment proof is provided</span>
                         </div>
                       )}
                     </div>
@@ -479,8 +512,24 @@ export default function AdminVoucherManagement() {
                     {/* Action Buttons */}
                     <div className="flex sm:flex-col gap-2 sm:w-36">
                       <button
-                        onClick={() => setVerifyModal({ isOpen: true, voucher: v, action: 'approve', reason: '' })}
-                        className="flex-1 sm:flex-none flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm transition-colors"
+                        disabled={!canApproveVoucher(v)}
+                        onClick={() => {
+                          if (!canApproveVoucher(v)) {
+                            showMsg(
+                              !v.paymentProofUrl
+                                ? 'Cannot approve: no payment screenshot uploaded.'
+                                : 'Please open the payment screenshot first before approving.',
+                              'error'
+                            );
+                            return;
+                          }
+                          setVerifyModal({ isOpen: true, voucher: v, action: 'approve', reason: '' });
+                        }}
+                        title={!v.paymentProofUrl ? 'No payment screenshot uploaded' : !viewedScreenshots.has(v.id) ? 'Open screenshot before approving' : 'Approve & activate voucher'}
+                        className={`flex-1 sm:flex-none flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold shadow-sm transition-colors ${canApproveVoucher(v)
+                          ? 'bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer'
+                          : 'bg-slate-200 dark:bg-slate-800 text-slate-400 dark:text-slate-500 cursor-not-allowed'
+                          }`}
                       >
                         <CheckCircle2 className="w-4 h-4" />
                         Approve
@@ -713,11 +762,32 @@ export default function AdminVoucherManagement() {
                     <td colSpan={8} className="px-4 py-8 text-center text-slate-400">No vouchers matching query.</td>
                   </tr>
                 ) : (
-                  vouchers.map(v => (
-                    <tr key={v.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                  vouchers.map(v => {
+                    const isExpanded = expandedVoucherId === v.id;
+                    const orderCount = collectVoucherOrders(v).length;
+                    return (
+                    <React.Fragment key={v.id}>
+                    <tr
+                      onClick={() => setExpandedVoucherId(prev => prev === v.id ? null : v.id)}
+                      className={`cursor-pointer transition-colors ${isExpanded ? 'bg-emerald-50/40 dark:bg-emerald-950/20' : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'}`}
+                    >
                       <td className="px-4 py-3">
-                        <span className="font-mono font-bold text-slate-900 dark:text-white block">{v.code}</span>
-                        <span className="text-[10px] text-slate-400">{v.paymentMethod?.toUpperCase()}</span>
+                        <div className="flex items-center gap-2">
+                          <span className="text-slate-400">
+                            {isExpanded ? <ChevronUp className="w-3.5 h-3.5 text-emerald-600" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                          </span>
+                          <div>
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="font-mono font-bold text-slate-900 dark:text-white">{v.code}</span>
+                              {orderCount > 0 && (
+                                <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 border border-blue-200/70 dark:border-blue-800">
+                                  {orderCount} {orderCount === 1 ? 'order' : 'orders'}
+                                </span>
+                              )}
+                            </div>
+                            <span className="text-[10px] text-slate-400 block">{v.paymentMethod?.toUpperCase()}</span>
+                          </div>
+                        </div>
                       </td>
                       <td className="px-4 py-3">
                         <span className="font-medium block">{v.isGift && v.recipientName ? v.recipientName : v.buyerName}</span>
@@ -739,7 +809,7 @@ export default function AdminVoucherManagement() {
                       <td className="px-4 py-3 text-[11px] text-slate-500">
                         {v.expiresAt ? new Date(v.expiresAt).toLocaleDateString() : 'Never'}
                       </td>
-                      <td className="px-4 py-3 text-right">
+                      <td className="px-4 py-3 text-right" onClick={(e) => e.stopPropagation()}>
                         <div className="flex items-center justify-end gap-1">
                           <button
                             onClick={() => setAdjustModal({ isOpen: true, voucher: v, newBalance: v.currentBalance, reason: '' })}
@@ -783,7 +853,16 @@ export default function AdminVoucherManagement() {
                         </div>
                       </td>
                     </tr>
-                  ))
+                    {isExpanded && (
+                      <tr className="bg-slate-50/80 dark:bg-slate-900/60">
+                        <td colSpan={8} className="px-4 py-4 border-t border-slate-200 dark:border-slate-800">
+                          <VoucherExpandedDetails voucher={v} user={user} />
+                        </td>
+                      </tr>
+                    )}
+                    </React.Fragment>
+                    );
+                  })
                 )}
               </tbody>
             </table>
@@ -1309,9 +1388,14 @@ export default function AdminVoucherManagement() {
                 {verifyModal.voucher.paymentProofUrl && (
                   <div className="flex justify-between items-center">
                     <span className="text-slate-400">Screenshot</span>
-                    <a href={getImageUrl(verifyModal.voucher.paymentProofUrl)} target="_blank" rel="noopener noreferrer"
-                      className="flex items-center gap-1 text-blue-600 hover:text-blue-700 font-semibold">
-                      <Eye className="w-3 h-3" /> View
+                    <a
+                      href={getImageUrl(verifyModal.voucher.paymentProofUrl)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={() => markScreenshotViewed(verifyModal.voucher.id)}
+                      className="flex items-center gap-1 text-blue-600 hover:text-blue-700 font-semibold"
+                    >
+                      <Eye className="w-3 h-3" /> {viewedScreenshots.has(verifyModal.voucher.id) ? 'Viewed (Open Again)' : 'Open Screenshot'}
                     </a>
                   </div>
                 )}
@@ -1348,9 +1432,10 @@ export default function AdminVoucherManagement() {
                   Cancel
                 </button>
                 <button
+                  disabled={verifyModal.action === 'approve' && !canApproveVoucher(verifyModal.voucher)}
                   onClick={verifyModal.action === 'approve' ? handleApprovePayment : handleRejectPayment}
                   className={`flex-1 py-2.5 rounded-xl font-bold text-xs text-white transition-colors ${verifyModal.action === 'approve'
-                    ? 'bg-emerald-600 hover:bg-emerald-700'
+                    ? (canApproveVoucher(verifyModal.voucher) ? 'bg-emerald-600 hover:bg-emerald-700' : 'bg-slate-300 dark:bg-slate-700 cursor-not-allowed')
                     : 'bg-rose-600 hover:bg-rose-700'
                     }`}
                 >

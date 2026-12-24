@@ -35,6 +35,23 @@ class PaymentMethodController {
       });
 
       const filtered = allEnabled.filter(method => {
+        // For wallet_deposit scope: exclude internal/non-fundable methods
+        const DEPOSIT_EXCLUDED = ['wallet', 'voucher', 'loyalty_points', 'cash_on_delivery'];
+        if (scope === 'wallet_deposit') {
+          if (DEPOSIT_EXCLUDED.includes(method.code)) return false;
+          // Allow if method explicitly supports wallet_deposit or supports marketplace
+          let scopes = [];
+          try {
+            let _s = method.allowedScopes;
+            if (typeof _s === 'string') _s = JSON.parse(_s);
+            if (typeof _s === 'string') _s = JSON.parse(_s);
+            scopes = Array.isArray(_s) ? _s : [];
+          } catch (e) { scopes = []; }
+          // If it has wallet_deposit explicitly, allow. If scopes includes marketplace/fastfood (general), allow.
+          if (scopes.includes('wallet_deposit')) return true;
+          if (scopes.length === 0 || scopes.some(s => ['marketplace', 'fastfood'].includes(s))) return true;
+          return false;
+        }
         // 1. Check Scope
         let scopes = [];
         try {

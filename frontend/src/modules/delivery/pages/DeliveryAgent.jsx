@@ -79,8 +79,8 @@ export default function DeliveryAgent({ user }) {
       <p className="text-xs text-amber-700 bg-amber-50 p-2 rounded border border-amber-100">
         ⚠️ Manual status updates are disabled here for security.
       </p>
-      <a 
-        href="/delivery/orders" 
+      <a
+        href="/delivery/orders"
         className="btn bg-blue-600 text-white text-center py-2 rounded-lg hover:bg-blue-700 transition-colors"
       >
         Go to Delivery Dashboard
@@ -229,7 +229,7 @@ export default function DeliveryAgent({ user }) {
                     <td className="p-2">{o.total?.toFixed(2)}</td>
                     <td className="p-2">{o.status}</td>
                     <td className="p-2">
-                      {o.paymentConfirmed ? (
+                      {(o.paymentConfirmed || o.paymentMethod === 'wallet' || o.paymentMethod === 'loyalty_points') ? (
                         <span className="px-2 py-1 rounded bg-green-100 text-green-700 text-xs">Paid</span>
                       ) : (
                         <span className="px-2 py-1 rounded bg-yellow-100 text-yellow-700 text-xs">Unpaid</span>

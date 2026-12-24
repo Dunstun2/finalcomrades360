@@ -169,7 +169,7 @@ export default function OrderTracking() {
             <div>
               <h4 className="text-sm font-bold text-amber-900">Verify Your Phone Number</h4>
               <p className="text-xs text-amber-700 mt-1 leading-relaxed">
-                Our delivery agent will need to call you at <strong>{order.customerPhone}</strong>. 
+                Our delivery agent will need to call you at <strong>{order.customerPhone}</strong>.
                 Please ensure your phone is reachable to avoid delivery delays.
               </p>
             </div>
@@ -184,9 +184,9 @@ export default function OrderTracking() {
               pickupLocation={tracking.pickup}
               dropoffLocation={tracking.destination}
               agentLocation={tracking.liveTracking}
-              pois={{ 
-                warehouse: tracking.pickup?.lat ? tracking.pickup : null, 
-                pickupStation: tracking.destination?.lat ? tracking.destination : null 
+              pois={{
+                warehouse: tracking.pickup?.lat ? tracking.pickup : null,
+                pickupStation: tracking.destination?.lat ? tracking.destination : null
               }}
             />
           </div>
@@ -207,7 +207,7 @@ export default function OrderTracking() {
                     const tasks = Array.isArray(orderObj?.deliveryTasks) ? orderObj.deliveryTasks : [];
                     const hasAcceptedDeliveryTask = tasks.some(task => ['accepted', 'in_progress'].includes(task.status));
                     const isFastFood = orderObj?.adminRoutingStrategy === 'direct_delivery' || orderObj?.adminRoutingStrategy === 'fastfood_pickup_point' || orderObj?.OrderItems?.some(item => item.fastFoodId || item.FastFood);
-                    
+
                     if (['delivered', 'completed'].includes(s)) return 'Delivered';
                     if (['cancelled', 'failed', 'returned'].includes(s)) return 'Cancelled';
 
@@ -217,7 +217,7 @@ export default function OrderTracking() {
                     if (s === 'order_placed') return 'Order Placed';
                     if (s === 'ready_for_pickup' && orderObj?.deliveryMethod === 'pick_station') return 'Ready for Pickup';
                     if (['at_warehouse', 'en_route_to_warehouse', 'shipped'].includes(s)) return isFastFood ? 'Preparing' : 'Shipped';
-                    
+
                     return 'Processing';
                   };
                   const displayStatus = getCustomerFriendlyStatus(tracking.status, order);
@@ -241,7 +241,7 @@ export default function OrderTracking() {
                   const tasks = Array.isArray(orderObj?.deliveryTasks) ? orderObj.deliveryTasks : [];
                   const hasAcceptedDeliveryTask = tasks.some(task => ['accepted', 'in_progress'].includes(task.status));
                   const isFastFood = orderObj?.adminRoutingStrategy === 'direct_delivery' || orderObj?.adminRoutingStrategy === 'fastfood_pickup_point' || orderObj?.OrderItems?.some(item => item.fastFoodId || item.FastFood);
-                  
+
                   if (['delivered', 'completed'].includes(s)) return 'Delivered';
                   if (['cancelled', 'failed', 'returned'].includes(s)) return 'Cancelled';
 
@@ -251,7 +251,7 @@ export default function OrderTracking() {
                   if (s === 'order_placed') return 'Order Placed';
                   if (s === 'ready_for_pickup' && orderObj?.deliveryMethod === 'pick_station') return 'Ready for Pickup';
                   if (['at_warehouse', 'en_route_to_warehouse', 'shipped'].includes(s)) return isFastFood ? 'Preparing' : 'Shipped';
-                  
+
                   return 'Processing';
                 };
                 const displayStatus = getCustomerFriendlyStatus(tracking.status, order);
@@ -267,11 +267,10 @@ export default function OrderTracking() {
                       />
                       {steps.map((step, i) => (
                         <div key={step} className="flex flex-col items-center gap-1 z-10">
-                          <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold border-2 transition-all ${
-                            i <= idx
+                          <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold border-2 transition-all ${i <= idx
                               ? 'bg-blue-500 border-blue-500 text-white'
                               : 'bg-white border-gray-200 text-gray-300'
-                          }`}>
+                            }`}>
                             {i < idx ? <FaCheckCircle className="h-3 w-3" /> : i + 1}
                           </div>
                           <span className={`text-[9px] font-medium leading-tight text-center max-w-[48px] ${i <= idx ? 'text-blue-600' : 'text-gray-300'}`}>
@@ -335,7 +334,7 @@ export default function OrderTracking() {
                         setHandoverCodeError('');
                         setHandoverCodeSuccess('');
                         try {
-                          const res = await api.post('/handover/confirm', { 
+                          const res = await api.post('/handover/confirm', {
                             code: handoverCodeInput,
                             orderId: parseInt(orderId),
                             handoverType: 'agent_to_customer'
@@ -469,14 +468,14 @@ export default function OrderTracking() {
                   <div className="flex gap-2">
                     {tracking.deliveryAgent.phone && (
                       <>
-                        <a 
+                        <a
                           href={`tel:${tracking.deliveryAgent.phone}`}
                           className="p-2 bg-green-50 text-green-600 rounded-full hover:bg-green-100 transition-colors shadow-sm border border-green-200"
                           title="Call Agent"
                         >
                           <FaPhone className="w-4 h-4" />
                         </a>
-                        <a 
+                        <a
                           href={`https://wa.me/${tracking.deliveryAgent.phone.replace('+', '')}`}
                           target="_blank"
                           rel="noopener noreferrer"
@@ -489,7 +488,7 @@ export default function OrderTracking() {
                     )}
                   </div>
                 </div>
-                
+
                 <div className="space-y-4">
                   <div className="flex items-center gap-3">
                     <div className="w-12 h-12 bg-gray-100 rounded-full flex items-center justify-center text-gray-400">
@@ -510,7 +509,7 @@ export default function OrderTracking() {
                           <span className="text-[10px] font-bold text-blue-600">LIVE</span>
                         </span>
                       </div>
-                      
+
                       <div className="flex items-center gap-3">
                         <div className="w-10 h-10 bg-white rounded-lg flex items-center justify-center shadow-sm">
                           <FaTruck className="text-blue-500 w-5 h-5" />
@@ -625,20 +624,20 @@ export default function OrderTracking() {
                 <h3 className="text-lg font-semibold text-blue-900">Payment Summary</h3>
                 {order.voucherCode && Number(order.voucherAmount) > 0 ? (
                   <div className="space-y-1.5 text-sm">
-                    <div className="flex justify-between text-gray-700">
-                      <span>Original Order Value:</span>
-                      <span className="font-semibold">{((order.total || 0) + (Number(order.voucherAmount) || 0)).toFixed(2)} KES</span>
+                    <div className="flex justify-between text-gray-900 font-bold">
+                      <span>Order Amount:</span>
+                      <span>{(Number(order.total || 0) + Number(order.voucherAmount || 0)).toFixed(2)} KES</span>
                     </div>
                     <div className="flex justify-between text-emerald-700 font-bold bg-emerald-100/60 p-2 rounded">
-                      <span>🎟️ Voucher Paid ({order.voucherCode}):</span>
+                      <span>🎟️ Paid by Voucher ({order.voucherCode}):</span>
                       <span>-{Number(order.voucherAmount).toFixed(2)} KES</span>
                     </div>
-                    <div className="flex justify-between text-blue-900 font-extrabold text-base pt-1 border-t border-blue-200">
-                      <span>{order.paymentConfirmed ? 'Total Paid:' : 'Due on Delivery:'}</span>
-                      <span>{order.total?.toFixed(2)} KES</span>
+                    <div className={`flex justify-between font-extrabold text-base pt-1 border-t border-blue-200 ${(order.paymentConfirmed || order.paymentMethod === 'wallet' || order.paymentMethod === 'loyalty_points') || Number(order.total || 0) <= 0 ? 'text-emerald-700' : 'text-orange-600'}`}>
+                      <span>{(order.paymentConfirmed || order.paymentMethod === 'wallet' || order.paymentMethod === 'loyalty_points') || Number(order.total || 0) <= 0 ? 'Balance Paid:' : 'Balance Due on Delivery:'}</span>
+                      <span>{Number(order.total || 0).toFixed(2)} KES</span>
                     </div>
                     <p className="text-xs text-blue-700 pt-1">
-                      Payment Method: <strong>{order.paymentMethod}</strong> ({order.paymentConfirmed ? 'Settled' : 'Pay to Rider'})
+                      Payment Method: <strong>{order.paymentMethod}</strong> ({(order.paymentConfirmed || order.paymentMethod === 'wallet' || order.paymentMethod === 'loyalty_points') || Number(order.total || 0) <= 0 ? 'Settled' : 'Pay to Rider'})
                     </p>
                   </div>
                 ) : (

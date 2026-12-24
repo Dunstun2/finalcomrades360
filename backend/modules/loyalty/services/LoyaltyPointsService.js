@@ -1,4 +1,5 @@
 const { User, LoyaltyPointsLedger, LoyaltyPointsConfig, LoyaltyEarningRule, Order, Subscription, sequelize, Op } = require('../../../database/models.registry');
+const { createNotification } = require('../../../utils/notificationHelpers');
 
 class LoyaltyPointsService {
   /**
@@ -6,22 +7,40 @@ class LoyaltyPointsService {
    */
   async initializeConfig() {
     const configs = {
-      'redemption_rate': { value: 100, description: '100 points = 100 KES discount', category: 'redemption' },
-      'max_points_per_order': { value: 5000, description: 'Maximum points per single order', category: 'caps' },
-      'max_points_redemption_per_order': { value: 10000, description: 'Max discount from points per order', category: 'caps' }
+      'redemption_rate': {
+        value: 10,
+        pointsAmount: 100,
+        kesAmount: 10,
+        description: '100 points = 10 KES discount',
+        category: 'redemption'
+      },
+      'max_points_per_order': {
+        value: 5000,
+        description: 'Maximum points per single order',
+        category: 'caps'
+      },
+      'max_points_redemption_per_order': {
+        value: 10000,
+        description: 'Max discount from points per order',
+        category: 'caps'
+      }
     };
 
     for (const [key, config] of Object.entries(configs)) {
       const existing = await LoyaltyPointsConfig.findOne({ where: { key } });
       if (!existing) {
+        // Only create if doesn't exist - don't overwrite existing configs
         await LoyaltyPointsConfig.create({
           key,
           value: config.value,
+          pointsAmount: config.pointsAmount || null,
+          kesAmount: config.kesAmount || null,
           description: config.description,
           category: config.category,
           isActive: true
         });
       }
+      // If config already exists, leave it alone! The user may have customized it.
     }
 
     // Initialize default earning rules (if none exist)
@@ -52,11 +71,40 @@ class LoyaltyPointsService {
   }
 
   /**
-   * Get a config value
+   * Get loyalty points configuration for display
    */
-  async getConfig(key) {
-    const config = await LoyaltyPointsConfig.findOne({ where: { key, isActive: true } });
-    return config ? Number(config.value) : null;
+  async getConfig(req, res) {
+    try {
+      const config = await LoyaltyPointsConfig.findOne({
+        where: { key: 'redemption_rate', isActive: true }
+      });
+
+      if (!config) {
+        return res.json({
+          success: true,
+          data: {
+            pointsAmount: 100,
+            kesAmount: 10,
+            description: '100 points = 10 KES discount'
+          }
+        });
+      }
+
+      res.json({
+        success: true,
+        data: {
+          key: config.key,
+          pointsAmount: config.pointsAmount || 100,
+          kesAmount: config.kesAmount || 10,
+          value: config.value,
+          description: config.description,
+          category: config.category
+        }
+      });
+    } catch (error) {
+      console.error('[getConfig] Error:', error);
+      res.status(500).json({ error: 'Failed to fetch loyalty config' });
+    }
   }
 
   /**
@@ -92,7 +140,8 @@ class LoyaltyPointsService {
   }
 
   /**
-   * Calculate points earned from an order using dynamic rules
+   * Calculate points earned from an order using ONLY the configured rules
+   * Rules define explicit point values - no complex multiplication
    */
   async calculateOrderPoints(orderId, orderTotal, userId, orderType = 'product') {
     if (!userId || !orderId || !orderTotal || orderTotal <= 0) {
@@ -100,69 +149,9 @@ class LoyaltyPointsService {
     }
 
     try {
-      // Start with base earning rule
-      const baseRule = await LoyaltyEarningRule.findOne({
+      // Get ALL active rules within their valid date ranges
+      const activeRules = await LoyaltyEarningRule.findAll({
         where: {
-          ruleType: 'base_earning',
-          isActive: true
-        }
-      });
-
-      const basePointsPerKES = baseRule ? Number(baseRule.value) : 0.1;
-      let basePoints = Math.floor(orderTotal * basePointsPerKES);
-
-      // Apply multipliers
-      let multiplier = 1;
-      let appliedRules = [];
-
-      // Check subscription bonus
-      try {
-        const hasSubscription = await Subscription.findOne({
-          where: {
-            userId,
-            status: 'active'
-          },
-          include: [{
-            model: require('../../../database/models').Plan,
-            as: 'plan',
-            required: false,
-            attributes: ['id']
-          }]
-        });
-
-        if (hasSubscription) {
-          const planBenefit = await require('../../../database/models').PlanBenefit.findOne({
-            where: {
-              planId: hasSubscription.planId,
-              featureCode: 'double_points'
-            }
-          });
-
-          if (planBenefit) {
-            const subscriptionRule = await LoyaltyEarningRule.findOne({
-              where: {
-                ruleType: 'subscription_bonus',
-                isActive: true
-              }
-            });
-
-            if (subscriptionRule) {
-              multiplier *= Number(subscriptionRule.value);
-              appliedRules.push(`Subscription Bonus (${subscriptionRule.value}x)`);
-
-              // Increment applied count
-              await subscriptionRule.increment('appliedCount');
-            }
-          }
-        }
-      } catch (err) {
-        console.warn('[LoyaltyPointsService] Error checking subscription benefits:', err.message);
-      }
-
-      // Check active seasonal/event bonuses
-      const eventRules = await LoyaltyEarningRule.findAll({
-        where: {
-          ruleType: { [Op.in]: ['seasonal_bonus', 'custom_event'] },
           isActive: true,
           [Op.and]: [
             {
@@ -178,23 +167,107 @@ class LoyaltyPointsService {
               ]
             }
           ]
-        }
+        },
+        order: [['priority', 'ASC']] // Apply rules in priority order (lower number = higher priority)
       });
 
-      for (const eventRule of eventRules) {
-        if (!eventRule.conditions || !eventRule.conditions.excludeOrderTypes ||
-          !eventRule.conditions.excludeOrderTypes.includes(orderType)) {
-          multiplier *= Number(eventRule.value);
-          appliedRules.push(`${eventRule.name} (${eventRule.value}x)`);
-          await eventRule.increment('appliedCount');
+      if (activeRules.length === 0) {
+        console.log('[LoyaltyPoints] No active rules found');
+        return 0;
+      }
+
+      let totalPoints = 0;
+      let appliedRules = [];
+
+      // Process each rule
+      for (const rule of activeRules) {
+        let pointsFromRule = 0;
+
+        switch (rule.ruleType) {
+          case 'base_earning':
+            // Base earning: value = points per KES (e.g., 0.1 = 1 point per 10 KES)
+            pointsFromRule = Math.floor(orderTotal * Number(rule.value));
+            break;
+
+          case 'fixed_points':
+            // Fixed points per order regardless of amount
+            pointsFromRule = Number(rule.value);
+            break;
+
+          case 'percentage_bonus':
+            // Percentage bonus on current points (e.g., 50 for 50% bonus)
+            pointsFromRule = Math.floor(totalPoints * (Number(rule.value) / 100));
+            break;
+
+          case 'spending_milestone':
+            // Award points if order reaches spending threshold
+            // value = points to award, amount = minimum spending required
+            if (rule.amount && orderTotal >= Number(rule.amount)) {
+              pointsFromRule = Number(rule.value);
+            }
+            break;
+
+          case 'subscription_bonus':
+            // Check if user has active subscription
+            try {
+              const hasSubscription = await Subscription.findOne({
+                where: { userId, status: 'active' }
+              });
+
+              if (hasSubscription) {
+                // If value is < 10, treat as multiplier (e.g., 2.0 = double)
+                // If value is >= 10, treat as fixed bonus points
+                if (Number(rule.value) < 10) {
+                  pointsFromRule = Math.floor(totalPoints * Number(rule.value)) - totalPoints;
+                } else {
+                  pointsFromRule = Number(rule.value);
+                }
+              }
+            } catch (err) {
+              console.warn('[LoyaltyPoints] Subscription check error:', err.message);
+            }
+            break;
+
+          case 'seasonal_bonus':
+          case 'custom_event':
+            // Seasonal/event bonuses: percentage bonus on current points
+            // value = percentage (e.g., 50 for 50% bonus)
+            pointsFromRule = Math.floor(totalPoints * (Number(rule.value) / 100));
+            break;
+
+          case 'category_multiplier':
+            // Future: check if order contains products from specific category
+            // For now, skip
+            break;
+
+          case 'order_type_multiplier':
+            // Future: check order type (product, fastfood, service)
+            // For now, skip
+            break;
+
+          default:
+            // Unknown rule type - skip
+            console.warn(`[LoyaltyPoints] Unknown rule type: ${rule.ruleType}`);
+            break;
+        }
+
+        if (pointsFromRule > 0) {
+          totalPoints += pointsFromRule;
+          appliedRules.push(`${rule.name} (+${pointsFromRule})`);
+
+          // Increment the rule's applied count
+          await rule.increment('appliedCount');
         }
       }
 
-      const earnedPoints = Math.floor(basePoints * multiplier);
-      const maxPointsPerOrder = await this.getConfig('max_points_per_order');
-      const finalPoints = Math.min(earnedPoints, maxPointsPerOrder);
+      // Apply maximum points cap
+      const maxPointsConfig = await LoyaltyPointsConfig.findOne({
+        where: { key: 'max_points_per_order', isActive: true }
+      });
+      const maxPointsPerOrder = maxPointsConfig ? Number(maxPointsConfig.value) : 5000;
+      const finalPoints = Math.min(totalPoints, maxPointsPerOrder);
 
-      console.log(`[LoyaltyPoints] User #${userId}: ${orderTotal} KES → ${finalPoints} points (Rules: ${appliedRules.join(', ')})`);
+      console.log(`[LoyaltyPoints] User #${userId}: ${orderTotal} KES → ${finalPoints} points (${appliedRules.join(', ')})`);
 
       return finalPoints;
     } catch (err) {
@@ -289,18 +362,37 @@ class LoyaltyPointsService {
         };
       }
 
-      // Convert points to discount amount
-      const redemptionRate = await this.getConfig('redemption_rate');
-      const discountAmount = (points / redemptionRate) * 100;
+      // Get redemption config with both pointsAmount and kesAmount
+      const redemptionConfig = await LoyaltyPointsConfig.findOne({
+        where: { key: 'redemption_rate' }
+      });
+
+      let discountAmount = 0;
+      let redemptionRatio = '';
+
+      if (redemptionConfig && redemptionConfig.pointsAmount && redemptionConfig.kesAmount) {
+        // Use the new points-to-KES ratio: pointsAmount points = kesAmount KES
+        discountAmount = (points / redemptionConfig.pointsAmount) * redemptionConfig.kesAmount;
+        redemptionRatio = `${redemptionConfig.pointsAmount} points = ${redemptionConfig.kesAmount} KES`;
+      } else {
+        // Fallback to old calculation if new fields not set
+        const redemptionRate = redemptionConfig ? Number(redemptionConfig.value) : 10;
+        discountAmount = (points / redemptionRate) * 100;
+        redemptionRatio = `${redemptionRate} points = 100 KES`;
+      }
+
       const maxRedemption = await this.getConfig('max_points_redemption_per_order');
 
       if (discountAmount > maxRedemption) {
         if (!transaction) await t.rollback();
+        const pointsForMax = redemptionConfig && redemptionConfig.pointsAmount
+          ? (maxRedemption / redemptionConfig.kesAmount) * redemptionConfig.pointsAmount
+          : (maxRedemption / 100) * (redemptionConfig ? Number(redemptionConfig.value) : 10);
         return {
           success: false,
           error: `Redemption exceeds maximum (${maxRedemption} KES per order)`,
           maxRedemption,
-          pointsForMax: (maxRedemption / 100) * redemptionRate
+          pointsForMax: Math.floor(pointsForMax)
         };
       }
 
@@ -317,14 +409,14 @@ class LoyaltyPointsService {
         amount: -points,
         orderId,
         description: `Redeemed ${points} points for KES ${discountAmount.toFixed(2)} discount`,
-        pointsEarningRule: `${redemptionRate} points = 100 KES`,
+        pointsEarningRule: redemptionRatio,
         previousBalance,
         newBalance,
         performedBy: 'system',
         status: 'completed',
         metadata: {
           discountAmount: Number(discountAmount.toFixed(2)),
-          redemptionRate
+          redemptionRatio
         }
       }, { transaction: t });
 
@@ -519,15 +611,95 @@ class LoyaltyPointsService {
       attributes: ['id', 'transactionType', 'amount', 'orderNumber', 'description', 'createdAt']
     });
 
-    // Calculate conversion rates
-    const redemptionRate = await this.getConfig('redemption_rate');
-    const potentialDiscount = (user.loyaltyPoints / redemptionRate) * 100;
+    // Calculate conversion rates using new pointsAmount/kesAmount ratio
+    const redemptionConfig = await LoyaltyPointsConfig.findOne({ where: { key: 'redemption_rate' } });
+
+    let potentialDiscount = 0;
+    if (redemptionConfig && redemptionConfig.pointsAmount && redemptionConfig.kesAmount) {
+      // Use new flexible ratio: pointsAmount points = kesAmount KES
+      potentialDiscount = (user.loyaltyPoints / redemptionConfig.pointsAmount) * redemptionConfig.kesAmount;
+    } else {
+      // Fallback to old calculation for backward compatibility
+      const redemptionRate = await this.getConfig('redemption_rate');
+      potentialDiscount = (user.loyaltyPoints / redemptionRate) * 100;
+    }
 
     return {
       user,
       currentBalance: user.loyaltyPoints,
       potentialDiscount: Number(potentialDiscount.toFixed(2)),
-      redemptionRate,
+      redemptionRate: redemptionConfig ? Number(redemptionConfig.value) : 10,
+      pointsAmount: redemptionConfig?.pointsAmount || 100,
+      kesAmount: redemptionConfig?.kesAmount || 10,
+      totalTransactions: ledgerCount,
+      recentTransactions: transactions
+    };
+  }
+
+  /**
+   * Get user loyalty summary by flexible identifier (ID, email, or phone)
+   */
+  async getUserLoyaltySummaryByIdentifier(identifier) {
+    if (!identifier) {
+      throw new Error('Please provide user ID, email, or phone number');
+    }
+
+    // Try to find user by ID first (if it's a number)
+    let user = null;
+
+    if (!isNaN(identifier)) {
+      user = await User.findByPk(parseInt(identifier), {
+        attributes: ['id', 'name', 'email', 'phone', 'loyaltyPoints', 'createdAt']
+      });
+    }
+
+    // If not found by ID, search by email or phone
+    if (!user) {
+      user = await User.findOne({
+        where: {
+          [Op.or]: [
+            { email: identifier },
+            { phone: identifier }
+          ]
+        },
+        attributes: ['id', 'name', 'email', 'phone', 'loyaltyPoints', 'createdAt']
+      });
+    }
+
+    if (!user) {
+      throw new Error(`User not found with ID/Email/Phone: ${identifier}`);
+    }
+
+    const userId = user.id;
+    const ledgerCount = await LoyaltyPointsLedger.count({ where: { userId } });
+
+    const transactions = await LoyaltyPointsLedger.findAll({
+      where: { userId },
+      limit: 10,
+      order: [['createdAt', 'DESC']],
+      attributes: ['id', 'transactionType', 'amount', 'orderNumber', 'description', 'createdAt']
+    });
+
+    // Calculate conversion rates using new pointsAmount/kesAmount ratio
+    const redemptionConfig = await LoyaltyPointsConfig.findOne({ where: { key: 'redemption_rate' } });
+
+    let potentialDiscount = 0;
+    if (redemptionConfig && redemptionConfig.pointsAmount && redemptionConfig.kesAmount) {
+      // Use new flexible ratio: pointsAmount points = kesAmount KES
+      potentialDiscount = (user.loyaltyPoints / redemptionConfig.pointsAmount) * redemptionConfig.kesAmount;
+    } else {
+      // Fallback to old calculation for backward compatibility
+      const redemptionRate = await this.getConfig('redemption_rate');
+      potentialDiscount = (user.loyaltyPoints / redemptionRate) * 100;
+    }
+
+    return {
+      user,
+      currentBalance: user.loyaltyPoints,
+      potentialDiscount: Number(potentialDiscount.toFixed(2)),
+      redemptionRate: redemptionConfig ? Number(redemptionConfig.value) : 10,
+      pointsAmount: redemptionConfig?.pointsAmount || 100,
+      kesAmount: redemptionConfig?.kesAmount || 10,
       totalTransactions: ledgerCount,
       recentTransactions: transactions
     };
@@ -579,6 +751,132 @@ class LoyaltyPointsService {
   }
 
   /**
+   * Get all customers with loyalty data (paginated and searchable)
+   */
+  async getAllCustomers({
+    limit = 50,
+    offset = 0,
+    search = null,
+    sort = 'cumulative',
+    minPoints,
+    maxPoints,
+    minEarned,
+    maxEarned,
+    minRedeemed,
+    maxRedeemed,
+    memberSince,
+    memberUntil,
+    nameSearch,
+    emailSearch,
+    phoneSearch
+  } = {}) {
+    // Build where clause
+    const where = {};
+    console.log('[getAllCustomers] received params:', JSON.stringify({ search, nameSearch, emailSearch, phoneSearch, minPoints, maxPoints, minEarned, maxEarned, minRedeemed, maxRedeemed, memberSince, memberUntil }));
+
+    // Quick search bar — matches name, email, or phone
+    if (search) {
+      where[Op.or] = [
+        { name: { [Op.like]: `%${search}%` } },
+        { email: { [Op.like]: `%${search}%` } },
+        { phone: { [Op.like]: `%${search}%` } }
+      ];
+    }
+
+    // Per-column filters (applied alongside quick search with AND)
+    if (nameSearch) where.name = { [Op.like]: `%${nameSearch}%` };
+    if (emailSearch) where.email = { [Op.like]: `%${emailSearch}%` };
+    if (phoneSearch) where.phone = { [Op.like]: `%${phoneSearch}%` };
+
+    // Current balance (loyaltyPoints column) range
+    if (minPoints !== undefined || maxPoints !== undefined) {
+      where.loyaltyPoints = {};
+      if (minPoints !== undefined) where.loyaltyPoints[Op.gte] = minPoints;
+      if (maxPoints !== undefined) where.loyaltyPoints[Op.lte] = maxPoints;
+    }
+
+    // Member since / until filters on account creation date
+    if (memberSince || memberUntil) {
+      where.createdAt = {};
+      if (memberSince) where.createdAt[Op.gte] = new Date(memberSince);
+      if (memberUntil) {
+        const until = new Date(memberUntil);
+        until.setHours(23, 59, 59, 999);
+        where.createdAt[Op.lte] = until;
+      }
+    }
+
+    // Build order clause
+    let order = [['loyaltyPoints', 'DESC']];
+    if (sort === 'name') {
+      order = [['name', 'ASC']];
+    } else if (sort === 'recent') {
+      order = [['updatedAt', 'DESC']];
+    }
+
+    // Get users with loyalty data
+    console.log('[getAllCustomers] final where:', JSON.stringify(where, null, 2));
+    const { count, rows } = await User.findAndCountAll({
+      where,
+      attributes: ['id', 'name', 'email', 'phone', 'loyaltyPoints', 'createdAt', 'updatedAt'],
+      limit,
+      offset,
+      order
+    });
+
+    // For each user, calculate cumulative earned and available balance
+    let customers = await Promise.all(
+      rows.map(async (user) => {
+        // Get cumulative earned (all positive entries)
+        const totalEarned = await LoyaltyPointsLedger.sum('amount', {
+          where: {
+            userId: user.id,
+            amount: { [Op.gt]: 0 }
+          }
+        }) || 0;
+
+        // Get total redeemed/spent (all negative entries)
+        const totalRedeemed = Math.abs(
+          await LoyaltyPointsLedger.sum('amount', {
+            where: {
+              userId: user.id,
+              amount: { [Op.lt]: 0 }
+            }
+          }) || 0
+        );
+
+        // Available points is current loyaltyPoints
+        const availablePoints = user.loyaltyPoints || 0;
+
+        return {
+          id: user.id,
+          name: user.name,
+          email: user.email,
+          phone: user.phone,
+          cumulativePoints: totalEarned,
+          availablePoints: availablePoints,
+          totalRedeemed: totalRedeemed,
+          createdAt: user.createdAt,
+          updatedAt: user.updatedAt
+        };
+      })
+    );
+
+    // Post-fetch filters on computed fields (earned / redeemed) that can't be done in SQL
+    if (minEarned !== undefined) customers = customers.filter(c => c.cumulativePoints >= minEarned);
+    if (maxEarned !== undefined) customers = customers.filter(c => c.cumulativePoints <= maxEarned);
+    if (minRedeemed !== undefined) customers = customers.filter(c => c.totalRedeemed >= minRedeemed);
+    if (maxRedeemed !== undefined) customers = customers.filter(c => c.totalRedeemed <= maxRedeemed);
+
+    return {
+      total: count,
+      limit,
+      offset,
+      data: customers
+    };
+  }
+
+  /**
    * Get loyalty analytics
    */
   async getAnalytics() {
@@ -612,6 +910,144 @@ class LoyaltyPointsService {
       pointsRedeemed: Math.abs(pointsRedeemed || 0),
       transactionBreakdown: recentTransactions
     };
+  }
+  /**
+   * Convert loyalty points to wallet balance
+   */
+  async convertPointsToWallet({ userId, points, transaction = null }) {
+    if (!userId || !points || points <= 0) {
+      throw new Error('Invalid userId or points amount');
+    }
+
+    const { Wallet, Transaction } = require('../../../database/models.registry');
+    const t = transaction || (await sequelize.transaction());
+
+    try {
+      // Get user and lock for update
+      const user = await User.findByPk(userId, { transaction: t, lock: t.LOCK.UPDATE });
+      if (!user) {
+        throw new Error('User not found');
+      }
+
+      // Check loyalty points balance
+      if (user.loyaltyPoints < points) {
+        if (!transaction) await t.rollback();
+        return {
+          success: false,
+          error: `Insufficient loyalty points. You have ${user.loyaltyPoints} points but requested ${points}.`,
+          availablePoints: user.loyaltyPoints
+        };
+      }
+
+      // Get redemption config to calculate wallet credit
+      const redemptionConfig = await LoyaltyPointsConfig.findOne({
+        where: { key: 'redemption_rate' },
+        transaction: t
+      });
+
+      let walletCredit = 0;
+      if (redemptionConfig && redemptionConfig.pointsAmount && redemptionConfig.kesAmount) {
+        // Use new flexible ratio: pointsAmount points = kesAmount KES
+        walletCredit = (points / redemptionConfig.pointsAmount) * redemptionConfig.kesAmount;
+      } else {
+        // Fallback to old calculation
+        const redemptionRate = Number(redemptionConfig?.value || 10);
+        walletCredit = (points / redemptionRate) * 100;
+      }
+
+      walletCredit = Number(walletCredit.toFixed(2));
+
+      // Get or create user wallet
+      let wallet = await Wallet.findOne({ where: { userId }, transaction: t, lock: t.LOCK.UPDATE });
+      if (!wallet) {
+        wallet = await Wallet.create({
+          userId,
+          balance: 0,
+          pendingBalance: 0,
+          successBalance: 0
+        }, { transaction: t });
+      }
+
+      const previousWalletBalance = wallet.balance;
+      const newWalletBalance = previousWalletBalance + walletCredit;
+
+      // Update wallet balance
+      await wallet.update({ balance: newWalletBalance }, { transaction: t });
+
+      // Record wallet transaction
+      const walletTransaction = await Transaction.create({
+        userId,
+        amount: walletCredit,
+        type: 'credit',
+        status: 'completed',
+        description: `Loyalty points conversion: ${points} points = ${walletCredit} KES`,
+        metadata: JSON.stringify({
+          source: 'loyalty_points_conversion',
+          pointsConverted: points,
+          pointsAmount: redemptionConfig?.pointsAmount || null,
+          kesAmount: redemptionConfig?.kesAmount || null,
+          redemptionRatio: `${redemptionConfig?.pointsAmount || 10}:${redemptionConfig?.kesAmount || 100}`
+        })
+      }, { transaction: t });
+
+      // Update user loyalty points balance
+      const previousLoyaltyBalance = user.loyaltyPoints;
+      const newLoyaltyBalance = previousLoyaltyBalance - points;
+
+      console.log(`🎁 [LoyaltyService] Updating user ${userId}: ${previousLoyaltyBalance} - ${points} = ${newLoyaltyBalance}`);
+
+      await user.update({ loyaltyPoints: newLoyaltyBalance }, { transaction: t });
+
+      console.log(`🎁 [LoyaltyService] Update completed. Verifying...`);
+      const updatedUser = await User.findByPk(userId, { transaction: t });
+      console.log(`🎁 [LoyaltyService] Verification: user.loyaltyPoints = ${updatedUser.loyaltyPoints}`);
+
+      // Record in loyalty ledger
+      const ledgerEntry = await LoyaltyPointsLedger.create({
+        userId,
+        transactionType: 'wallet_conversion',
+        amount: -points,
+        description: `Converted ${points} points to wallet credit (${walletCredit} KES)`,
+        pointsEarningRule: `${redemptionConfig?.pointsAmount || 10} points = ${redemptionConfig?.kesAmount || 100} KES`,
+        previousBalance: previousLoyaltyBalance,
+        newBalance: newLoyaltyBalance,
+        performedBy: 'customer',
+        status: 'completed',
+        metadata: {
+          walletCredit,
+          walletTransactionId: walletTransaction.id
+        }
+      }, { transaction: t });
+
+      if (!transaction) await t.commit();
+
+      // Notify customer about loyalty points conversion
+      try {
+        await createNotification(
+          userId,
+          '🎁 Loyalty Points Converted to Wallet',
+          `Successfully converted ${points} loyalty points to KES ${walletCredit.toFixed(2)} wallet credit!`,
+          'success'
+        );
+      } catch (notifyErr) {
+        console.error('Error sending loyalty conversion notification:', notifyErr.message);
+      }
+
+      return {
+        success: true,
+        pointsConverted: points,
+        walletCreditAdded: walletCredit,
+        previousLoyaltyBalance,
+        newLoyaltyBalance,
+        previousWalletBalance,
+        newWalletBalance,
+        ledgerId: ledgerEntry.id,
+        transactionId: walletTransaction.id
+      };
+    } catch (err) {
+      if (!transaction) await t.rollback();
+      throw err;
+    }
   }
 }
 

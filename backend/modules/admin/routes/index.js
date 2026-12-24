@@ -203,7 +203,15 @@ router.patch('/products/:productId/search-priority', adminOnly, updateSearchPrio
 router.get('/analytics/search', adminOnly, getSearchAnalytics);
 router.get('/analytics/revenue', adminOrFinance, getRevenueAnalytics);
 router.get('/finance/platform-wallet', adminOrFinance, getPlatformWalletDetails);
-router.post('/finance/platform-wallet/withdraw', adminOnly, withdrawPlatformFunds); // Ensure adminOnly (we will check super_admin in controller)
+router.post('/finance/platform-wallet/withdraw', adminOnly, withdrawPlatformFunds);
+
+// Withdrawal management endpoints
+const { getAdminWithdrawals, approveWithdrawal, rejectWithdrawal, getAdminWithdrawalStats } = require('../../finance/controllers/wallet.controller');
+router.get('/wallet/withdrawals', adminOrFinance, getAdminWithdrawals);
+router.get('/wallet/withdrawals/stats', adminOrFinance, getAdminWithdrawalStats);
+router.post('/wallet/withdrawals/:txId/approve', adminOrFinance, approveWithdrawal);
+router.post('/wallet/withdrawals/:txId/reject', adminOrFinance, rejectWithdrawal);
+
 router.post('/verify-password', adminOnly, verifyAdminPassword);
 
 // ============================================
@@ -367,6 +375,10 @@ router.post('/payments/approve', adminOnly, async (req, res) => {
     }
 
     let targetOrder = null;
+    const isVirtualGuestEntry = orderId && String(orderId).startsWith('sub-');
+    if (isVirtualGuestEntry) {
+      orderId = null;
+    }
 
     if (orderId) {
       targetOrder = await Order.findByPk(orderId);
@@ -396,6 +408,18 @@ router.post('/payments/approve', adminOnly, async (req, res) => {
         });
       }
       orderId = targetOrder.id;
+    }
+
+    // Require an uploaded payment proof before approving/activating
+    const hasUploadedProof = Boolean(
+      targetOrder.paymentProofUrl &&
+      String(targetOrder.paymentProofUrl).trim() !== '' &&
+      targetOrder.paymentProofUrl !== 'pending_stk_push'
+    );
+    if (!hasUploadedProof) {
+      return res.status(400).json({
+        error: 'Cannot approve: customer has not submitted a payment proof screenshot yet.'
+      });
     }
 
     // Update order payment verification status
@@ -541,6 +565,11 @@ router.post('/payments/reject', adminOnly, async (req, res) => {
     }
 
     const now = new Date();
+
+    // Virtual GSUB entries use orderId "sub-<id>" and have no Order row yet
+    if (orderId && String(orderId).startsWith('sub-')) {
+      orderId = null;
+    }
 
     // If orderId not provided, resolve from the subscription
     if (!orderId) {

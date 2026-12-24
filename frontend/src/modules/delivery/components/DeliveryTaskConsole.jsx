@@ -98,7 +98,7 @@ const DeliveryTaskConsole = ({
     // but we can tell from order status the item is already past the seller stage).
     const taskType = activeTask?.deliveryType;
     const isEarlyStage = ['order_placed', 'seller_confirmed', 'super_admin_confirmed', 'en_route_to_warehouse', 'assigned', 'accepted', 'arrived_at_pickup', 'request_pending', 'requested'].includes(order?.status);
-    
+
     // Safety check: if task is a HUB-based leg but order is still at SELLER-based stage, it's a mismatch.
     const wrongHubTask = (taskType?.startsWith('warehouse') || taskType?.startsWith('pickup_station')) && isEarlyStage;
 
@@ -177,7 +177,7 @@ const DeliveryTaskConsole = ({
         return () => {
             cancelled = true;
         };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [isExpanded, order?.id, activeTask?.id, orderItems.length]); // isFetchingOrderItems intentionally excluded — guarded by ref above
 
     // 1. Unified Status Logic
@@ -252,7 +252,7 @@ const DeliveryTaskConsole = ({
             if (!ps) return 'Pickup Station Address';
             return [ps.location || ps.address].filter(Boolean).join(', ');
         }
-        
+
         // Comprehensive Seller Address
         const s = order.seller;
         if (!s) return 'Seller Address';
@@ -300,7 +300,7 @@ const DeliveryTaskConsole = ({
     })();
 
     const hasFastFood = (orderItems || []).some(item => !!item.fastFoodId || item.itemType === 'fastfood' || item.FastFood || item.fastFood) ||
-                        ['direct_delivery', 'fastfood_pickup_point'].includes(order.adminRoutingStrategy);
+        ['direct_delivery', 'fastfood_pickup_point'].includes(order.adminRoutingStrategy);
 
     const isTransitional = !hasFastFood && !deliveryType.endsWith('customer');
     const isFinalCustomerLeg = hasFastFood || deliveryType.endsWith('_to_customer');
@@ -348,7 +348,7 @@ const DeliveryTaskConsole = ({
             const serviceGallery = parseMediaList(s.galleryImages || s.images);
             return s.coverImage || s.mainImage || s.image || (typeof serviceGallery[0] === 'string' ? serviceGallery[0] : serviceGallery[0]?.imageUrl) || null;
         }
-        
+
         return null;
     };
 
@@ -371,9 +371,13 @@ const DeliveryTaskConsole = ({
             ? taskAgentEarnings
             : fallbackEarnings;
 
-        const orderTotal = Number(order.total) || (itemsTotal + deliveryTotal);
+        const voucherAmount = Number(order.voucherAmount || 0);
+        const amountDue = order.total != null ? Number(order.total) : Math.max(0, itemsTotal + deliveryTotal - voucherAmount);
+        const orderAmount = Number((amountDue + voucherAmount).toFixed(2));
+        const hasVoucher = Boolean(order.voucherCode && voucherAmount > 0);
+        const orderTotal = orderAmount;
 
-        return { itemsTotal, deliveryTotal, agentEarnings, orderTotal };
+        return { itemsTotal, deliveryTotal, agentEarnings, orderTotal, orderAmount, voucherAmount, amountDue, hasVoucher };
     };
 
     const totals = computeTotals();
@@ -390,15 +394,15 @@ const DeliveryTaskConsole = ({
     const getElapsedTimeInfo = () => {
         const assignedTime = activeTask?.assignedAt || activeTask?.createdAt || order?.createdAt;
         if (!assignedTime) return null;
-        
+
         const assignedDate = new Date(assignedTime);
         const now = new Date();
         const diffMs = now - assignedDate;
-        
+
         const diffMins = Math.floor(Math.max(0, diffMs) / 60000);
         const diffHours = Math.floor(diffMins / 60);
         const diffDays = Math.floor(diffHours / 24);
-        
+
         let elapsedText = '';
         if (diffMins < 1) {
             elapsedText = 'just now';
@@ -410,9 +414,9 @@ const DeliveryTaskConsole = ({
         } else {
             elapsedText = `${diffDays}d ago`;
         }
-        
+
         // Mark as warning/delay if assigned for more than 30 minutes and not yet started/completed
-        const isDelayed = diffMins >= 30 && !['completed', 'failed', 'cancelled'].includes(activeTask?.status || order?.status); 
+        const isDelayed = diffMins >= 30 && !['completed', 'failed', 'cancelled'].includes(activeTask?.status || order?.status);
 
         return {
             formattedTime: assignedDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true }),
@@ -426,9 +430,9 @@ const DeliveryTaskConsole = ({
     const getExpectedDeliveryInfo = () => {
         const estTime = activeTask?.estimatedDeliveryTime || order?.deliveryTimePreference;
         if (!estTime) return null;
-        
+
         const estDate = new Date(estTime);
-        
+
         if (isNaN(estDate.getTime())) {
             if (typeof estTime === 'string') {
                 return {
@@ -438,12 +442,12 @@ const DeliveryTaskConsole = ({
             }
             return null;
         }
-        
+
         const now = new Date();
         const diffMs = estDate - now;
         const diffMins = Math.floor(diffMs / 60000);
         const isOverdue = diffMins < 0 && !['completed', 'failed', 'cancelled'].includes(activeTask?.status || order?.status);
-        
+
         let dueText = '';
         if (diffMins < 0) {
             const absMins = Math.abs(diffMins);
@@ -463,7 +467,7 @@ const DeliveryTaskConsole = ({
                 dueText = mins > 0 ? `in ${hours}h ${mins}m` : `in ${hours}h`;
             }
         }
-        
+
         return {
             isStringPreference: false,
             formattedTime: estDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true }),
@@ -478,7 +482,7 @@ const DeliveryTaskConsole = ({
     const expectedInfo = getExpectedDeliveryInfo();
 
     return (
-        <div 
+        <div
             className={`delivery-console-card bg-white rounded-xl sm:rounded-2xl shadow-sm border transition-all duration-300 
                 ${isExpanded ? 'ring-2 ring-blue-500 border-transparent shadow-xl' : 'hover:border-blue-300'}
                 ${isSelected ? 'bg-blue-50/50' : ''}`}
@@ -533,7 +537,7 @@ const DeliveryTaskConsole = ({
                                 <FaBox size={8} /> Items
                             </span>
                             <span className="truncate max-w-[250px] md:max-w-md inline-block">
-                                {orderItems.length > 0 
+                                {orderItems.length > 0
                                     ? orderItems.map(item => item.itemLabel || item.name || item.Product?.name || item.product?.name || item.FastFood?.name || item.fastFood?.name || 'Item').join(', ')
                                     : 'Loading items...'}
                             </span>
@@ -546,7 +550,7 @@ const DeliveryTaskConsole = ({
                                     {order.deliveryAddress}
                                 </p>
                             )}
-                            
+
                             {(order.customerName || order.User?.name) && (
                                 <p className="text-[10px] sm:text-xs text-gray-700 font-bold flex items-center gap-1">
                                     <FaUser className="text-gray-400 text-[9px]" />
@@ -616,12 +620,12 @@ const DeliveryTaskConsole = ({
                                             <p className="text-[9px] sm:text-xs text-gray-500 mt-0.5 truncate">{pickupAddress}</p>
                                             {pickupPhone && (
                                                 <div className="flex flex-wrap gap-1 mt-2">
-                                                  <a href={`tel:${pickupPhone}`} className="px-2 sm:px-3 py-1 bg-blue-50 text-blue-600 text-[8px] sm:text-[10px] font-bold rounded-lg flex items-center gap-1 hover:bg-blue-100 border border-blue-200">
-                                                    <FaPhone size={8} className="sm:w-2.5 sm:h-2.5" /> Call
-                                                  </a>
-                                                  <a href={`https://wa.me/${pickupPhone.replace(/\+/g, '')}`} target="_blank" rel="noopener noreferrer" className="px-2 sm:px-3 py-1 bg-green-50 text-green-600 text-[8px] sm:text-[10px] font-bold rounded-lg flex items-center gap-1 hover:bg-green-100 border border-green-200">
-                                                    <FaWhatsapp size={8} className="sm:w-2.5 sm:h-2.5" /> WhatsApp
-                                                  </a>
+                                                    <a href={`tel:${pickupPhone}`} className="px-2 sm:px-3 py-1 bg-blue-50 text-blue-600 text-[8px] sm:text-[10px] font-bold rounded-lg flex items-center gap-1 hover:bg-blue-100 border border-blue-200">
+                                                        <FaPhone size={8} className="sm:w-2.5 sm:h-2.5" /> Call
+                                                    </a>
+                                                    <a href={`https://wa.me/${pickupPhone.replace(/\+/g, '')}`} target="_blank" rel="noopener noreferrer" className="px-2 sm:px-3 py-1 bg-green-50 text-green-600 text-[8px] sm:text-[10px] font-bold rounded-lg flex items-center gap-1 hover:bg-green-100 border border-green-200">
+                                                        <FaWhatsapp size={8} className="sm:w-2.5 sm:h-2.5" /> WhatsApp
+                                                    </a>
                                                 </div>
                                             )}
                                         </div>
@@ -648,12 +652,12 @@ const DeliveryTaskConsole = ({
                                             <p className="text-[9px] sm:text-xs text-gray-500 mt-0.5 italic truncate">{destinationAddress}</p>
                                             {destinationPhone && (
                                                 <div className="flex flex-wrap gap-1 mt-2">
-                                                  <a href={`tel:${destinationPhone}`} className="px-2 sm:px-3 py-1 bg-blue-50 text-blue-600 text-[8px] sm:text-[10px] font-bold rounded-lg flex items-center gap-1 hover:bg-blue-100 border border-blue-200">
-                                                    <FaPhone size={8} className="sm:w-2.5 sm:h-2.5" /> Call
-                                                  </a>
-                                                  <a href={`https://wa.me/${destinationPhone.replace(/\+/g, '')}`} target="_blank" rel="noopener noreferrer" className="px-2 sm:px-3 py-1 bg-green-50 text-green-600 text-[8px] sm:text-[10px] font-bold rounded-lg flex items-center gap-1 hover:bg-green-100 border border-green-200">
-                                                    <FaWhatsapp size={8} className="sm:w-2.5 sm:h-2.5" /> WhatsApp
-                                                  </a>
+                                                    <a href={`tel:${destinationPhone}`} className="px-2 sm:px-3 py-1 bg-blue-50 text-blue-600 text-[8px] sm:text-[10px] font-bold rounded-lg flex items-center gap-1 hover:bg-blue-100 border border-blue-200">
+                                                        <FaPhone size={8} className="sm:w-2.5 sm:h-2.5" /> Call
+                                                    </a>
+                                                    <a href={`https://wa.me/${destinationPhone.replace(/\+/g, '')}`} target="_blank" rel="noopener noreferrer" className="px-2 sm:px-3 py-1 bg-green-50 text-green-600 text-[8px] sm:text-[10px] font-bold rounded-lg flex items-center gap-1 hover:bg-green-100 border border-green-200">
+                                                        <FaWhatsapp size={8} className="sm:w-2.5 sm:h-2.5" /> WhatsApp
+                                                    </a>
                                                 </div>
                                             )}
                                         </div>
@@ -786,8 +790,8 @@ const DeliveryTaskConsole = ({
                                     const DeliveryIcon = isPickStation ? FaStore : FaMotorcycle;
                                     const itemUnitPrice = Number(item.price) || (Number(item.total) && Number(item.quantity) ? Number(item.total) / Number(item.quantity) : 0);
                                     // Use item.total directly if available (price * quantity persisted at order time)
-                                    const itemValue = Number(item.total) > 0 
-                                        ? Number(item.total) 
+                                    const itemValue = Number(item.total) > 0
+                                        ? Number(item.total)
                                         : (itemUnitPrice * (Number(item.quantity) || 1));
 
                                     return (
@@ -829,15 +833,15 @@ const DeliveryTaskConsole = ({
                             </div>
 
                             {/* Totals Breakdown Card */}
-                            <div className="mt-4 bg-white border border-blue-100 rounded-xl sm:rounded-2xl p-2 sm:p-5 shadow-sm">
+                            <div className="mt-4 bg-white border border-blue-100 rounded-xl sm:rounded-2xl p-2 sm:p-5 shadow-sm space-y-3">
                                 <div className="grid grid-cols-3 gap-2 sm:gap-6 items-stretch">
                                     <div className="flex flex-col justify-center">
                                         <p className="text-[8px] sm:text-[10px] text-gray-400 font-bold uppercase tracking-widest mb-0.5">Items Total</p>
                                         <p className="text-[10px] sm:text-base font-black text-gray-900">{formatPrice(totals.itemsTotal)}</p>
                                     </div>
                                     <div className="border-l border-gray-100 pl-2 sm:pl-6 flex flex-col justify-center">
-                                        <p className="text-[8px] sm:text-[10px] text-blue-500 font-bold uppercase tracking-widest mb-0.5 underline decoration-blue-200 decoration-1 sm:decoration-2">Customer Total</p>
-                                        <p className="text-[10px] sm:text-lg font-black text-gray-900">{formatPrice(totals.orderTotal)}</p>
+                                        <p className="text-[8px] sm:text-[10px] text-blue-500 font-bold uppercase tracking-widest mb-0.5 underline decoration-blue-200 decoration-1 sm:decoration-2">Order Amount</p>
+                                        <p className="text-[10px] sm:text-lg font-black text-gray-900">{formatPrice(totals.orderAmount)}</p>
                                     </div>
                                     <div className="bg-blue-600 rounded-lg sm:rounded-xl p-2 sm:p-4 text-white shadow-lg transform hover:scale-[1.01] transition-transform flex flex-col justify-center">
                                         <p className="text-[8px] sm:text-[10px] text-blue-100 font-bold uppercase tracking-widest mb-0.5">Earnings</p>
@@ -845,6 +849,22 @@ const DeliveryTaskConsole = ({
                                         <p className="hidden sm:block text-[8px] sm:text-[9px] text-blue-200 mt-1 italic font-medium opacity-80">Persisted</p>
                                     </div>
                                 </div>
+                                {totals.hasVoucher && (
+                                    <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs space-y-1">
+                                        <div className="flex justify-between font-bold text-gray-900">
+                                            <span>Order Amount</span>
+                                            <span className="font-mono">{formatPrice(totals.orderAmount)}</span>
+                                        </div>
+                                        <div className="flex justify-between font-semibold text-emerald-700">
+                                            <span>🎟️ Paid by Voucher ({order.voucherCode})</span>
+                                            <span className="font-mono">-{formatPrice(totals.voucherAmount)}</span>
+                                        </div>
+                                        <div className={`flex justify-between font-extrabold pt-1 border-t border-emerald-200 ${(order.paymentConfirmed || order.paymentMethod === 'wallet' || order.paymentMethod === 'loyalty_points') || totals.amountDue <= 0 ? 'text-emerald-700' : 'text-orange-600'}`}>
+                                            <span>{(order.paymentConfirmed || order.paymentMethod === 'wallet' || order.paymentMethod === 'loyalty_points') || totals.amountDue <= 0 ? 'Balance to Collect (PAID)' : 'Balance to Collect on Delivery'}</span>
+                                            <span className="font-mono">{formatPrice((order.paymentConfirmed || order.paymentMethod === 'wallet' || order.paymentMethod === 'loyalty_points') ? 0 : totals.amountDue)}</span>
+                                        </div>
+                                    </div>
+                                )}
                             </div>
 
                             {/* Proof of Payment Screenshot Viewer */}

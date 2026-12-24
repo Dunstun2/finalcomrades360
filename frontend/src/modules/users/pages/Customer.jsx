@@ -12,6 +12,7 @@ export default function Customer() {
   const customerBottomNavItems = [
     { icon: '👤', label: 'My Account', path: '/customer', end: true },
     { icon: '📦', label: 'Orders', path: '/customer/orders' },
+    { icon: '⭐', label: 'Loyalty', path: '/customer/loyalty-points' },
     { icon: '💰', label: 'Wallet', path: '/customer/wallet' },
     { icon: '🔄', label: 'Returns', path: '/customer/returns' },
   ];
@@ -66,6 +67,7 @@ export default function Customer() {
     { to: "/customer/returns", label: "My Returns", icon: "🔄" },
     { to: "/customer/wishlist", label: "Wishlist", icon: "❤️" },
     { to: "/customer/wallet", label: "Wallet", icon: "💰" },
+    { to: "/customer/loyalty-points", label: "Loyalty Points", icon: "⭐" },
     {
       label: "Subscriptions",
       icon: "🍽️",

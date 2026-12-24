@@ -27,12 +27,12 @@ const creditPending = async (userId, amount, description, orderId = null, transa
         }
     }
 
-    let wallet = await Wallet.findOne({ 
-        where: { userId }, 
+    let wallet = await Wallet.findOne({
+        where: { userId },
         transaction,
-        lock: transaction ? transaction.LOCK.UPDATE : false 
+        lock: transaction ? transaction.LOCK.UPDATE : false
     });
-    
+
     if (!wallet) {
         wallet = await Wallet.create({ userId, balance: 0, pendingBalance: 0, successBalance: 0 }, { transaction });
     }
@@ -61,9 +61,9 @@ const moveToSuccess = async (userId, amount, orderNumber, description, orderId =
     if (amount <= 0) return;
 
     const { PlatformConfig } = require('../database/models.registry');
-    
-    const wallet = await Wallet.findOne({ 
-        where: { userId }, 
+
+    const wallet = await Wallet.findOne({
+        where: { userId },
         transaction,
         lock: transaction ? transaction.LOCK.UPDATE : false
     });
@@ -103,8 +103,8 @@ const moveToSuccess = async (userId, amount, orderNumber, description, orderId =
         }, { transaction });
 
         // 3. Update Transaction status
-        await tx.update({ 
-            status: 'success', 
+        await tx.update({
+            status: 'success',
             walletType: walletType || tx.walletType,
             description: tx.description + ' (Cleared)'
         }, { transaction });
@@ -126,8 +126,8 @@ const moveToSuccess = async (userId, amount, orderNumber, description, orderId =
             });
 
             const isDeliveryAgent = walletType === 'delivery_agent' || tx.walletType === 'delivery_agent';
-            const shouldAutoVerify = 
-                (isDeliveryAgent && autoPayoutConfig?.value === 'true') || 
+            const shouldAutoVerify =
+                (isDeliveryAgent && autoPayoutConfig?.value === 'true') ||
                 (!isDeliveryAgent && autoVerifyConfig?.value === 'true');
 
             if (shouldAutoVerify) {
@@ -146,8 +146,8 @@ const moveToSuccess = async (userId, amount, orderNumber, description, orderId =
 const moveToPaid = async (userId, amount, transactionId = null, transaction = null) => {
     if (amount <= 0) return;
 
-    const wallet = await Wallet.findOne({ 
-        where: { userId }, 
+    const wallet = await Wallet.findOne({
+        where: { userId },
         transaction,
         lock: transaction ? transaction.LOCK.UPDATE : false
     });
@@ -162,7 +162,7 @@ const moveToPaid = async (userId, amount, transactionId = null, transaction = nu
         }, { transaction });
 
         if (transactionId) {
-            const tx = await Transaction.findByPk(transactionId, { 
+            const tx = await Transaction.findByPk(transactionId, {
                 transaction,
                 lock: transaction ? transaction.LOCK.UPDATE : false
             });
@@ -179,8 +179,8 @@ const moveToPaid = async (userId, amount, transactionId = null, transaction = nu
 const revertPending = async (userId, amount, orderId, transaction = null) => {
     if (amount <= 0) return;
 
-    const wallet = await Wallet.findOne({ 
-        where: { userId }, 
+    const wallet = await Wallet.findOne({
+        where: { userId },
         transaction,
         lock: transaction ? transaction.LOCK.UPDATE : false
     });
@@ -201,9 +201,9 @@ const revertPending = async (userId, amount, orderId, transaction = null) => {
                 pendingBalance: sequelize.literal(`${maxFunc}(0, pendingBalance - ${amount})`)
             }, { transaction });
 
-            await tx.update({ 
-                status: 'cancelled', 
-                description: tx.description + ' (Reverted/Rejected)' 
+            await tx.update({
+                status: 'cancelled',
+                description: tx.description + ' (Reverted/Rejected)'
             }, { transaction });
         }
     }
@@ -214,17 +214,18 @@ const revertPending = async (userId, amount, orderId, transaction = null) => {
  */
 const calculateWithdrawalFee = (amount, settings) => {
     if (!settings || !settings.withdrawalTiers || !Array.isArray(settings.withdrawalTiers)) {
-        return 0; // Fallback to 0 if no config
+        return 0;
     }
 
-    const tier = settings.withdrawalTiers.find(t => amount >= t.min && amount <= t.max);
-    if (tier) {
-        return parseFloat(tier.fee) || 0;
-    }
+    const tier = settings.withdrawalTiers.find(t => Number(amount) >= Number(t.min) && Number(amount) <= Number(t.max));
+    const matched = tier || settings.withdrawalTiers[settings.withdrawalTiers.length - 1];
+    if (!matched) return 0;
 
-    // Fallback if amount exceeds all tiers, find the last tier fee
-    const lastTier = settings.withdrawalTiers[settings.withdrawalTiers.length - 1];
-    return lastTier ? parseFloat(lastTier.fee) || 0 : 0;
+    // Support both flat fee and percentage-based fee
+    if (matched.feeType === 'percent' && matched.feePercent) {
+        return Math.round((parseFloat(matched.feePercent) / 100) * Number(amount));
+    }
+    return parseFloat(matched.fee) || 0;
 };
 
 /**
@@ -234,11 +235,11 @@ const calculateWithdrawalFee = (amount, settings) => {
  */
 const getUserRoleBalances = async (userId, transaction = null) => {
     const roles = ['customer', 'seller', 'marketer', 'delivery_agent', 'service_provider', 'station_manager'];
-    
-    let wallet = await Wallet.findOne({ 
-        where: { userId }, 
+
+    let wallet = await Wallet.findOne({
+        where: { userId },
         transaction,
-        lock: transaction ? transaction.LOCK.UPDATE : false 
+        lock: transaction ? transaction.LOCK.UPDATE : false
     });
     if (!wallet) {
         wallet = await Wallet.create({ userId, balance: 0, pendingBalance: 0, successBalance: 0 }, { transaction });

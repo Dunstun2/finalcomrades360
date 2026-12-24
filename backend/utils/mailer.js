@@ -1,6 +1,8 @@
 // Attempt to send real email using Nodemailer if SMTP env vars are set and nodemailer is installed.
 // Falls back to console logging in development.
 
+const { stripWhatsAppFormatting } = require('./templateUtils');
+
 let _transporter = null;
 
 function getTransporter() {
@@ -30,6 +32,7 @@ function getTransporter() {
 }
 
 async function sendEmail(to, subject, text) {
+  const cleanText = typeof text === 'string' ? stripWhatsAppFormatting(text) : text;
   const transporter = getTransporter();
   const { SMTP_USER, SMTP_FROM } = process.env || {};
 
@@ -38,7 +41,7 @@ async function sendEmail(to, subject, text) {
       from: SMTP_FROM || `Comrades360 <${SMTP_USER}>`,
       to,
       subject,
-      text
+      text: cleanText
     });
     console.log(`✅ [EMAIL SENT] To: ${to} | Subject: ${subject} | MessageId: ${info.messageId}`);
     return { success: true, method: 'smtp', messageId: info.messageId };
@@ -51,7 +54,7 @@ async function sendEmail(to, subject, text) {
   console.log(`To: ${to}`);
   console.log(`Subject: ${subject}`);
   console.log('-'.repeat(80));
-  console.log(text);
+  console.log(cleanText);
   console.log('='.repeat(80) + '\n');
   return { success: true, method: 'simulation' };
 }

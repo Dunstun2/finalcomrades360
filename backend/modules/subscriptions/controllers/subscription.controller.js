@@ -379,6 +379,7 @@ class SubscriptionController {
         paymentMethod: paymentMethod || 'mpesa',
         paymentSubType: 'mpesa_prepay',
         paymentProofUrl: 'pending_stk_push',
+        allowPendingStkPush: true,
         guestName: guestData?.name,
         guestEmail: guestData?.email,
         guestPhone: guestData?.phone,
@@ -464,6 +465,15 @@ class SubscriptionController {
       const ownerId = sub?.userId || order?.userId;
       if (!isAdmin && ownerId && ownerId !== userId) {
         return res.status(403).json({ error: 'Unauthorized: you can only confirm payment for your own subscription' });
+      }
+
+      const cleanProofId = typeof paymentId === 'string' ? paymentId.trim() : '';
+      const validProofExtensions = /\.(jpg|jpeg|png|webp|pdf)$/i;
+      if (cleanProofId && !validProofExtensions.test(cleanProofId.split('?')[0].split('#')[0])) {
+        return res.status(400).json({ error: 'Invalid payment proof format. Must be an uploaded image (JPG, PNG, WEBP) or PDF receipt document.' });
+      }
+      if (!isAdmin && !cleanProofId && (!order || !order.paymentProofUrl || order.paymentProofUrl === 'pending_stk_push')) {
+        return res.status(400).json({ error: 'Payment proof screenshot is required before submitting payment confirmation.' });
       }
 
       // If subscription has a plan with templateSchedule, ensure MealSchedule rows exist
@@ -2235,9 +2245,11 @@ class SubscriptionController {
       const userRole = String(req.user?.role || '').toLowerCase().replace(/[^a-z0-9]/g, '');
       const isAdmin = userRole === 'admin' || userRole === 'superadmin';
       const { paymentProofUrl, paymentMethod, paymentSubType, note } = req.body;
+      const cleanProof = typeof paymentProofUrl === 'string' ? paymentProofUrl.trim() : '';
+      const validProofExtensions = /\.(jpg|jpeg|png|webp|pdf)$/i;
 
-      if (!paymentProofUrl && !note) {
-        return res.status(400).json({ error: 'Please provide a payment proof screenshot or transaction details.' });
+      if (cleanProof && !validProofExtensions.test(cleanProof.split('?')[0].split('#')[0])) {
+        return res.status(400).json({ error: 'Invalid payment proof format. Must be an uploaded image (JPG, PNG, WEBP) or PDF receipt document.' });
       }
 
       const sub = await Subscription.findByPk(subscriptionId, {
@@ -2263,6 +2275,10 @@ class SubscriptionController {
         where: { subscriptionId: sub.id },
         order: [['createdAt', 'DESC']]
       });
+
+      if (!cleanProof && (!order || !order.paymentProofUrl || order.paymentProofUrl === 'pending_stk_push')) {
+        return res.status(400).json({ error: 'Please upload a payment proof screenshot (JPG, PNG, WEBP, or PDF).' });
+      }
 
       // Prevent redundant resubmissions if already pending verification
       if (sub.status === 'Pending' && order && order.paymentVerificationStatus === 'pending') {
@@ -2370,9 +2386,15 @@ class SubscriptionController {
     try {
       const { token } = req.params;
       const { paymentProofUrl, paymentMethod, paymentSubType, note } = req.body;
+      const cleanProof = typeof paymentProofUrl === 'string' ? paymentProofUrl.trim() : '';
+      const validProofExtensions = /\.(jpg|jpeg|png|webp|pdf)$/i;
 
       if (!token) {
         return res.status(400).json({ error: 'Guest token is required' });
+      }
+
+      if (cleanProof && !validProofExtensions.test(cleanProof.split('?')[0].split('#')[0])) {
+        return res.status(400).json({ error: 'Invalid payment proof format. Must be an uploaded image (JPG, PNG, WEBP) or PDF receipt document.' });
       }
 
       const sub = await Subscription.findOne({
@@ -2392,6 +2414,10 @@ class SubscriptionController {
         where: { subscriptionId: sub.id },
         order: [['createdAt', 'DESC']]
       });
+
+      if (!cleanProof && (!order || !order.paymentProofUrl || order.paymentProofUrl === 'pending_stk_push')) {
+        return res.status(400).json({ error: 'Please upload a payment proof screenshot (JPG, PNG, WEBP, or PDF).' });
+      }
 
       if (order) {
         const updateData = {

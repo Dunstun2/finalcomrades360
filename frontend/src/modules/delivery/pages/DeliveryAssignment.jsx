@@ -377,7 +377,11 @@ const DeliveryAssignment = () => {
                                                         <div>
                                                             <p className="text-sm font-black text-gray-900 leading-tight">#{order.orderNumber}</p>
                                                             <p className="text-[10px] text-gray-400 font-bold uppercase tracking-tighter">
-                                                                {isParentRow ? 'Consolidated Group' : `${order.OrderItems?.length || 0} items • ${formatPrice(order.total)}`}
+                                                                {isParentRow
+                                                                    ? 'Consolidated Group'
+                                                                    : (order.voucherCode && Number(order.voucherAmount) > 0
+                                                                        ? `${order.OrderItems?.length || 0} items • Order: ${formatPrice(Number(order.total || 0) + Number(order.voucherAmount || 0))} • Voucher: -${formatPrice(order.voucherAmount)} • ${(order.paymentConfirmed || order.paymentMethod === 'wallet' || order.paymentMethod === 'loyalty_points') || Number(order.total || 0) <= 0 ? 'Paid' : `Due: ${formatPrice(order.total)}`}`
+                                                                        : `${order.OrderItems?.length || 0} items • ${formatPrice(order.total)}`)}
                                                             </p>
                                                         </div>
                                                     </div>

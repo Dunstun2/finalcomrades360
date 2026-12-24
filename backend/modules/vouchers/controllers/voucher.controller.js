@@ -23,6 +23,41 @@ const voucherService = require('../services/voucherService');
 const mpesaService = require('../../../scripts/services/mpesaService');
 const { normalizeKenyanPhone } = require('../../../middleware/validators');
 
+const extractPhoneLast9 = (raw) => {
+  if (!raw) return null;
+  const str = String(raw).trim();
+  if (!str || str.startsWith('nophone_') || str.startsWith('placeholder-') || str === 'System') return null;
+  const digits = str.replace(/\D/g, '');
+  return digits.length >= 9 ? digits.slice(-9) : null;
+};
+
+const normalizeRealEmail = (raw) => {
+  if (!raw) return null;
+  const str = String(raw).trim().toLowerCase();
+  if (!str || str.startsWith('noemail_') || str.startsWith('placeholder-') || !str.includes('@')) return null;
+  return str;
+};
+
+const findExistingUserForVoucher = async ({ phone, email }) => {
+  const orConditions = [];
+  const phoneLast9 = extractPhoneLast9(phone);
+  const cleanEmail = normalizeRealEmail(email);
+
+  if (phoneLast9) {
+    orConditions.push({ phone: { [Op.like]: `%${phoneLast9}` } });
+    orConditions.push({ businessPhone: { [Op.like]: `%${phoneLast9}` } });
+  }
+  if (cleanEmail) {
+    orConditions.push({ email: cleanEmail });
+  }
+
+  if (orConditions.length === 0) return null;
+  return User.findOne({
+    where: { [Op.or]: orConditions },
+    attributes: ['id', 'phone', 'businessPhone', 'email']
+  });
+};
+
 const SAFE_ORDER_ATTRIBUTES = [
   'id', 'orderNumber', 'checkoutGroupId', 'checkoutOrderNumber', 'trackingNumber',
   'status', 'returnStatus', 'total', 'voucherCode', 'voucherAmount', 'deliveryFee',
@@ -167,6 +202,48 @@ const fetchRichVoucherOrders = async ({ orderIds = [], orderNumbers = [], vouche
   return { byId, byNumber, byVoucherCode, allOrders };
 };
 
+/**
+ * Hydrate an array of Voucher model instances with full Order objects
+ * for each redemption and any associatedOrders matched by voucherCode.
+ */
+const hydrateVouchersWithOrders = async (vouchers = []) => {
+  if (!Array.isArray(vouchers) || vouchers.length === 0) return [];
+
+  const orderIds = [];
+  const orderNumbers = [];
+  const voucherCodes = [];
+
+  vouchers.forEach(v => {
+    if (v.code) voucherCodes.push(String(v.code).trim().toUpperCase());
+    (v.redemptions || []).forEach(r => {
+      if (r.orderId) orderIds.push(r.orderId);
+      if (r.orderNumber) orderNumbers.push(r.orderNumber);
+    });
+  });
+
+  const { byId, byNumber, byVoucherCode } = await fetchRichVoucherOrders({
+    orderIds,
+    orderNumbers,
+    voucherCodes
+  });
+
+  return vouchers.map(v => {
+    const plain = typeof v.get === 'function' ? v.get({ plain: true }) : { ...v };
+    plain.redemptions = (plain.redemptions || []).map(r => {
+      const matchedOrder =
+        (r.orderId && byId.get(r.orderId)) ||
+        (r.orderNumber && byNumber.get(r.orderNumber)) ||
+        null;
+      return {
+        ...r,
+        order: matchedOrder
+      };
+    });
+    plain.associatedOrders = byVoucherCode.get(String(plain.code || '').trim().toUpperCase()) || [];
+    return plain;
+  });
+};
+
 class VoucherController {
   /**
    * Initiate purchase of a voucher package (registered or guest user)
@@ -205,7 +282,7 @@ class VoucherController {
         return res.status(400).json({ success: false, message: 'This voucher package is sold out.' });
       }
 
-      const userId = req.user?.id || null;
+      const authUserId = req.user?.id || null;
       let cleanBuyerPhone = buyerPhone;
       try {
         cleanBuyerPhone = normalizeKenyanPhone(buyerPhone);
@@ -218,6 +295,20 @@ class VoucherController {
         try {
           cleanRecPhone = normalizeKenyanPhone(recipientPhone);
         } catch (e) { }
+      }
+
+      const normalizedBuyerEmail = buyerEmail ? buyerEmail.trim().toLowerCase() : (req.user?.email || null);
+
+      // Even for guest purchases, link to an existing user account if phone/email matches
+      let userId = authUserId;
+      if (!userId) {
+        const matchedUser = await findExistingUserForVoucher({
+          phone: cleanBuyerPhone,
+          email: normalizedBuyerEmail
+        });
+        if (matchedUser) {
+          userId = matchedUser.id;
+        }
       }
 
       // Check max purchase per user if logged in
@@ -305,7 +396,8 @@ class VoucherController {
           await t.commit();
 
           // Send async notification (don't block response)
-          voucherService.sendVoucherNotifications(voucher, 'purchase').catch(() => { });
+          voucherService.sendVoucherNotifications(voucher, 'purchase', { packageName: pkg.name })
+            .catch(err => console.error('[VoucherController.initiatePurchase] Wallet notification failed:', err.message));
 
           return res.status(201).json({
             success: true,
@@ -319,7 +411,7 @@ class VoucherController {
       }
 
       // ── Handle M-Pesa Manual / Till / Paybill Payment ───────────────────────
-      if (['mpesa_manual', 'mpesa_till', 'mpesa_paybill'].includes(paymentMethod) || paymentMethod !== 'wallet') {
+      if (['mpesa_manual', 'mpesa_till', 'mpesa_paybill'].includes(paymentMethod)) {
         const { paymentProofUrl = null } = req.body;
 
         const voucher = await Voucher.create({
@@ -327,7 +419,7 @@ class VoucherController {
           voucherPackageId: pkg.id,
           userId: userId || null,
           buyerName: buyerName.trim(),
-          buyerEmail: buyerEmail ? buyerEmail.trim().toLowerCase() : (req.user?.email || null),
+          buyerEmail: normalizedBuyerEmail,
           buyerPhone: cleanBuyerPhone,
           isGift: !!isGift,
           recipientName: isGift && recipientName ? recipientName.trim() : null,
@@ -350,28 +442,13 @@ class VoucherController {
           paymentVerificationStatus: 'pending'
         });
 
-        // Notify admin via WhatsApp/SMS about pending manual payment
-        try {
-          const adminPhone = process.env.ADMIN_WHATSAPP_NUMBER || process.env.ADMIN_PHONE;
-          if (adminPhone) {
-            const { sendMessage } = require('../../../utils/messageService');
-            await sendMessage({
-              to: adminPhone,
-              channel: 'whatsapp',
-              message: `🔔 *New Manual Payment Voucher*\n\nVoucher: ${voucher.code}\nBuyer: ${buyerName} (${cleanBuyerPhone})\nPackage: ${pkg.name}\nAmount: KES ${pkg.purchasePrice}\n${paymentProofUrl ? '📎 Payment screenshot uploaded' : '⚠️ No screenshot uploaded yet'}\n\nPlease verify in Admin → Voucher Management → Pending Verification.`
-            }).catch(() => { });
-          }
-        } catch (notifErr) { /* non-blocking */ }
+        // Notify admin about pending manual payment (non-blocking)
+        voucherService.sendVoucherAdminPendingAlert(voucher, pkg)
+          .catch(err => console.error('[VoucherController.initiatePurchase] Admin alert failed:', err.message));
 
-        // Notify buyer about pending verification
-        try {
-          const { sendMessage } = require('../../../utils/messageService');
-          await sendMessage({
-            to: cleanBuyerPhone,
-            channel: 'whatsapp',
-            message: `✅ *Voucher Purchase Received*\n\nHi ${buyerName},\n\nYour payment for voucher *${voucher.code}* (KES ${pkg.purchasePrice}) has been received and is pending admin verification.\n\nYour voucher will be activated within 24 hours once payment is confirmed. You'll receive a notification.\n\n_Comrades360_`
-          }).catch(() => { });
-        } catch (notifErr) { /* non-blocking */ }
+        // Notify buyer about pending verification (non-blocking)
+        voucherService.sendVoucherNotifications(voucher, 'pending', { packageName: pkg.name })
+          .catch(err => console.error('[VoucherController.initiatePurchase] Buyer pending notification failed:', err.message));
 
         return res.status(201).json({
           success: true,
@@ -412,7 +489,7 @@ class VoucherController {
           voucherPackageId: pkg.id,
           userId: userId || null,
           buyerName: buyerName.trim(),
-          buyerEmail: buyerEmail ? buyerEmail.trim().toLowerCase() : (req.user?.email || null),
+          buyerEmail: normalizedBuyerEmail,
           buyerPhone: cleanBuyerPhone,
           isGift: !!isGift,
           recipientName: isGift && recipientName ? recipientName.trim() : null,
@@ -514,7 +591,8 @@ class VoucherController {
 
               await t.commit();
 
-              voucherService.sendVoucherNotifications(voucher, 'purchase').catch(() => { });
+              voucherService.sendVoucherNotifications(voucher, 'purchase', { packageName: voucher.package?.name })
+                .catch(err => console.error('[VoucherController.checkPaymentStatus] Notification failed:', err.message));
 
               return res.json({
                 success: true,
@@ -692,13 +770,23 @@ class VoucherController {
   async myVouchers(req, res) {
     try {
       const userId = req.user.id;
-      const user = await User.findByPk(userId);
-      const userPhoneNorm = user?.phone ? user.phone.replace(/\D/g, '').slice(-9) : null;
+      const user = await User.findByPk(userId, {
+        attributes: ['id', 'phone', 'businessPhone', 'email']
+      });
+
+      const phoneLast9Set = new Set(
+        [extractPhoneLast9(user?.phone), extractPhoneLast9(user?.businessPhone)].filter(Boolean)
+      );
+      const userEmail = normalizeRealEmail(user?.email);
 
       const whereConditions = [{ userId }];
-      if (userPhoneNorm) {
-        whereConditions.push({ recipientPhone: { [Op.like]: `%${userPhoneNorm}` } });
-        whereConditions.push({ buyerPhone: { [Op.like]: `%${userPhoneNorm}` } });
+      for (const phoneNorm of phoneLast9Set) {
+        whereConditions.push({ recipientPhone: { [Op.like]: `%${phoneNorm}` } });
+        whereConditions.push({ buyerPhone: { [Op.like]: `%${phoneNorm}` } });
+      }
+      if (userEmail) {
+        whereConditions.push({ recipientEmail: userEmail });
+        whereConditions.push({ buyerEmail: userEmail });
       }
 
       const vouchers = await Voucher.findAll({
@@ -720,10 +808,139 @@ class VoucherController {
         order: [['createdAt', 'DESC']]
       });
 
+      // Backfill userId for previously purchased guest vouchers whose buyer matches this account
+      const unlinkedIdsToClaim = vouchers
+        .filter(v => {
+          if (v.userId) return false;
+          const buyerPhoneNorm = extractPhoneLast9(v.buyerPhone);
+          const buyerEmailNorm = normalizeRealEmail(v.buyerEmail);
+          const matchesBuyerPhone = buyerPhoneNorm && phoneLast9Set.has(buyerPhoneNorm);
+          const matchesBuyerEmail = buyerEmailNorm && userEmail && buyerEmailNorm === userEmail;
+          return Boolean(matchesBuyerPhone || matchesBuyerEmail);
+        })
+        .map(v => v.id);
+
+      if (unlinkedIdsToClaim.length > 0) {
+        Voucher.update({ userId }, { where: { id: { [Op.in]: unlinkedIdsToClaim }, userId: null } })
+          .catch(err => console.warn('[VoucherController.myVouchers] Auto-link backfill failed:', err.message));
+      }
+
+      const hydratedVouchers = await hydrateVouchersWithOrders(vouchers);
+
+      return res.json({
+        success: true,
+        data: hydratedVouchers
+      });
+    } catch (err) {
+      console.error('[VoucherController.myVouchers] Error:', err);
+      return res.status(500).json({ success: false, message: 'Failed to load user vouchers.' });
+    }
+  }
+
+  /**
+   * Public guest lookup portal: Code and/or Phone lookup
+   * Supports looking up by voucher code only, phone number only, or both.
+   * Includes pending-verification vouchers so buyers can track approval status.
+   * POST /api/vouchers/lookup
+   */
+  async lookupVoucher(req, res) {
+    try {
+      const { code, phone } = req.body || {};
+      const cleanCode = typeof code === 'string' ? code.trim().toUpperCase() : '';
+      const rawPhoneDigits = typeof phone === 'string' ? phone.replace(/\D/g, '') : '';
+      const phoneNorm = rawPhoneDigits.length >= 9 ? rawPhoneDigits.slice(-9) : '';
+
+      if (!cleanCode && !rawPhoneDigits) {
+        return res.status(400).json({
+          success: false,
+          message: 'Please enter either a voucher code or a phone number.'
+        });
+      }
+
+      if (rawPhoneDigits && !phoneNorm) {
+        return res.status(400).json({
+          success: false,
+          message: 'Please enter a valid phone number (at least 9 digits).'
+        });
+      }
+
+      // Allow both completed vouchers and those pending manual payment verification
+      const visibilityFilter = {
+        [Op.or]: [
+          { paymentStatus: 'completed' },
+          { paymentVerificationStatus: 'pending' }
+        ]
+      };
+
+      let matchedVouchers = [];
+
+      if (cleanCode) {
+        const voucher = await Voucher.findOne({
+          where: {
+            [Op.and]: [
+              { code: cleanCode },
+              visibilityFilter
+            ]
+          },
+          include: [
+            { model: VoucherPackage, as: 'package', required: false },
+            { model: VoucherRedemption, as: 'redemptions', required: false }
+          ]
+        });
+
+        if (!voucher) {
+          return res.status(404).json({
+            success: false,
+            message: 'Voucher not found. Please check the code and try again.'
+          });
+        }
+
+        // If phone was ALSO provided, verify it matches buyer or recipient
+        if (phoneNorm) {
+          const buyerNorm = voucher.buyerPhone ? voucher.buyerPhone.replace(/\D/g, '').slice(-9) : '';
+          const recNorm = voucher.recipientPhone ? voucher.recipientPhone.replace(/\D/g, '').slice(-9) : '';
+          if (phoneNorm !== buyerNorm && phoneNorm !== recNorm) {
+            return res.status(403).json({
+              success: false,
+              message: 'Phone number does not match this voucher. Please verify your phone number or search with only the voucher code.'
+            });
+          }
+        }
+
+        matchedVouchers = [voucher];
+      } else {
+        // Phone-only lookup: return all matching vouchers for buyer or recipient
+        matchedVouchers = await Voucher.findAll({
+          where: {
+            [Op.and]: [
+              {
+                [Op.or]: [
+                  { buyerPhone: { [Op.like]: `%${phoneNorm}` } },
+                  { recipientPhone: { [Op.like]: `%${phoneNorm}` } }
+                ]
+              },
+              visibilityFilter
+            ]
+          },
+          include: [
+            { model: VoucherPackage, as: 'package', required: false },
+            { model: VoucherRedemption, as: 'redemptions', required: false }
+          ],
+          order: [['createdAt', 'DESC']]
+        });
+
+        if (matchedVouchers.length === 0) {
+          return res.status(404).json({
+            success: false,
+            message: 'No vouchers found for this phone number.'
+          });
+        }
+      }
+
       const orderIds = [];
       const orderNumbers = [];
       const voucherCodes = [];
-      vouchers.forEach(v => {
+      matchedVouchers.forEach(v => {
         if (v.code) voucherCodes.push(v.code.trim().toUpperCase());
         (v.redemptions || []).forEach(r => {
           if (r.orderId) orderIds.push(r.orderId);
@@ -737,113 +954,54 @@ class VoucherController {
         voucherCodes
       });
 
-      const hydratedVouchers = vouchers.map(v => {
-        const plain = v.get({ plain: true });
-        plain.redemptions = (plain.redemptions || []).map(r => {
+      const formattedVouchers = matchedVouchers.map(voucher => {
+        const codeUpper = String(voucher.code || '').trim().toUpperCase();
+        const associatedOrders = byVoucherCode.get(codeUpper) || [];
+
+        const redemptions = (voucher.redemptions || []).map(r => {
           const matchedOrder =
             (r.orderId && byId.get(r.orderId)) ||
             (r.orderNumber && byNumber.get(r.orderNumber)) ||
             null;
+
           return {
-            ...r,
+            id: r.id,
+            type: r.type,
+            amount: r.amount,
+            previousBalance: r.previousBalance,
+            newBalance: r.newBalance,
+            orderId: r.orderId || matchedOrder?.id || null,
+            orderNumber: r.orderNumber || matchedOrder?.orderNumber || null,
+            notes: r.notes || null,
+            createdAt: r.createdAt,
             order: matchedOrder
           };
         });
-        plain.associatedOrders = byVoucherCode.get(String(plain.code || '').trim().toUpperCase()) || [];
-        return plain;
-      });
-
-      return res.json({
-        success: true,
-        data: hydratedVouchers
-      });
-    } catch (err) {
-      console.error('[VoucherController.myVouchers] Error:', err);
-      return res.status(500).json({ success: false, message: 'Failed to load user vouchers.' });
-    }
-  }
-
-  /**
-   * Public guest lookup portal: Code + Phone lookup
-   * POST /api/vouchers/lookup
-   */
-  async lookupVoucher(req, res) {
-    try {
-      const { code, phone } = req.body;
-      if (!code || !phone) {
-        return res.status(400).json({ success: false, message: 'Both voucher code and phone number are required.' });
-      }
-
-      const cleanCode = code.trim().toUpperCase();
-      const phoneNorm = phone.replace(/\D/g, '').slice(-9);
-
-      const voucher = await Voucher.findOne({
-        where: { code: cleanCode, paymentStatus: 'completed' },
-        include: [
-          { model: VoucherPackage, as: 'package', required: false },
-          { model: VoucherRedemption, as: 'redemptions', required: false }
-        ]
-      });
-
-      if (!voucher) {
-        return res.status(404).json({ success: false, message: 'Voucher not found or payment not completed.' });
-      }
-
-      // Check phone match against buyer or recipient
-      const buyerNorm = voucher.buyerPhone ? voucher.buyerPhone.replace(/\D/g, '').slice(-9) : '';
-      const recNorm = voucher.recipientPhone ? voucher.recipientPhone.replace(/\D/g, '').slice(-9) : '';
-
-      if (phoneNorm !== buyerNorm && phoneNorm !== recNorm) {
-        return res.status(403).json({
-          success: false,
-          message: 'Phone number does not match this voucher. Please verify your phone number.'
-        });
-      }
-
-      const redemptionOrderIds = (voucher.redemptions || []).map(r => r.orderId).filter(Boolean);
-      const redemptionOrderNumbers = (voucher.redemptions || []).map(r => r.orderNumber).filter(Boolean);
-      const { byId, byNumber, allOrders } = await fetchRichVoucherOrders({
-        orderIds: redemptionOrderIds,
-        orderNumbers: redemptionOrderNumbers,
-        voucherCodes: [cleanCode]
-      });
-
-      const redemptions = (voucher.redemptions || []).map(r => {
-        const matchedOrder =
-          (r.orderId && byId.get(r.orderId)) ||
-          (r.orderNumber && byNumber.get(r.orderNumber)) ||
-          null;
 
         return {
-          id: r.id,
-          type: r.type,
-          amount: r.amount,
-          previousBalance: r.previousBalance,
-          newBalance: r.newBalance,
-          orderId: r.orderId || matchedOrder?.id || null,
-          orderNumber: r.orderNumber || matchedOrder?.orderNumber || null,
-          notes: r.notes || null,
-          createdAt: r.createdAt,
-          order: matchedOrder
-        };
-      });
-
-      // Full My Orders-equivalent data for the verified voucher holder
-      return res.json({
-        success: true,
-        data: {
           code: voucher.code,
           initialValue: voucher.initialValue,
           currentBalance: voucher.currentBalance,
           applicableScope: voucher.applicableScope,
           status: voucher.status,
+          paymentStatus: voucher.paymentStatus,
+          paymentVerificationStatus: voucher.paymentVerificationStatus,
+          paymentRejectionReason: voucher.paymentRejectionReason || null,
           expiresAt: voucher.expiresAt,
+          createdAt: voucher.createdAt,
           isGift: voucher.isGift,
           recipientName: voucher.recipientName,
           giftMessage: voucher.giftMessage,
           redemptions,
-          associatedOrders: allOrders
-        }
+          associatedOrders
+        };
+      });
+
+      // Backwards-compatible: `data` holds the first/most recent match, `vouchers` holds all matches
+      return res.json({
+        success: true,
+        data: formattedVouchers[0],
+        vouchers: formattedVouchers
       });
     } catch (err) {
       console.error('[VoucherController.lookupVoucher] Error:', err);
@@ -936,14 +1094,20 @@ class VoucherController {
           { model: VoucherPackage, as: 'package', required: false },
           { model: VoucherRedemption, as: 'redemptions', required: false }
         ],
-        order: [['createdAt', 'DESC']],
+        order: [
+          ['createdAt', 'DESC'],
+          [{ model: VoucherRedemption, as: 'redemptions' }, 'createdAt', 'DESC']
+        ],
+        distinct: true,
         limit: Number(limit),
         offset
       });
 
+      const hydratedRows = await hydrateVouchersWithOrders(rows);
+
       return res.json({
         success: true,
-        data: rows,
+        data: hydratedRows,
         pagination: {
           total: count,
           page: Number(page),
@@ -1092,7 +1256,8 @@ class VoucherController {
         await t.commit();
 
         // Send notification
-        voucherService.sendVoucherNotifications(voucher, 'purchase').catch(() => { });
+        voucherService.sendVoucherNotifications(voucher, 'purchase')
+          .catch(err => console.error('[VoucherController.directIssue] Notification failed:', err.message));
 
         return res.status(201).json({
           success: true,
@@ -1138,6 +1303,13 @@ class VoucherController {
         performedBy: `Admin#${req.user?.id || 'sys'}`
       });
 
+      // Notify customer/recipient about balance adjustment (non-blocking)
+      voucherService.sendVoucherNotifications(result.voucher, 'balance_adjusted', {
+        previousBalance: result.previousBalance,
+        newBalance: result.newBalance,
+        reason: reason || 'Manual admin balance adjustment'
+      }).catch(err => console.error('[VoucherController.adjustBalance] Notification failed:', err.message));
+
       return res.json({
         success: true,
         message: `Voucher balance adjusted from KES ${result.previousBalance} to KES ${result.newBalance}`,
@@ -1173,6 +1345,7 @@ class VoucherController {
         return res.status(400).json({ success: false, message: 'additionalDays or newExpiryDate is required.' });
       }
 
+      const previousExpiry = voucher.expiresAt;
       const updates = { expiresAt: targetDate };
       // Reactivate if it was expired and now future date and has balance
       if (voucher.status === 'expired' && targetDate > new Date() && Number(voucher.currentBalance) > 0) {
@@ -1180,6 +1353,11 @@ class VoucherController {
       }
 
       await voucher.update(updates);
+
+      // Notify customer/recipient about expiry extension (non-blocking)
+      voucherService.sendVoucherNotifications(voucher, 'expiry_extended', {
+        previousExpiry
+      }).catch(err => console.error('[VoucherController.extendExpiry] Notification failed:', err.message));
 
       return res.json({
         success: true,
@@ -1212,6 +1390,11 @@ class VoucherController {
         revokedAt: new Date(),
         revokedBy: req.user?.id || null
       });
+
+      // Notify customer/recipient about revocation (non-blocking)
+      voucherService.sendVoucherNotifications(voucher, 'revoked', {
+        reason: reason || 'Revoked by admin'
+      }).catch(err => console.error('[VoucherController.revokeVoucher] Notification failed:', err.message));
 
       return res.json({
         success: true,
@@ -1261,6 +1444,11 @@ class VoucherController {
         adminNotes: voucher.adminNotes ? `${voucher.adminNotes}\n${note}` : note
       });
 
+      // Notify customer/recipient about restoration (non-blocking)
+      voucherService.sendVoucherNotifications(voucher, 'restored', {
+        reason: reason || 'Admin verified customer ownership'
+      }).catch(err => console.error('[VoucherController.restoreVoucher] Notification failed:', err.message));
+
       return res.json({
         success: true,
         message: `Voucher ${voucher.code} restored to "${restoreStatus}".`,
@@ -1293,15 +1481,17 @@ class VoucherController {
       const targetPhone = voucher.isGift && voucher.recipientPhone ? voucher.recipientPhone : voucher.buyerPhone;
       console.log(`[VoucherController.resendNotification] Voucher found: ${voucher.code}, Sending to: ${targetPhone}`);
 
-      // Send notification
-      await voucherService.sendVoucherNotifications(voucher, 'purchase');
-      console.log(`[VoucherController.resendNotification] Notification sent successfully for ${voucher.code}`);
+      // Send notification across enabled channels; throw if all channels fail
+      const result = await voucherService.sendVoucherNotifications(voucher, 'resend', { throwOnAllFailed: true });
+      console.log(`[VoucherController.resendNotification] Notification sent for ${voucher.code} via [${result.sentChannels.join(', ')}]`);
 
       return res.json({
         success: true,
-        message: `Notification resent to ${targetPhone}`,
+        message: `Notification resent via ${result.sentChannels.join(', ')} to ${targetPhone || voucher.buyerEmail}`,
         voucherCode: voucher.code,
-        targetPhone: targetPhone
+        targetPhone: targetPhone,
+        sentChannels: result.sentChannels,
+        failedChannels: result.failedChannels
       });
     } catch (err) {
       console.error('[VoucherController.resendNotification] Error:', err);
@@ -1449,29 +1639,9 @@ class VoucherController {
 
         await t.commit();
 
-        // Notify buyer/recipient
-        try {
-          const { sendMessage } = require('../../../utils/messageService');
-          const recipientPhone = voucher.isGift ? voucher.recipientPhone : voucher.buyerPhone;
-          const recipientName = voucher.isGift ? voucher.recipientName : voucher.buyerName;
-          const targetPhone = recipientPhone || voucher.buyerPhone;
-          const targetName = recipientName || voucher.buyerName;
-
-          await sendMessage({
-            to: targetPhone,
-            channel: 'whatsapp',
-            message: `🎉 *Voucher Activated!*\n\nHi ${targetName},\n\nYour voucher *${voucher.code}* is now active!\n\n💰 Balance: KES ${Number(voucher.initialValue).toLocaleString()}\n📅 Valid Until: ${new Date(voucher.expiresAt).toLocaleDateString('en-KE', { day: 'numeric', month: 'short', year: 'numeric' })}\n\nUse it at checkout on comrades360.shop 🛒\n\n_Comrades360_`
-          }).catch(() => { });
-
-          // Also notify buyer if gift
-          if (voucher.isGift && voucher.buyerPhone && voucher.buyerPhone !== targetPhone) {
-            await sendMessage({
-              to: voucher.buyerPhone,
-              channel: 'whatsapp',
-              message: `✅ *Gift Voucher Activated!*\n\nHi ${voucher.buyerName}, your gift voucher *${voucher.code}* for ${voucher.recipientName} has been activated and sent to them!\n\n_Comrades360_`
-            }).catch(() => { });
-          }
-        } catch (notifErr) { /* non-blocking */ }
+        // Notify buyer / gift recipient across enabled channels (non-blocking)
+        voucherService.sendVoucherNotifications(voucher, 'activated', { packageName: voucher.package?.name })
+          .catch(err => console.error('[VoucherController.approveManualPayment] Notification failed:', err.message));
 
         return res.json({
           success: true,
@@ -1523,15 +1693,9 @@ class VoucherController {
         revokedBy: adminId
       });
 
-      // Notify buyer
-      try {
-        const { sendMessage } = require('../../../utils/messageService');
-        await sendMessage({
-          to: voucher.buyerPhone,
-          channel: 'whatsapp',
-          message: `❌ *Voucher Payment Rejected*\n\nHi ${voucher.buyerName},\n\nUnfortunately, we could not verify your payment for voucher *${voucher.code}*.\n\nReason: ${reason}\n\nPlease contact support if you believe this is an error or try purchasing again at comrades360.shop\n\n_Comrades360_`
-        }).catch(() => { });
-      } catch (notifErr) { /* non-blocking */ }
+      // Notify buyer across enabled channels (non-blocking)
+      voucherService.sendVoucherNotifications(voucher, 'rejected', { reason })
+        .catch(err => console.error('[VoucherController.rejectManualPayment] Notification failed:', err.message));
 
       return res.json({
         success: true,

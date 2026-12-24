@@ -24,7 +24,8 @@ import {
   Ticket,
   Layers,
   Info,
-  DollarSign
+  DollarSign,
+  PiggyBank
 } from 'lucide-react';
 import paymentMethodApi from '../../../shared/services/paymentMethodApi';
 
@@ -33,6 +34,7 @@ const SCOPES_CONFIG = [
   { id: 'fastfood', label: 'Fast Food Orders', icon: Utensils, color: 'orange' },
   { id: 'vouchers', label: 'Voucher Purchases', icon: Ticket, color: 'purple' },
   { id: 'subscriptions', label: 'Subscriptions', icon: Layers, color: 'emerald' },
+  { id: 'wallet_deposit', label: 'Wallet Funding / Deposit', icon: PiggyBank, color: 'green' },
 ];
 
 const ROLES_OPTIONS = [
@@ -81,7 +83,7 @@ export default function AdminPaymentMethods() {
     type: 'manual_verification',
     isEnabled: true,
     displayOrder: 0,
-    allowedScopes: ['marketplace', 'fastfood', 'vouchers', 'subscriptions'],
+    allowedScopes: ['marketplace', 'fastfood', 'vouchers', 'subscriptions', 'wallet_deposit'],
     minOrderAmount: 0,
     maxOrderAmount: '',
     restrictedCategoryIds: [],
@@ -336,11 +338,10 @@ export default function AdminPaymentMethods() {
       {/* Top Banner / Feedback Alert */}
       {feedback.text && (
         <div
-          className={`p-4 rounded-xl flex items-center justify-between shadow-sm border transition-all ${
-            feedback.type === 'success'
-              ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-              : 'bg-red-50 text-red-800 border-red-200'
-          }`}
+          className={`p-4 rounded-xl flex items-center justify-between shadow-sm border transition-all ${feedback.type === 'success'
+            ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+            : 'bg-red-50 text-red-800 border-red-200'
+            }`}
         >
           <div className="flex items-center space-x-3">
             {feedback.type === 'success' ? (
@@ -447,11 +448,10 @@ export default function AdminPaymentMethods() {
         <div className="flex flex-wrap items-center gap-1.5">
           <button
             onClick={() => setFilterScope('all')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
-              filterScope === 'all'
-                ? 'bg-gray-900 text-white shadow-xs'
-                : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
-            }`}
+            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition ${filterScope === 'all'
+              ? 'bg-gray-900 text-white shadow-xs'
+              : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
+              }`}
           >
             All Scopes ({totalCount})
           </button>
@@ -469,11 +469,10 @@ export default function AdminPaymentMethods() {
               <button
                 key={scope.id}
                 onClick={() => setFilterScope(scope.id)}
-                className={`flex items-center space-x-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
-                  filterScope === scope.id
-                    ? 'bg-emerald-600 text-white shadow-xs'
-                    : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
-                }`}
+                className={`flex items-center space-x-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition ${filterScope === scope.id
+                  ? 'bg-emerald-600 text-white shadow-xs'
+                  : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
+                  }`}
               >
                 <Icon className="w-3.5 h-3.5" />
                 <span>{scope.label}</span>
@@ -535,25 +534,23 @@ export default function AdminPaymentMethods() {
             return (
               <div
                 key={method.id}
-                className={`bg-white rounded-2xl border p-5 transition-all shadow-xs ${
-                  method.isLocked
-                    ? 'border-red-200 bg-red-50/20'
-                    : method.isEnabled
+                className={`bg-white rounded-2xl border p-5 transition-all shadow-xs ${method.isLocked
+                  ? 'border-red-200 bg-red-50/20'
+                  : method.isEnabled
                     ? 'border-emerald-100 hover:border-emerald-300'
                     : 'border-gray-200 opacity-75'
-                }`}
+                  }`}
               >
                 <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
                   {/* Left: Icon, Name, Code, Badges */}
                   <div className="flex items-start space-x-4">
                     <div
-                      className={`p-3 rounded-xl shrink-0 ${
-                        method.isLocked
-                          ? 'bg-red-100 text-red-600'
-                          : method.isEnabled
+                      className={`p-3 rounded-xl shrink-0 ${method.isLocked
+                        ? 'bg-red-100 text-red-600'
+                        : method.isEnabled
                           ? 'bg-emerald-100 text-emerald-700'
                           : 'bg-gray-100 text-gray-400'
-                      }`}
+                        }`}
                     >
                       <Icon className="w-6 h-6" />
                     </div>
@@ -680,21 +677,19 @@ export default function AdminPaymentMethods() {
                           method.isLocked
                             ? `Locked platform-wide: ${method.lockedReason}`
                             : method.isEnabled
-                            ? 'Click to Disable'
-                            : 'Click to Enable'
+                              ? 'Click to Disable'
+                              : 'Click to Enable'
                         }
-                        className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
-                          method.isLocked
-                            ? 'bg-red-300 cursor-not-allowed opacity-60'
-                            : method.isEnabled
+                        className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${method.isLocked
+                          ? 'bg-red-300 cursor-not-allowed opacity-60'
+                          : method.isEnabled
                             ? 'bg-emerald-600'
                             : 'bg-gray-300'
-                        }`}
+                          }`}
                       >
                         <span
-                          className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
-                            method.isEnabled && !method.isLocked ? 'translate-x-5' : 'translate-x-0'
-                          }`}
+                          className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${method.isEnabled && !method.isLocked ? 'translate-x-5' : 'translate-x-0'
+                            }`}
                         />
                       </button>
                     </div>
@@ -949,16 +944,15 @@ export default function AdminPaymentMethods() {
                       <div
                         key={scope.id}
                         onClick={() => toggleScopeInForm(scope.id)}
-                        className={`flex items-center space-x-3 p-3 rounded-xl border cursor-pointer transition ${
-                          isChecked
-                            ? 'bg-emerald-50/60 border-emerald-300 text-emerald-900'
-                            : 'bg-white border-gray-200 text-gray-500 hover:bg-gray-50'
-                        }`}
+                        className={`flex items-center space-x-3 p-3 rounded-xl border cursor-pointer transition ${isChecked
+                          ? 'bg-emerald-50/60 border-emerald-300 text-emerald-900'
+                          : 'bg-white border-gray-200 text-gray-500 hover:bg-gray-50'
+                          }`}
                       >
                         <input
                           type="checkbox"
                           checked={isChecked}
-                          onChange={() => {}} // handled by parent onClick
+                          onChange={() => { }} // handled by parent onClick
                           className="h-4 w-4 text-emerald-600 focus:ring-emerald-500 border-gray-300 rounded"
                         />
                         <Icon className="w-4 h-4 shrink-0" />
@@ -1014,11 +1008,10 @@ export default function AdminPaymentMethods() {
                         type="button"
                         key={role.id}
                         onClick={() => toggleRoleInForm(role.id)}
-                        className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition ${
-                          isChecked
-                            ? 'bg-emerald-600 text-white border-emerald-600'
-                            : 'bg-white text-gray-600 border-gray-200 hover:bg-gray-50'
-                        }`}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition ${isChecked
+                          ? 'bg-emerald-600 text-white border-emerald-600'
+                          : 'bg-white text-gray-600 border-gray-200 hover:bg-gray-50'
+                          }`}
                       >
                         {role.label}
                       </button>

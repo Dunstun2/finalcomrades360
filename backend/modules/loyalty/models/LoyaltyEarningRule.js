@@ -16,11 +16,15 @@ module.exports = (sequelize) => {
       type: DataTypes.ENUM(
         'base_earning',           // Base points earned per KES
         'subscription_bonus',     // Multiplier for subscription members
+        'subscription_package',   // Points for subscription packages
         'category_multiplier',    // Different multiplier per category
         'order_type_multiplier',  // Different multiplier per order type (fastfood, products, etc)
         'tier_multiplier',        // Tiered based on order value
         'seasonal_bonus',         // Temporary seasonal bonus
-        'custom_event'            // Custom events (referral, review, etc)
+        'custom_event',           // Custom events (referral, review, etc)
+        'spending_milestone',     // Points at spending thresholds
+        'product_purchase',       // Bonus for specific products
+        'custom'                  // Custom rule type
       ),
       allowNull: false,
       comment: 'Type of earning rule'
@@ -29,6 +33,21 @@ module.exports = (sequelize) => {
       type: DataTypes.DECIMAL(10, 4),
       allowNull: false,
       comment: 'The multiplier or earning rate value'
+    },
+    amount: {
+      type: DataTypes.DECIMAL(10, 2),
+      allowNull: true,
+      comment: 'KES amount required or spent (for base_earning, spending_milestone, subscription_package)'
+    },
+    productCategory: {
+      type: DataTypes.STRING,
+      allowNull: true,
+      comment: 'Product category or tier level (for category_multiplier, tier_multiplier, etc)'
+    },
+    applicableProducts: {
+      type: DataTypes.TEXT,
+      allowNull: true,
+      comment: 'Comma-separated list of applicable products'
     },
     description: {
       type: DataTypes.TEXT,
