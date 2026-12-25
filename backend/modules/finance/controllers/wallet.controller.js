@@ -1,6 +1,15 @@
 const { User, Wallet, Transaction, PlatformConfig, sequelize, Subscription, Plan, Benefit, Feature } = require('../../../database/models.registry');
 const { calculateWithdrawalFee, getUserRoleBalances, transferEarningsToCustomerWallet } = require('../../../utils/walletHelpers');
-const { createNotification } = require('../../../utils/notificationHelpers');
+const {
+  createNotification,
+  notifyDepositRequested,
+  notifyDepositConfirmed,
+  notifyDepositRejected,
+  notifyWithdrawalRequested,
+  notifyWithdrawalApproved,
+  notifyWithdrawalRejected,
+  notifyAdminsWalletEvent
+} = require('../../../utils/notificationHelpers');
 
 // Admin endpoints for withdrawal management
 const getAdminWithdrawals = async (req, res) => {
@@ -78,16 +87,11 @@ const approveWithdrawal = async (req, res) => {
 
     await t.commit();
 
-    // Notify customer about approval
+    // Notify customer about approval (multi-channel: in-app + WhatsApp/SMS/Email)
     try {
-      await createNotification(
-        tx.userId,
-        '✅ Withdrawal Approved',
-        `Your withdrawal request of KES ${tx.amount.toFixed(2)} has been approved. Net amount KES ${(tx.amount - (tx.fee || 0)).toFixed(2)} will be processed shortly.`,
-        'success'
-      );
+      await notifyWithdrawalApproved(tx.userId, tx.amount, tx.fee || 0, confirmationReference);
     } catch (notifyErr) {
-      console.error('Error notifying user of approval:', notifyErr.message);
+      console.error('Error notifying user of withdrawal approval:', notifyErr.message);
     }
 
     res.json({
@@ -144,16 +148,11 @@ const rejectWithdrawal = async (req, res) => {
 
     await t.commit();
 
-    // Notify customer about rejection
+    // Notify customer about rejection (multi-channel: in-app + WhatsApp/SMS/Email)
     try {
-      await createNotification(
-        tx.userId,
-        '❌ Withdrawal Rejected',
-        `Your withdrawal request of KES ${tx.amount.toFixed(2)} has been rejected and the amount has been refunded to your wallet. Reason: ${reason || 'Contact support for details'}`,
-        'error'
-      );
+      await notifyWithdrawalRejected(tx.userId, tx.amount, reason);
     } catch (notifyErr) {
-      console.error('Error notifying user of rejection:', notifyErr.message);
+      console.error('Error notifying user of withdrawal rejection:', notifyErr.message);
     }
 
     res.json({
@@ -509,37 +508,21 @@ const withdraw = async (req, res) => {
 
     await t.commit();
 
-    // Notify customer about withdrawal request
+    // Notify customer about withdrawal request (multi-channel: in-app + WhatsApp/SMS/Email)
     try {
-      const paymentMethodLabel = paymentMethod === 'bank' ? 'Bank Transfer' : 'M-Pesa';
-      await createNotification(
-        userId,
-        '📤 Withdrawal Request Submitted',
-        `Your ${paymentMethodLabel} withdrawal request for KES ${amount.toFixed(2)} has been received. ${fee > 0 ? `Fee: KES ${fee.toFixed(2)}. Net amount: KES ${netAmount.toFixed(2)}.` : 'No fees.'} We'll process this shortly.`,
-        'info'
-      );
+      await notifyWithdrawalRequested(userId, amount, fee, netAmount, paymentMethod);
     } catch (notifyErr) {
       console.error('Error sending withdrawal notification to customer:', notifyErr.message);
     }
 
-    // Notify admins about new withdrawal request
+    // Notify admins about new withdrawal request (in-app only)
     try {
-      const admins = await User.findAll({
-        where: { role: ['admin', 'super_admin'] },
-        attributes: ['id', 'name']
-      });
-
       const paymentMethodLabel = paymentMethod === 'bank' ? 'Bank Transfer' : 'M-Pesa';
       const userRoleLabel = userRole.charAt(0).toUpperCase() + userRole.slice(1).replace('_', ' ');
-
-      for (const admin of admins) {
-        await createNotification(
-          admin.id,
-          '🔔 New Withdrawal Request',
-          `${user.name} (${userRoleLabel}) submitted a ${paymentMethodLabel} withdrawal: KES ${amount.toFixed(2)} | Fee: KES ${fee.toFixed(2)} | Net: KES ${netAmount.toFixed(2)}`,
-          'warning'
-        );
-      }
+      await notifyAdminsWalletEvent(
+        '🔔 New Withdrawal Request',
+        `${user.name} (${userRoleLabel}) submitted a ${paymentMethodLabel} withdrawal: KES ${Number(amount).toFixed(2)} | Fee: KES ${Number(fee).toFixed(2)} | Net: KES ${Number(netAmount).toFixed(2)}`
+      );
     } catch (adminNotifyErr) {
       console.error('Error sending withdrawal notification to admins:', adminNotifyErr.message);
     }
@@ -579,7 +562,7 @@ const withdrawFunds = async (req, res) => {
 
     await wallet.decrement({ balance: amount }, { transaction: t });
 
-    await Transaction.create({
+    const tx = await Transaction.create({
       userId,
       amount,
       type: 'debit',
@@ -589,6 +572,20 @@ const withdrawFunds = async (req, res) => {
     }, { transaction: t });
 
     await t.commit();
+
+    // Notify customer about the withdrawal (fee=0, net=amount for this legacy path)
+    try {
+      await notifyWithdrawalRequested(userId, amount, 0, amount, 'mpesa');
+    } catch (_) { }
+
+    // Notify admins
+    try {
+      await notifyAdminsWalletEvent(
+        '🔔 New Withdrawal Request',
+        `A user submitted a withdrawal: KES ${Number(amount).toFixed(2)} (processed immediately via legacy path).`
+      );
+    } catch (_) { }
+
     res.json({ message: 'Withdrawal successful', balance: wallet.balance - amount });
   } catch (error) {
     await t.rollback();
@@ -707,6 +704,19 @@ const requestDeposit = async (req, res) => {
 
     await t.commit();
 
+    // Notify customer that their deposit request was received (multi-channel)
+    try {
+      await notifyDepositRequested(userId, depositAmount, paymentMethod, paymentReference);
+    } catch (_) { }
+
+    // Notify admins about the new deposit request (in-app only)
+    try {
+      await notifyAdminsWalletEvent(
+        '🔔 New Deposit Request',
+        `A customer has submitted a deposit request for KES ${depositAmount.toFixed(2)} via ${paymentMethod || 'M-Pesa'}.${paymentReference ? ` Reference: ${paymentReference}.` : ''} Please verify and confirm.`
+      );
+    } catch (_) { }
+
     res.json({
       success: true,
       message: 'Deposit request submitted. It will be credited after admin verification.',
@@ -770,14 +780,9 @@ const confirmDeposit = async (req, res) => {
     await t.commit();
     await wallet.reload();
 
-    // Notify customer
+    // Notify customer (multi-channel: in-app + WhatsApp/SMS/Email)
     try {
-      await createNotification(
-        userId,
-        '✅ Deposit Confirmed',
-        `Your deposit of KES ${creditAmount.toFixed(2)} has been verified and credited to your wallet!${wasAdjusted ? ' (Amount was adjusted by admin based on proof.)' : ''}`,
-        'success'
-      );
+      await notifyDepositConfirmed(userId, creditAmount, wasAdjusted, tx.amount);
     } catch (notifyErr) {
       console.error('Error sending deposit confirmation notification:', notifyErr.message);
     }
@@ -820,14 +825,9 @@ const rejectDeposit = async (req, res) => {
 
     await t.commit();
 
-    // Notify customer about deposit rejection
+    // Notify customer about deposit rejection (multi-channel)
     try {
-      await createNotification(
-        tx.userId,
-        '❌ Deposit Request Rejected',
-        `Your deposit request for KES ${tx.amount.toFixed(2)} has been rejected. ${reason ? `Reason: ${reason}` : 'Please contact support if you have questions.'}`,
-        'error'
-      );
+      await notifyDepositRejected(tx.userId, tx.amount, reason);
     } catch (notifyErr) {
       console.error('Error sending deposit rejection notification:', notifyErr.message);
     }

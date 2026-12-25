@@ -36,6 +36,12 @@ export default function SystemSettings() {
         withdrawalStatus: 'Your withdrawal of KES {amount} has been processed successfully! 💰',
         withdrawalSuccessEmailSubject: 'Withdrawal Processed',
         withdrawalSuccessEmailBody: 'Hi {name}, your withdrawal of {amount} has been processed successfully. It should reflect in your account shortly.',
+        walletDepositRequested: `Hello {name}, your deposit request of KES {amount} via {method} has been received. ✅\n\n{refLine}Our team will verify and credit your wallet shortly.\n\n💼 View your wallet: {walletUrl}`,
+        walletDepositConfirmed: `Hello {name}, great news! 🎉\n\nYour deposit of KES {amount} has been verified and credited to your wallet.\n{adjustNote}\n💼 View your wallet balance: {walletUrl}`,
+        walletDepositRejected: `Hello {name}, unfortunately your deposit request of KES {amount} has been rejected. ❌\n\n{reasonLine}\n\nIf you believe this is an error, please contact our support team.\n🛟 Support: {supportUrl}`,
+        walletWithdrawalRequested: `Hello {name}, your {method} withdrawal request for KES {amount} has been received. 📤\n\n{feeLine}\n\nWe'll process this shortly. You'll be notified once the transfer is complete.\n\n💼 View your wallet: {walletUrl}`,
+        walletWithdrawalApproved: `Hello {name}, your withdrawal of KES {amount} has been approved and processed! ✅\n\nNet amount sent to your account: KES {netAmount}\n{refLine}\n\nPlease allow a few minutes for the funds to reflect in your account.`,
+        walletWithdrawalRejected: `Hello {name}, your withdrawal request of KES {amount} has been rejected and the amount has been refunded to your wallet. ❌\n\n{reasonLine}\n\n💼 Your wallet has been restored. Check your balance here: {walletUrl}`,
         WELCOME_MARKETER_CREATED: 'Hello {name}, your account has been created by {marketerName}. Your temporary password is: {tempPassword}. Please login at {loginUrl} and change your password immediately.',
         idVerificationApproved: `Hello {name},\n\nGreat news! Your identity has been verified and your Comrades360 account is now fully activated.\n\nYou can now access all features including applying for seller, delivery, or service provider roles.\n\nWelcome to the verified community!\n\n— Comrades360 Team`,
         idVerificationRejected: `Hello {name},\n\nWe regret to inform you that your identity verification was not successful.\n\nReason: {rejectionReason}\n\nPlease log in and re-upload a clear, valid National ID document to try again.\n\nIf you believe this is an error, contact our support team.\n\n— Comrades360 Team`,
@@ -672,8 +678,8 @@ export default function SystemSettings() {
               key={tab.id}
               onClick={() => setActiveTab(tab.id)}
               className={`flex-shrink-0 flex items-center gap-2 px-5 py-2.5 text-sm font-bold rounded-full transition-all border ${activeTab === tab.id
-                  ? 'bg-blue-600 text-white border-blue-600 shadow-md shadow-blue-100'
-                  : 'bg-white text-gray-600 border-gray-100 hover:border-gray-200 hover:bg-gray-50'
+                ? 'bg-blue-600 text-white border-blue-600 shadow-md shadow-blue-100'
+                : 'bg-white text-gray-600 border-gray-100 hover:border-gray-200 hover:bg-gray-50'
                 }`}
             >
               <span>{tab.icon}</span>
@@ -1127,9 +1133,9 @@ export default function SystemSettings() {
                     </div>
                     <div className="flex items-center gap-3">
                       <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${whatsappStatus.status === 'ready' || whatsappStatus.status === 'cloud_active' ? 'bg-green-100 text-green-700' :
-                          whatsappStatus.status === 'qr_ready' ? 'bg-orange-100 text-orange-700' :
-                            whatsappStatus.status === 'initializing' ? 'bg-blue-100 text-blue-700' :
-                              'bg-red-100 text-red-700'
+                        whatsappStatus.status === 'qr_ready' ? 'bg-orange-100 text-orange-700' :
+                          whatsappStatus.status === 'initializing' ? 'bg-blue-100 text-blue-700' :
+                            'bg-red-100 text-red-700'
                         }`}>
                         {whatsappStatus.status.replace('_', ' ')}
                       </span>
@@ -1172,8 +1178,8 @@ export default function SystemSettings() {
                         <p className="text-sm text-gray-500 max-w-xs mx-auto">Messages are being sent directly via Meta's infrastructure. No QR code or mobile link is required for this method.</p>
                         <div className="mt-6 flex flex-col gap-2">
                           <span className={`px-3 py-1 rounded-full text-xs font-bold inline-block mx-auto ${settings.whatsapp_config.metaAccessToken && settings.whatsapp_config.metaPhoneNumberId
-                              ? 'bg-green-100 text-green-700'
-                              : 'bg-red-100 text-red-700'
+                            ? 'bg-green-100 text-green-700'
+                            : 'bg-red-100 text-red-700'
                             }`}>
                             {settings.whatsapp_config.metaAccessToken && settings.whatsapp_config.metaPhoneNumberId
                               ? 'Credentials Configured'

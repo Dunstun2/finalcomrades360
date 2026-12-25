@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import api from '../../../utils/api';
+import { useWalletNotifications } from '../../../hooks/useWalletNotifications';
 import {
   Wallet as WalletIcon, ArrowDownCircle, ArrowUpCircle, Upload,
   Clock, CheckCircle, XCircle, RefreshCw, Info, AlertTriangle,
@@ -112,6 +113,24 @@ export default function CustomerWallet() {
   }, []);
 
   useEffect(() => { fetchWallet(); }, [fetchWallet]);
+
+  // ── Real-time wallet notifications via Socket.IO ───────────
+  // When the backend emits notification:new for a deposit or withdrawal event,
+  // show a brief banner and refresh the wallet so balances are always current.
+  const [realtimeAlert, setRealtimeAlert] = useState(null);
+
+  useWalletNotifications({
+    onDepositUpdate: (notification) => {
+      setRealtimeAlert({ type: notification.type || 'info', text: notification.message || notification.title });
+      fetchWallet();
+      setTimeout(() => setRealtimeAlert(null), 7000);
+    },
+    onWithdrawalUpdate: (notification) => {
+      setRealtimeAlert({ type: notification.type || 'info', text: notification.message || notification.title });
+      fetchWallet();
+      setTimeout(() => setRealtimeAlert(null), 7000);
+    },
+  });
 
   // Load available payment methods for wallet deposit
   useEffect(() => {
@@ -407,6 +426,20 @@ export default function CustomerWallet() {
         <div className="flex items-center gap-2 bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-lg">
           <AlertTriangle size={16} />
           {error}
+        </div>
+      )}
+
+      {/* Real-time wallet update alert */}
+      {realtimeAlert && (
+        <div className={`flex items-center gap-2 px-4 py-3 rounded-lg border text-sm font-medium animate-pulse ${realtimeAlert.type === 'success'
+            ? 'bg-green-50 border-green-200 text-green-800'
+            : realtimeAlert.type === 'error'
+              ? 'bg-red-50 border-red-200 text-red-700'
+              : 'bg-blue-50 border-blue-200 text-blue-800'
+          }`}>
+          {realtimeAlert.type === 'success' ? <CheckCircle size={16} /> : realtimeAlert.type === 'error' ? <XCircle size={16} /> : <Info size={16} />}
+          {realtimeAlert.text}
+          <button onClick={() => setRealtimeAlert(null)} className="ml-auto text-gray-400 hover:text-gray-600">✕</button>
         </div>
       )}
 

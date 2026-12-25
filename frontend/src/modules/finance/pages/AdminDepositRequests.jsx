@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import api from '../../../utils/api';
+import { getSocket } from '../../../shared/services/socket';
 import {
   CheckCircle, XCircle, RefreshCw, AlertTriangle, User, ExternalLink,
   Clock, Wallet, History, Settings,
@@ -352,6 +353,19 @@ function PendingTab({ onCountChange }) {
   }, []);
 
   useEffect(() => { fetchDeposits(); }, [fetchDeposits]);
+
+  // Real-time: when an admin notification about a new deposit arrives, refresh the list
+  useEffect(() => {
+    const socket = getSocket();
+    const handler = (notification) => {
+      const title = (notification?.title || '').toLowerCase();
+      if (title.includes('deposit')) {
+        fetchDeposits();
+      }
+    };
+    socket.on('notification:new', handler);
+    return () => { socket.off('notification:new', handler); };
+  }, [fetchDeposits]);
 
   const handleConfirm = async (txId, amount, userName, overrideAmount, note) => {
     const creditAmt = overrideAmount && overrideAmount !== amount ? overrideAmount : amount;

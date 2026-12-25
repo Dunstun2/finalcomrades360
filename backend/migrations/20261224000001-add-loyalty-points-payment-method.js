@@ -12,6 +12,7 @@ module.exports = {
       );
 
       if (existing.length === 0) {
+        const nowFn = queryInterface.sequelize.getDialect() === 'sqlite' ? "datetime('now')" : 'NOW()';
         // Add loyalty_points payment method using raw query
         await queryInterface.sequelize.query(
           `INSERT INTO payment_methods (
@@ -35,8 +36,8 @@ module.exports = {
             'Your loyalty points will be converted to wallet credit at the configured rate. Points are deducted instantly upon order placement.',
             false,
             'Instant',
-            datetime('now'),
-            datetime('now')
+            ${nowFn},
+            ${nowFn}
           )`,
           { transaction }
         );

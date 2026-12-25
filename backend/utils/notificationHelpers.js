@@ -1080,6 +1080,205 @@ async function notifyCustomerReadyForCollection(order, agent) {
     }, { id: fullOrder.userId, name: fullOrder.customerName || fullOrder.user?.name, phone: fullOrder.customerPhone || fullOrder.user?.phone, email: fullOrder.customerEmail || fullOrder.user?.email }, fullOrder);
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// WALLET NOTIFICATIONS — Deposits & Withdrawals
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Notify customer that their deposit request was received (pending verification).
+ */
+async function notifyDepositRequested(userId, amount, paymentMethod, paymentReference) {
+    const user = await User.findByPk(userId, { attributes: ['id', 'name', 'phone', 'email'] });
+    if (!user) return;
+
+    const fmtAmount = Number(amount).toLocaleString('en-KE');
+    const methodLabel = (paymentMethod || 'M-Pesa').replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
+    const refLine = paymentReference ? `\nReference: ${paymentReference}` : '';
+    const walletUrl = `${getFrontendUrl()}/dashboard/wallet`;
+
+    const defaultTemplate =
+        `Hello {name}, your deposit request of KES {amount} via {method} has been received. ✅\n\n` +
+        `{refLine}` +
+        `Our team will verify and credit your wallet shortly.\n\n` +
+        `💼 View your wallet: {walletUrl}`;
+
+    await sendCustomerNotificationAcrossChannels('walletDepositRequested', {
+        name: user.name || 'Customer',
+        amount: fmtAmount,
+        method: methodLabel,
+        refLine: refLine ? refLine.trim() + '\n' : '',
+        walletUrl,
+        title: '📥 Deposit Request Received',
+        type: 'info',
+        defaultTemplate
+    }, user);
+}
+
+/**
+ * Notify customer that their deposit has been confirmed and balance credited.
+ */
+async function notifyDepositConfirmed(userId, creditedAmount, wasAdjusted, originalAmount) {
+    const user = await User.findByPk(userId, { attributes: ['id', 'name', 'phone', 'email'] });
+    if (!user) return;
+
+    const fmtCredited = Number(creditedAmount).toLocaleString('en-KE');
+    const walletUrl = `${getFrontendUrl()}/dashboard/wallet`;
+    const adjustNote = wasAdjusted
+        ? `\n⚠️ Note: Your deposit was adjusted from KES ${Number(originalAmount).toLocaleString('en-KE')} to KES ${fmtCredited} based on the verified payment amount.`
+        : '';
+
+    const defaultTemplate =
+        `Hello {name}, great news! 🎉\n\n` +
+        `Your deposit of KES {amount} has been verified and credited to your wallet.\n` +
+        `{adjustNote}\n` +
+        `💼 View your wallet balance: {walletUrl}`;
+
+    await sendCustomerNotificationAcrossChannels('walletDepositConfirmed', {
+        name: user.name || 'Customer',
+        amount: fmtCredited,
+        adjustNote,
+        walletUrl,
+        title: '✅ Deposit Confirmed',
+        type: 'success',
+        defaultTemplate
+    }, user);
+}
+
+/**
+ * Notify customer that their deposit request was rejected.
+ */
+async function notifyDepositRejected(userId, amount, reason) {
+    const user = await User.findByPk(userId, { attributes: ['id', 'name', 'phone', 'email'] });
+    if (!user) return;
+
+    const fmtAmount = Number(amount).toLocaleString('en-KE');
+    const reasonLine = reason ? `Reason: ${reason}` : 'Please contact support for details.';
+    const supportUrl = `${getFrontendUrl()}/dashboard/support`;
+
+    const defaultTemplate =
+        `Hello {name}, unfortunately your deposit request of KES {amount} has been rejected. ❌\n\n` +
+        `{reasonLine}\n\n` +
+        `If you believe this is an error, please contact our support team.\n` +
+        `🛟 Support: {supportUrl}`;
+
+    await sendCustomerNotificationAcrossChannels('walletDepositRejected', {
+        name: user.name || 'Customer',
+        amount: fmtAmount,
+        reasonLine,
+        supportUrl,
+        title: '❌ Deposit Request Rejected',
+        type: 'error',
+        defaultTemplate
+    }, user);
+}
+
+/**
+ * Notify customer that their withdrawal request was received.
+ */
+async function notifyWithdrawalRequested(userId, amount, fee, netAmount, paymentMethod) {
+    const user = await User.findByPk(userId, { attributes: ['id', 'name', 'phone', 'email'] });
+    if (!user) return;
+
+    const fmtAmount = Number(amount).toLocaleString('en-KE');
+    const fmtNet = Number(netAmount).toLocaleString('en-KE');
+    const methodLabel = paymentMethod === 'bank' ? 'Bank Transfer' : 'M-Pesa';
+    const feeLine = Number(fee) > 0
+        ? `Processing fee: KES ${Number(fee).toLocaleString('en-KE')}\nNet payout: KES ${fmtNet}`
+        : `No processing fee — net payout: KES ${fmtNet}`;
+    const walletUrl = `${getFrontendUrl()}/dashboard/wallet`;
+
+    const defaultTemplate =
+        `Hello {name}, your {method} withdrawal request for KES {amount} has been received. 📤\n\n` +
+        `{feeLine}\n\n` +
+        `We'll process this shortly. You'll be notified once the transfer is complete.\n\n` +
+        `💼 View your wallet: {walletUrl}`;
+
+    await sendCustomerNotificationAcrossChannels('walletWithdrawalRequested', {
+        name: user.name || 'Customer',
+        amount: fmtAmount,
+        method: methodLabel,
+        feeLine,
+        walletUrl,
+        title: '📤 Withdrawal Request Submitted',
+        type: 'info',
+        defaultTemplate
+    }, user);
+}
+
+/**
+ * Notify customer that their withdrawal has been approved and payment sent.
+ */
+async function notifyWithdrawalApproved(userId, amount, fee, confirmationReference) {
+    const user = await User.findByPk(userId, { attributes: ['id', 'name', 'phone', 'email'] });
+    if (!user) return;
+
+    const fmtAmount = Number(amount).toLocaleString('en-KE');
+    const netAmount = Math.max(0, Number(amount) - Number(fee || 0));
+    const fmtNet = netAmount.toLocaleString('en-KE');
+    const refLine = confirmationReference ? `\nPayment reference: ${confirmationReference}` : '';
+
+    const defaultTemplate =
+        `Hello {name}, your withdrawal of KES {amount} has been approved and processed! ✅\n\n` +
+        `Net amount sent to your account: KES {netAmount}\n` +
+        `{refLine}\n` +
+        `Please allow a few minutes for the funds to reflect in your account.`;
+
+    await sendCustomerNotificationAcrossChannels('walletWithdrawalApproved', {
+        name: user.name || 'Customer',
+        amount: fmtAmount,
+        netAmount: fmtNet,
+        refLine: refLine ? refLine.trim() : '',
+        title: '✅ Withdrawal Approved',
+        type: 'success',
+        defaultTemplate
+    }, user);
+}
+
+/**
+ * Notify customer that their withdrawal was rejected and amount refunded.
+ */
+async function notifyWithdrawalRejected(userId, amount, reason) {
+    const user = await User.findByPk(userId, { attributes: ['id', 'name', 'phone', 'email'] });
+    if (!user) return;
+
+    const fmtAmount = Number(amount).toLocaleString('en-KE');
+    const reasonLine = reason ? `Reason: ${reason}` : 'Please contact support for details.';
+    const walletUrl = `${getFrontendUrl()}/dashboard/wallet`;
+
+    const defaultTemplate =
+        `Hello {name}, your withdrawal request of KES {amount} has been rejected and the amount has been refunded to your wallet. ❌\n\n` +
+        `{reasonLine}\n\n` +
+        `💼 Your wallet has been restored. Check your balance here: {walletUrl}`;
+
+    await sendCustomerNotificationAcrossChannels('walletWithdrawalRejected', {
+        name: user.name || 'Customer',
+        amount: fmtAmount,
+        reasonLine,
+        walletUrl,
+        title: '❌ Withdrawal Rejected — Refunded',
+        type: 'error',
+        defaultTemplate
+    }, user);
+}
+
+/**
+ * Notify all admins about a new deposit or withdrawal event.
+ * Uses in-app only since admins monitor the dashboard.
+ */
+async function notifyAdminsWalletEvent(title, message) {
+    try {
+        const admins = await User.findAll({
+            where: { role: ['admin', 'super_admin', 'superadmin'] },
+            attributes: ['id']
+        });
+        await Promise.all(admins.map(admin =>
+            createNotification(admin.id, title, message, 'warning').catch(() => { })
+        ));
+    } catch (err) {
+        logNotify(`ADMIN_WALLET_NOTIFY_FAIL: ${err.message}`);
+    }
+}
+
 module.exports = {
     createNotification,
     notifyDeliveryAgentAssignment,
@@ -1100,6 +1299,14 @@ module.exports = {
     notifyCustomerOrderCollected,
     notifySellerOrderEdited,
     notifyCustomerReadyForCollection,
+    // Wallet notifications
+    notifyDepositRequested,
+    notifyDepositConfirmed,
+    notifyDepositRejected,
+    notifyWithdrawalRequested,
+    notifyWithdrawalApproved,
+    notifyWithdrawalRejected,
+    notifyAdminsWalletEvent,
     logNotify,
     sendCustomerNotificationAcrossChannels,
     resolveCodMobileMoneyDetails

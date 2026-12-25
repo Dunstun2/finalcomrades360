@@ -6,7 +6,7 @@ export default function AdminTemplateEditorModal({ isOpen, onClose, onSuccess })
   const [templates, setTemplates] = useState({});
   const [selectedKey, setSelectedKey] = useState('');
   const [message, setMessage] = useState('');
-  
+
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -64,10 +64,17 @@ export default function AdminTemplateEditorModal({ isOpen, onClose, onSuccess })
   };
 
   const placeholders = {
-    orderPlaced: ['{name}', '{orderNumber}', '{total}'],
+    orderPlaced: ['{name}', '{orderNumber}', '{total}', '{deliveryFee}', '{paymentMethod}', '{deliveryMethod}', '{deliveryLocation}', '{trackUrl}'],
     sellerConfirmed: ['{name}', '{orderNumber}', '{sellerName}'],
-    orderInTransit: ['{name}', '{orderNumber}', '{agentName}'],
-    orderCancelled: ['{name}', '{orderNumber}', '{reason}']
+    orderInTransit: ['{name}', '{orderNumber}', '{agentName}', '{agentPhone}', '{deliveryMethod}', '{deliveryAddress}'],
+    orderCancelled: ['{name}', '{orderNumber}', '{reason}'],
+    agentTaskAssigned: ['{orderNumber}', '{deliveryType}', '{itemsList}', '{totalAmount}', '{pickupLocation}', '{deliveryLocation}', '{customerPhone}', '{quickAcceptUrl}', '{quickRejectUrl}', '{dashboardUrl}'],
+    walletDepositRequested: ['{name}', '{amount}', '{method}', '{refLine}', '{walletUrl}'],
+    walletDepositConfirmed: ['{name}', '{amount}', '{adjustNote}', '{walletUrl}'],
+    walletDepositRejected: ['{name}', '{amount}', '{reasonLine}', '{supportUrl}'],
+    walletWithdrawalRequested: ['{name}', '{amount}', '{method}', '{feeLine}', '{walletUrl}'],
+    walletWithdrawalApproved: ['{name}', '{amount}', '{netAmount}', '{refLine}'],
+    walletWithdrawalRejected: ['{name}', '{amount}', '{reasonLine}', '{walletUrl}'],
   };
 
   return (
@@ -98,17 +105,16 @@ export default function AdminTemplateEditorModal({ isOpen, onClose, onSuccess })
                 <button
                   key={key}
                   onClick={() => handleKeyChange(key)}
-                  className={`w-full text-left px-4 py-3 rounded-xl text-xs font-bold transition-all ${
-                    selectedKey === key 
-                    ? 'bg-indigo-50 text-indigo-700 border-2 border-indigo-200' 
-                    : 'text-gray-600 hover:bg-gray-50 border-2 border-transparent'
-                  }`}
+                  className={`w-full text-left px-4 py-3 rounded-xl text-xs font-bold transition-all ${selectedKey === key
+                      ? 'bg-indigo-50 text-indigo-700 border-2 border-indigo-200'
+                      : 'text-gray-600 hover:bg-gray-50 border-2 border-transparent'
+                    }`}
                 >
                   {key.replace(/([A-Z])/g, ' $1').replace(/^./, str => str.toUpperCase())}
                 </button>
               ))}
             </div>
-            
+
             {loading && <div className="py-10 text-center animate-pulse text-gray-300 text-[10px] font-bold">Loading...</div>}
           </div>
 
@@ -131,25 +137,25 @@ export default function AdminTemplateEditorModal({ isOpen, onClose, onSuccess })
                 </div>
 
                 <div className="space-y-3">
-                   <div className="flex items-center gap-2 text-[10px] font-black text-gray-400 uppercase tracking-widest">
-                      <FaCode /> Available Placeholders
-                   </div>
-                   <div className="flex flex-wrap gap-2">
-                      {(placeholders[selectedKey] || ['{name}']).map(p => (
-                        <button 
-                          key={p}
-                          onClick={() => setMessage(prev => prev + ' ' + p)}
-                          className="bg-gray-100 hover:bg-gray-200 text-gray-700 px-2 py-1 rounded-md text-[10px] font-mono font-bold transition-colors border border-gray-200"
-                        >
-                          {p}
-                        </button>
-                      ))}
-                   </div>
+                  <div className="flex items-center gap-2 text-[10px] font-black text-gray-400 uppercase tracking-widest">
+                    <FaCode /> Available Placeholders
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {(placeholders[selectedKey] || ['{name}']).map(p => (
+                      <button
+                        key={p}
+                        onClick={() => setMessage(prev => prev + ' ' + p)}
+                        className="bg-gray-100 hover:bg-gray-200 text-gray-700 px-2 py-1 rounded-md text-[10px] font-mono font-bold transition-colors border border-gray-200"
+                      >
+                        {p}
+                      </button>
+                    ))}
+                  </div>
                 </div>
 
                 <div className="bg-amber-50 p-4 rounded-xl border border-amber-100 flex gap-3">
-                    <FaInfoCircle className="text-amber-500 shrink-0 mt-0.5" />
-                    <p className="text-[10px] text-amber-800 leading-relaxed font-medium">Changes made here take effect immediately for all subsequent notifications. Ensure placeholders like <code className="bg-amber-100 px-1 rounded">{"{name}"}</code> are used correctly.</p>
+                  <FaInfoCircle className="text-amber-500 shrink-0 mt-0.5" />
+                  <p className="text-[10px] text-amber-800 leading-relaxed font-medium">Changes made here take effect immediately for all subsequent notifications. Ensure placeholders like <code className="bg-amber-100 px-1 rounded">{"{name}"}</code> are used correctly.</p>
                 </div>
 
                 {error && (

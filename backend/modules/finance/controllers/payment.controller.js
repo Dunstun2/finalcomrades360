@@ -753,6 +753,20 @@ const handleMpesaCallback = async (req, res) => {
           }
         }
 
+        // Notify customer about successful order payment
+        if (payment.order) {
+          try {
+            const { createNotification } = require('../../../utils/notificationHelpers');
+            const orderRef = payment.order.orderNumber || `#${payment.order.id}`;
+            await createNotification(
+              payment.userId,
+              '✅ Payment Received',
+              `Your payment of KES ${payment.amount} for order ${orderRef} has been confirmed via M-Pesa (${transactionData.mpesaReceiptNumber}).`,
+              'success'
+            );
+          } catch (_) { }
+        }
+
         // Log successful payment
         logPaymentActivity('payment_completed', {
           paymentId: payment.id,
@@ -1475,6 +1489,18 @@ const initiateWalletPayment = async (req, res) => {
       console.warn('⚠️ Failed to create commission or credit agent in wallet payment:', e);
     }
 
+    // Notify customer about successful wallet payment
+    try {
+      const { createNotification } = require('../../../utils/notificationHelpers');
+      const orderRef = order.orderNumber || `#${order.id}`;
+      await createNotification(
+        customer.id,
+        '✅ Payment Successful',
+        `KES ${amount} has been debited from your wallet for order ${orderRef}. Your new wallet balance is KES ${(parseFloat(customer.walletBalance) - amount).toFixed(2)}.`,
+        'success'
+      );
+    } catch (_) { }
+
     res.json({
       success: true,
       message: 'Payment completed successfully via Wallet',
@@ -1606,6 +1632,18 @@ const confirmManualPayment = async (req, res) => {
       });
 
       await t.commit();
+
+      // Notify customer about manually confirmed payment
+      try {
+        const { createNotification } = require('../../../utils/notificationHelpers');
+        const orderRef = order.orderNumber || `#${order.id}`;
+        await createNotification(
+          order.userId,
+          '✅ Payment Confirmed',
+          `Your payment of KES ${payment.amount} for order ${orderRef} has been confirmed by our team (Receipt: ${receipt}).`,
+          'success'
+        );
+      } catch (_) { }
 
       res.json({ success: true, message: 'Payment confirmed manually', order });
 
