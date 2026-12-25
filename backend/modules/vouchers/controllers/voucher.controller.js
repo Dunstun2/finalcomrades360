@@ -297,7 +297,7 @@ class VoucherController {
         } catch (e) { }
       }
 
-      const normalizedBuyerEmail = buyerEmail ? buyerEmail.trim().toLowerCase() : (req.user?.email || null);
+      const normalizedBuyerEmail = normalizeRealEmail(buyerEmail) || normalizeRealEmail(req.user?.email) || null;
 
       // Even for guest purchases, link to an existing user account if phone/email matches
       let userId = authUserId;
@@ -358,7 +358,7 @@ class VoucherController {
             voucherPackageId: pkg.id,
             userId,
             buyerName: buyerName.trim(),
-            buyerEmail: buyerEmail ? buyerEmail.trim().toLowerCase() : (req.user?.email || null),
+            buyerEmail: normalizedBuyerEmail,
             buyerPhone: cleanBuyerPhone,
             isGift: !!isGift,
             recipientName: isGift && recipientName ? recipientName.trim() : null,
@@ -1060,7 +1060,7 @@ class VoucherController {
    */
   async getAllVouchers(req, res) {
     try {
-      const { status, scope, search, paymentVerificationStatus, page = 1, limit = 20 } = req.query;
+      const { status, scope, search, paymentVerificationStatus, skipOrders, page = 1, limit = 20 } = req.query;
       const where = {};
 
       if (status && status !== 'all') {
@@ -1087,32 +1087,43 @@ class VoucherController {
         ];
       }
 
-      const offset = (Number(page) - 1) * Number(limit);
+      const numericLimit = Number(limit) || 20;
+      const shouldSkipOrders =
+        skipOrders === '1' ||
+        skipOrders === 'true' ||
+        paymentVerificationStatus === 'pending' ||
+        numericLimit <= 1;
+
+      const offset = (Number(page) - 1) * numericLimit;
+      const includes = [{ model: VoucherPackage, as: 'package', required: false }];
+      const order = [['createdAt', 'DESC']];
+
+      if (!shouldSkipOrders) {
+        includes.push({ model: VoucherRedemption, as: 'redemptions', required: false });
+        order.push([{ model: VoucherRedemption, as: 'redemptions' }, 'createdAt', 'DESC']);
+      }
+
       const { count, rows } = await Voucher.findAndCountAll({
         where,
-        include: [
-          { model: VoucherPackage, as: 'package', required: false },
-          { model: VoucherRedemption, as: 'redemptions', required: false }
-        ],
-        order: [
-          ['createdAt', 'DESC'],
-          [{ model: VoucherRedemption, as: 'redemptions' }, 'createdAt', 'DESC']
-        ],
+        include: includes,
+        order,
         distinct: true,
-        limit: Number(limit),
+        limit: numericLimit,
         offset
       });
 
-      const hydratedRows = await hydrateVouchersWithOrders(rows);
+      const data = shouldSkipOrders
+        ? rows.map(v => (typeof v.get === 'function' ? v.get({ plain: true }) : v))
+        : await hydrateVouchersWithOrders(rows);
 
       return res.json({
         success: true,
-        data: hydratedRows,
+        data,
         pagination: {
           total: count,
           page: Number(page),
-          totalPages: Math.ceil(count / Number(limit)),
-          limit: Number(limit)
+          totalPages: Math.ceil(count / numericLimit),
+          limit: numericLimit
         }
       });
     } catch (err) {
@@ -1596,25 +1607,43 @@ class VoucherController {
     try {
       const { id } = req.params;
       const adminId = req.user?.id;
-
-      const voucher = await Voucher.findByPk(id, {
-        include: [{ model: VoucherPackage, as: 'package', required: false }]
-      });
-
-      if (!voucher) {
-        return res.status(404).json({ success: false, message: 'Voucher not found.' });
-      }
-
-      if (voucher.paymentVerificationStatus !== 'pending') {
-        return res.status(400).json({
-          success: false,
-          message: `Voucher payment verification status is already: ${voucher.paymentVerificationStatus}`
-        });
-      }
-
       const t = await sequelize.transaction();
+      let pkg = null;
+      let voucher = null;
+
       try {
+        const findOpts = { transaction: t };
+        if (sequelize.getDialect() !== 'sqlite') {
+          findOpts.lock = t.LOCK.UPDATE;
+        }
+        voucher = await Voucher.findByPk(id, findOpts);
+
+        if (!voucher) {
+          await t.rollback();
+          return res.status(404).json({ success: false, message: 'Voucher not found.' });
+        }
+
+        if (voucher.paymentVerificationStatus !== 'pending') {
+          await t.rollback();
+          return res.status(400).json({
+            success: false,
+            message: `Voucher payment verification status is already: ${voucher.paymentVerificationStatus}`
+          });
+        }
+
+        if (voucher.paymentStatus === 'completed') {
+          await t.rollback();
+          return res.status(400).json({
+            success: false,
+            message: 'Voucher payment has already been completed.'
+          });
+        }
+
+        const isFutureValidFrom = voucher.validFrom && new Date(voucher.validFrom) > new Date();
+        const nextStatus = isFutureValidFrom ? (voucher.status || 'active') : 'active';
+
         await voucher.update({
+          status: nextStatus,
           paymentStatus: 'completed',
           paymentVerificationStatus: 'approved',
           paymentVerifiedAt: new Date(),
@@ -1632,26 +1661,27 @@ class VoucherController {
           notes: `Manual payment approved by Admin#${adminId}. Voucher activated.`
         }, { transaction: t });
 
-        // Increment sold count
+        // Increment sold count and load package metadata for notification
         if (voucher.voucherPackageId) {
+          pkg = await VoucherPackage.findByPk(voucher.voucherPackageId, { transaction: t });
           await VoucherPackage.increment('soldCount', { by: 1, where: { id: voucher.voucherPackageId }, transaction: t });
         }
 
         await t.commit();
-
-        // Notify buyer / gift recipient across enabled channels (non-blocking)
-        voucherService.sendVoucherNotifications(voucher, 'activated', { packageName: voucher.package?.name })
-          .catch(err => console.error('[VoucherController.approveManualPayment] Notification failed:', err.message));
-
-        return res.json({
-          success: true,
-          message: `Voucher ${voucher.code} approved and activated successfully.`,
-          data: voucher
-        });
       } catch (err) {
         await t.rollback();
         throw err;
       }
+
+      // Notify buyer / gift recipient across enabled channels (non-blocking)
+      voucherService.sendVoucherNotifications(voucher, 'activated', { packageName: pkg?.name })
+        .catch(err => console.error('[VoucherController.approveManualPayment] Notification failed:', err.message));
+
+      return res.json({
+        success: true,
+        message: `Voucher ${voucher.code} approved and activated successfully.`,
+        data: voucher
+      });
     } catch (err) {
       console.error('[VoucherController.approveManualPayment] Error:', err);
       return res.status(500).json({ success: false, message: err.message || 'Failed to approve payment.' });

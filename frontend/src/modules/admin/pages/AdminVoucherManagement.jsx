@@ -3,20 +3,16 @@ import {
   Tag, Plus, Search, Filter, RefreshCw, Edit, Trash2,
   ShieldCheck, AlertCircle, CheckCircle2, Clock, Gift,
   ArrowUpRight, DollarSign, Wallet, FileText, Ban, Calendar, X, Send,
-  FileImage, Eye, ChevronDown, ChevronUp
+  FileImage, Eye, ChevronDown, ChevronUp, Loader2
 } from 'lucide-react';
 import { useAuth } from '../../../contexts/AuthContext';
 import voucherApi from '../../vouchers/services/voucherApi';
 import { VoucherExpandedDetails, collectVoucherOrders } from '../../vouchers/components/VoucherOrderDetailsCard';
-
-const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:6000/api';
-const SERVER_BASE = API_BASE.replace('/api', '');
+import { resolveImageUrl } from '@/utils/imageUtils';
 
 const getImageUrl = (url) => {
   if (!url) return null;
-  if (url.startsWith('http://') || url.startsWith('https://')) return url;
-  const path = url.startsWith('/') ? url : `/${url}`;
-  return `${SERVER_BASE}${path}`;
+  return resolveImageUrl(url);
 };
 
 export default function AdminVoucherManagement() {
@@ -46,6 +42,7 @@ export default function AdminVoucherManagement() {
   const [revokeModal, setRevokeModal] = useState({ isOpen: false, voucher: null, reason: '' });
   const [restoreModal, setRestoreModal] = useState({ isOpen: false, voucher: null, reason: '' });
   const [verifyModal, setVerifyModal] = useState({ isOpen: false, voucher: null, action: '', reason: '' });
+  const [verifyingAction, setVerifyingAction] = useState(false);
   const [viewedScreenshots, setViewedScreenshots] = useState(() => new Set());
   const [pendingVerificationCount, setPendingVerificationCount] = useState(0);
 
@@ -94,20 +91,31 @@ export default function AdminVoucherManagement() {
     loadTabContent();
   }, [activeTab, vSearch, vStatus, vScope, vPage]);
 
+  useEffect(() => {
+    const handleRealtimeUpdate = (e) => {
+      if (e.detail?.scope === 'vouchers') {
+        loadTabContent({ silent: true });
+      }
+    };
+    window.addEventListener('realtime:data-updated', handleRealtimeUpdate);
+    return () => window.removeEventListener('realtime:data-updated', handleRealtimeUpdate);
+  }, [activeTab, vSearch, vStatus, vScope, vPage]);
+
   const showMsg = (text, type = 'success') => {
     setFeedback({ type, text });
     setTimeout(() => setFeedback({ type: '', text: '' }), 4000);
   };
 
-  const loadTabContent = async () => {
-    setLoading(true);
+  const loadTabContent = async (opts = {}) => {
+    const { silent = false } = opts;
+    if (!silent) setLoading(true);
     try {
       if (activeTab === 'analytics') {
         const res = await voucherApi.getAnalytics();
         if (res.data?.success) setAnalytics(res.data.data);
         // Also get pending verification count for tab badge
         try {
-          const pendRes = await voucherApi.getAllVouchers({ paymentVerificationStatus: 'pending', limit: 1 });
+          const pendRes = await voucherApi.getAllVouchers({ paymentVerificationStatus: 'pending', skipOrders: '1', limit: 1 });
           if (pendRes.data?.success) setPendingVerificationCount(pendRes.data.pagination?.total || 0);
         } catch (e) { /* non-blocking */ }
       } else if (activeTab === 'packages') {
@@ -129,17 +137,19 @@ export default function AdminVoucherManagement() {
         const res = await voucherApi.getRedemptionLedger({ page: 1, limit: 50 });
         if (res.data?.success) setLedger(res.data.data || []);
       } else if (activeTab === 'pending') {
-        const res = await voucherApi.getAllVouchers({ paymentVerificationStatus: 'pending', limit: 50 });
+        const res = await voucherApi.getAllVouchers({ paymentVerificationStatus: 'pending', skipOrders: '1', limit: 50 });
         if (res.data?.success) {
           const pendingList = res.data.data || [];
           setVouchers(pendingList);
-          setPendingVerificationCount(pendingList.length);
+          setPendingVerificationCount(res.data.pagination?.total ?? pendingList.length);
         }
       }
     } catch (err) {
-      showMsg(err.response?.data?.message || err.message || 'Failed to fetch data.', 'error');
+      if (!silent) {
+        showMsg(err.response?.data?.message || err.message || 'Failed to fetch data.', 'error');
+      }
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   };
 
@@ -313,7 +323,7 @@ export default function AdminVoucherManagement() {
   };
 
   const handleApprovePayment = async () => {
-    if (!verifyModal.voucher) return;
+    if (!verifyModal.voucher || verifyingAction) return;
     if (!verifyModal.voucher.paymentProofUrl) {
       showMsg('Cannot approve: no payment screenshot uploaded for this voucher.', 'error');
       return;
@@ -322,28 +332,45 @@ export default function AdminVoucherManagement() {
       showMsg('Please open and review the payment screenshot before approving.', 'error');
       return;
     }
+    const targetVoucher = verifyModal.voucher;
+    setVerifyingAction(true);
     try {
-      await voucherApi.approveManualPayment(verifyModal.voucher.id);
-      showMsg(`✅ Voucher ${verifyModal.voucher.code} approved and activated!`);
+      await voucherApi.approveManualPayment(targetVoucher.id);
+      showMsg(`✅ Voucher ${targetVoucher.code} approved and activated!`);
+      if (activeTab === 'pending') {
+        setVouchers(prev => prev.filter(item => item.id !== targetVoucher.id));
+      }
+      setPendingVerificationCount(prev => Math.max(0, prev - 1));
       setVerifyModal({ isOpen: false, voucher: null, action: '', reason: '' });
-      loadTabContent();
+      loadTabContent({ silent: true });
     } catch (err) {
-      showMsg(err.response?.data?.message || 'Failed to approve payment.', 'error');
+      showMsg(err.response?.data?.message || err.message || 'Failed to approve payment.', 'error');
+    } finally {
+      setVerifyingAction(false);
     }
   };
 
   const handleRejectPayment = async () => {
-    if (!verifyModal.voucher || !verifyModal.reason.trim()) {
+    if (!verifyModal.voucher || verifyingAction) return;
+    if (!verifyModal.reason.trim()) {
       showMsg('Please provide a rejection reason.', 'error');
       return;
     }
+    const targetVoucher = verifyModal.voucher;
+    setVerifyingAction(true);
     try {
-      await voucherApi.rejectManualPayment(verifyModal.voucher.id, { reason: verifyModal.reason });
-      showMsg(`Voucher ${verifyModal.voucher.code} payment rejected.`);
+      await voucherApi.rejectManualPayment(targetVoucher.id, { reason: verifyModal.reason.trim() });
+      showMsg(`Voucher ${targetVoucher.code} payment rejected.`);
+      if (activeTab === 'pending') {
+        setVouchers(prev => prev.filter(item => item.id !== targetVoucher.id));
+      }
+      setPendingVerificationCount(prev => Math.max(0, prev - 1));
       setVerifyModal({ isOpen: false, voucher: null, action: '', reason: '' });
-      loadTabContent();
+      loadTabContent({ silent: true });
     } catch (err) {
-      showMsg(err.response?.data?.message || 'Failed to reject payment.', 'error');
+      showMsg(err.response?.data?.message || err.message || 'Failed to reject payment.', 'error');
+    } finally {
+      setVerifyingAction(false);
     }
   };
 
@@ -1426,20 +1453,28 @@ export default function AdminVoucherManagement() {
 
               <div className="flex gap-2">
                 <button
+                  disabled={verifyingAction}
                   onClick={() => setVerifyModal({ isOpen: false, voucher: null, action: '', reason: '' })}
-                  className="flex-1 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 font-semibold text-xs hover:bg-slate-50 dark:hover:bg-slate-800"
+                  className="flex-1 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 font-semibold text-xs hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50"
                 >
                   Cancel
                 </button>
                 <button
-                  disabled={verifyModal.action === 'approve' && !canApproveVoucher(verifyModal.voucher)}
+                  disabled={verifyingAction || (verifyModal.action === 'approve' && !canApproveVoucher(verifyModal.voucher))}
                   onClick={verifyModal.action === 'approve' ? handleApprovePayment : handleRejectPayment}
-                  className={`flex-1 py-2.5 rounded-xl font-bold text-xs text-white transition-colors ${verifyModal.action === 'approve'
-                    ? (canApproveVoucher(verifyModal.voucher) ? 'bg-emerald-600 hover:bg-emerald-700' : 'bg-slate-300 dark:bg-slate-700 cursor-not-allowed')
-                    : 'bg-rose-600 hover:bg-rose-700'
+                  className={`flex-1 py-2.5 rounded-xl font-bold text-xs text-white transition-colors flex items-center justify-center gap-1.5 ${verifyModal.action === 'approve'
+                    ? (canApproveVoucher(verifyModal.voucher) && !verifyingAction ? 'bg-emerald-600 hover:bg-emerald-700' : 'bg-slate-300 dark:bg-slate-700 cursor-not-allowed')
+                    : (!verifyingAction ? 'bg-rose-600 hover:bg-rose-700' : 'bg-rose-400 cursor-not-allowed')
                     }`}
                 >
-                  {verifyModal.action === 'approve' ? '✅ Approve & Activate' : '❌ Reject Payment'}
+                  {verifyingAction ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>{verifyModal.action === 'approve' ? 'Approving...' : 'Rejecting...'}</span>
+                    </>
+                  ) : (
+                    <span>{verifyModal.action === 'approve' ? '✅ Approve & Activate' : '❌ Reject Payment'}</span>
+                  )}
                 </button>
               </div>
             </div>

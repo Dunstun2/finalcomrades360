@@ -28,8 +28,8 @@ module.exports = (sequelize, DataTypes) => {
     },
     buyerEmail: {
       type: DataTypes.STRING,
-      allowNull: false,
-      comment: 'Email of the buyer'
+      allowNull: true,
+      comment: 'Email of the buyer (optional)'
     },
     buyerPhone: {
       type: DataTypes.STRING,

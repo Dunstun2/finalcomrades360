@@ -648,6 +648,19 @@ const testConnection = async () => {
       console.warn('⚠️ Warning: Order schema self-healing check:', orderColErr.message);
     }
 
+    // Self-healing: ensure vouchers.buyerEmail is nullable (email is optional)
+    try {
+      if (dbConfig.dialect === 'mysql') {
+        const [beCol] = await sequelize.query("SHOW COLUMNS FROM `vouchers` LIKE 'buyerEmail'");
+        if (beCol?.[0]?.Null === 'NO') {
+          await sequelize.query("ALTER TABLE `vouchers` MODIFY COLUMN `buyerEmail` VARCHAR(255) NULL");
+          console.log('✅ [Self-Healing] Made vouchers.buyerEmail nullable');
+        }
+      }
+    } catch (voucherColErr) {
+      console.warn('⚠️ Warning: Voucher buyerEmail self-healing check:', voucherColErr.message);
+    }
+
   } catch (error) {
     console.error('❌ Unable to connect to the database:', error);
     throw error;

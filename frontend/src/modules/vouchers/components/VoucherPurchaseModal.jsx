@@ -8,6 +8,7 @@ import { useAuth } from '../../../contexts/AuthContext';
 import voucherApi from '../services/voucherApi';
 import api from '../../../services/api';
 import paymentMethodApi from '@/shared/services/paymentMethodApi';
+import { compressImage } from '@/utils/compression';
 
 const VoucherPurchaseModal = ({ pkg, isOpen, onClose, initialIsGift = false }) => {
   const { user } = useAuth();
@@ -36,7 +37,10 @@ const VoucherPurchaseModal = ({ pkg, isOpen, onClose, initialIsGift = false }) =
   const [proofPreview, setProofPreview] = useState(null);
   const [uploadingProof, setUploadingProof] = useState(false);
   const [proofUrl, setProofUrl] = useState(null);
+  const [proofUploadError, setProofUploadError] = useState('');
   const fileInputRef = useRef(null);
+  const uploadSeqRef = useRef(0);
+  const uploadPromiseRef = useRef(null);
 
   const pollIntervalRef = useRef(null);
 
@@ -115,6 +119,63 @@ const VoucherPurchaseModal = ({ pkg, isOpen, onClose, initialIsGift = false }) =
 
   const bonusAmount = Number((pkg.spendingValue - pkg.purchasePrice).toFixed(2));
 
+  const startProofUpload = (file, seq) => {
+    const promise = (async () => {
+      if (seq === uploadSeqRef.current) {
+        setUploadingProof(true);
+        setProofUploadError('');
+      }
+      try {
+        let fileToUpload = file;
+        let skipServerCompress = false;
+
+        if (file.type?.startsWith('image/') && !file.type.includes('gif')) {
+          try {
+            fileToUpload = await compressImage(file, {
+              maxSizeMB: 0.25,
+              maxWidthOrHeight: 1400,
+              quality: 0.8,
+              preferWebP: false
+            });
+            skipServerCompress = fileToUpload.size <= 400 * 1024;
+          } catch {
+            fileToUpload = file;
+          }
+        }
+
+        const formData = new FormData();
+        formData.append('file', fileToUpload);
+        formData.append('folder', 'voucher-payments');
+
+        const query = skipServerCompress ? '?skipCompress=1' : '';
+        const res = await api.post(`/upload${query}`, formData, {
+          headers: { 'Content-Type': 'multipart/form-data' },
+          timeout: 25000
+        });
+        const url = res.data?.url || res.data?.data?.url || res.data?.filePath || null;
+        if (!url) throw new Error('Upload succeeded without file URL.');
+
+        if (seq === uploadSeqRef.current) {
+          setProofUrl(url);
+        }
+        return url;
+      } catch (err) {
+        console.warn('Screenshot upload failed:', err.message);
+        if (seq === uploadSeqRef.current) {
+          setProofUploadError('Screenshot upload failed — will retry on submit.');
+        }
+        return null;
+      } finally {
+        if (seq === uploadSeqRef.current) {
+          setUploadingProof(false);
+        }
+      }
+    })();
+
+    uploadPromiseRef.current = promise;
+    return promise;
+  };
+
   const handleFileSelect = (e) => {
     const file = e.target.files[0];
     if (!file) return;
@@ -122,42 +183,30 @@ const VoucherPurchaseModal = ({ pkg, isOpen, onClose, initialIsGift = false }) =
       setErrorMessage('Please upload an image file (JPG, PNG) or PDF.');
       return;
     }
-    if (file.size > 5 * 1024 * 1024) {
-      setErrorMessage('File size must be under 5MB.');
+    if (file.size > 10 * 1024 * 1024) {
+      setErrorMessage('File size must be under 10MB.');
       return;
     }
+
+    const seq = ++uploadSeqRef.current;
     setProofFile(file);
+    setProofUrl(null);
+    setProofUploadError('');
     setErrorMessage('');
+
     // Create preview for images
     if (file.type.startsWith('image/')) {
       const reader = new FileReader();
-      reader.onload = (ev) => setProofPreview(ev.target.result);
+      reader.onload = (ev) => {
+        if (seq === uploadSeqRef.current) setProofPreview(ev.target.result);
+      };
       reader.readAsDataURL(file);
     } else {
       setProofPreview(null);
     }
-  };
 
-  const uploadProof = async () => {
-    if (!proofFile) return null;
-    setUploadingProof(true);
-    try {
-      const formData = new FormData();
-      formData.append('file', proofFile);
-      formData.append('folder', 'voucher-payments');
-      const res = await api.post('/upload', formData, {
-        headers: { 'Content-Type': 'multipart/form-data' }
-      });
-      const url = res.data?.url || res.data?.data?.url || res.data?.filePath || null;
-      setProofUrl(url);
-      return url;
-    } catch (err) {
-      // If upload endpoint doesn't exist, continue without URL — admin will handle manually
-      console.warn('Screenshot upload failed, proceeding without URL:', err.message);
-      return null;
-    } finally {
-      setUploadingProof(false);
-    }
+    // Compress and begin uploading immediately so Submit is near-instant
+    startProofUpload(file, seq);
   };
 
   const handleStartPurchase = async (e) => {
@@ -192,16 +241,27 @@ const VoucherPurchaseModal = ({ pkg, isOpen, onClose, initialIsGift = false }) =
     setStatusMessage(
       paymentMethod === 'wallet'
         ? 'Processing wallet payment...'
-        : 'Uploading payment proof...'
+        : (proofUrl ? 'Submitting voucher purchase...' : 'Uploading payment screenshot...')
     );
 
     try {
       let uploadedProofUrl = proofUrl;
 
-      // For manual payment, upload proof first
-      if (paymentMethod === 'mpesa_manual' && proofFile && !proofUrl) {
+      // For manual payment, await pre-upload or upload now if not yet uploaded
+      if (paymentMethod === 'mpesa_manual' && proofFile && !uploadedProofUrl) {
         setStatusMessage('Uploading payment screenshot...');
-        uploadedProofUrl = await uploadProof();
+        uploadedProofUrl = uploadPromiseRef.current
+          ? await uploadPromiseRef.current
+          : null;
+        if (!uploadedProofUrl) {
+          uploadedProofUrl = await startProofUpload(proofFile, uploadSeqRef.current);
+        }
+        if (!uploadedProofUrl) {
+          setStep('error');
+          setErrorMessage('Could not upload payment screenshot. Please check your connection and try again.');
+          setLoading(false);
+          return;
+        }
       }
 
       setStatusMessage('Submitting payment for verification...');
@@ -550,15 +610,34 @@ const VoucherPurchaseModal = ({ pkg, isOpen, onClose, initialIsGift = false }) =
                           </button>
                           <button
                             type="button"
-                            onClick={() => { setProofFile(null); setProofPreview(null); setProofUrl(null); }}
+                            onClick={() => { uploadSeqRef.current++; uploadPromiseRef.current = null; setProofFile(null); setProofPreview(null); setProofUrl(null); setProofUploadError(''); setUploadingProof(false); }}
                             className="p-1.5 rounded-lg bg-white/90 dark:bg-slate-900/90 text-rose-500 hover:text-rose-700 shadow"
                           >
                             <X className="w-3.5 h-3.5" />
                           </button>
                         </div>
                         <div className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-50 dark:bg-emerald-950/30 border-t border-emerald-100 dark:border-emerald-900">
-                          <Check className="w-3 h-3 text-emerald-600" />
-                          <span className="text-[11px] text-emerald-700 dark:text-emerald-400 font-medium">Screenshot selected</span>
+                          {uploadingProof ? (
+                            <>
+                              <Loader2 className="w-3 h-3 text-amber-600 animate-spin" />
+                              <span className="text-[11px] text-amber-700 dark:text-amber-400 font-medium">Optimizing & uploading screenshot...</span>
+                            </>
+                          ) : proofUrl ? (
+                            <>
+                              <Check className="w-3 h-3 text-emerald-600" />
+                              <span className="text-[11px] text-emerald-700 dark:text-emerald-400 font-medium">Screenshot uploaded & ready</span>
+                            </>
+                          ) : proofUploadError ? (
+                            <>
+                              <AlertCircle className="w-3 h-3 text-amber-600" />
+                              <span className="text-[11px] text-amber-700 dark:text-amber-400 font-medium">{proofUploadError}</span>
+                            </>
+                          ) : (
+                            <>
+                              <Check className="w-3 h-3 text-emerald-600" />
+                              <span className="text-[11px] text-emerald-700 dark:text-emerald-400 font-medium">Screenshot selected</span>
+                            </>
+                          )}
                         </div>
                       </div>
                     )}
