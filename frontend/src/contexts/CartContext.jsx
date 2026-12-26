@@ -4,10 +4,10 @@ import { useAuth } from '@/contexts/AuthContext';
 import { useToast } from '@/shared/components/use-toast';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/shared/components/dialog';
 import { Checkbox } from '@/shared/components/checkbox';
-import { 
-  normalizeVariants as unifyVariants, 
-  getVariantId as unifiedGetVariantId, 
-  getVariantLabel as unifiedGetVariantLabel 
+import {
+  normalizeVariants as unifyVariants,
+  getVariantId as unifiedGetVariantId,
+  getVariantLabel as unifiedGetVariantLabel
 } from '@/utils/variantUtils';
 
 const CartContext = createContext({
@@ -67,7 +67,7 @@ export function CartProvider({ children }) {
       try {
         const res = await api.get('/platform/config/delivery_route_fees');
         if (res.data) setRouteFees(res.data);
-      } catch (e) {}
+      } catch (e) { }
     };
     fetchRouteFees();
   }, []);
@@ -83,7 +83,7 @@ export function CartProvider({ children }) {
 
     // Fallback to platform route fee if no items have a delivery fee
     if (deliveryFee === 0 && items.length > 0 && routeFees?.seller_to_customer?.fee !== undefined) {
-        deliveryFee = parseFloat(routeFees.seller_to_customer.fee);
+      deliveryFee = parseFloat(routeFees.seller_to_customer.fee);
     }
 
     const totalCommission = items.reduce((sum, item) => {
@@ -122,7 +122,7 @@ export function CartProvider({ children }) {
 
   const getVariantIdentifier = (variant) => {
     const finalId = unifiedGetVariantId(variant);
-    
+
 
 
     return finalId;
@@ -249,7 +249,7 @@ export function CartProvider({ children }) {
         if (!silent && (!cart.items || cart.items.length === 0)) setLoading(true);
 
         try {
-          const response = await api.get(`/cart?cartType=${cartType}`);
+          const response = await api.get(`/cart?cartType=${cartType}`, { skipDedupe: true });
           const cartData = response.data;
           setCart(cartData || { items: [], summary: { itemCount: 0 } });
           setCount(cartData?.summary?.itemCount || 0);
@@ -338,7 +338,7 @@ export function CartProvider({ children }) {
 
     window.addEventListener('realtime:data-updated', onRealtimeUpdate);
     window.addEventListener('storage', onStorageChange);
-    
+
     // Also poll marketing_mode periodically as a fallback since 'storage' only fires on other tabs
     const interval = setInterval(() => {
       const currentMode = localStorage.getItem('marketing_mode');
@@ -358,9 +358,9 @@ export function CartProvider({ children }) {
     const productIdNum = Number(productId);
     const itemType = options.type || 'product';
     const cartType = getActiveCartType();
-    
 
-    
+
+
     const productData = options.product || {};
     let unitPrice = Number(productData.discountPrice || productData.displayPrice || productData.basePrice || productData.price || 0);
     let selectedVariant = options.selectedVariant || null;
@@ -397,7 +397,7 @@ export function CartProvider({ children }) {
 
     setCart(prevCart => {
       if (!prevCart) return { items: [optimisticItem], summary: calculateSummary([optimisticItem]) };
-      
+
       const exists = prevCart.items.some(item => {
         const sameTypeAndId =
           (itemType === 'product' && Number(item.productId) === productIdNum) ||
@@ -454,13 +454,19 @@ export function CartProvider({ children }) {
 
         const response = await api.post('/cart', payload);
 
+        // Backend always returns full cart (items + summary) on success — use it directly.
+        // This avoids a second GET that could hit the deduplication cache and return stale data,
+        // and also avoids being silently dropped by refreshingRef when a merge is in progress.
         if (response.data.items && response.data.summary) {
           setCart({ items: response.data.items, summary: response.data.summary });
           setCount(response.data.summary.itemCount || 0);
-        } else if (response.data.alreadyInCart) {
-          await refresh(true);
         } else {
-          await refresh(true);
+          // Fallback: backend returned a non-standard shape — force a fresh fetch.
+          const freshCart = await api.get(`/cart?cartType=${cartType}`, { skipDedupe: true });
+          if (freshCart.data?.items) {
+            setCart(freshCart.data);
+            setCount(freshCart.data.summary?.itemCount || 0);
+          }
         }
       } else {
         // For guest users, update local storage immediately
@@ -478,7 +484,14 @@ export function CartProvider({ children }) {
       }
     } catch (error) {
       toast({ title: "Error", description: error.response?.data?.message || "Failed to add to cart", variant: "destructive" });
-      await refresh(true);
+      // Revert optimistic update with a fresh fetch (skipDedupe ensures we get current server state).
+      try {
+        const freshCart = await api.get(`/cart?cartType=${cartType}`, { skipDedupe: true });
+        if (freshCart.data?.items) {
+          setCart(freshCart.data);
+          setCount(freshCart.data.summary?.itemCount || 0);
+        }
+      } catch (_) { /* ignore secondary failure */ }
     } finally {
       setAddingToCart(prev => { const next = new Set(prev); next.delete(productIdNum); return next; });
     }
@@ -710,7 +723,7 @@ export function CartProvider({ children }) {
               title: idsToRemove.has(exactMatch?.id) && idsToRemove.size === 1 && isExactMatch ? 'Item Reset' : 'Cart Updated',
               description: 'Successfully updated your cart selection.'
             });
-            
+
             // If we removed the exact match, we continue to add a fresh one (quantity 1).
             // If we didn't remove it but it was an exact match, the internal add will increment it.
           }
@@ -728,7 +741,7 @@ export function CartProvider({ children }) {
 
       if (existingFastFoodItem) {
         const existingSellerId = existingFastFoodItem.fastFood?.vendor || existingFastFoodItem.product?.sellerId || existingFastFoodItem.sellerId;
-        
+
         if (existingSellerId && String(existingSellerId) !== String(sellerId)) {
           const existingSellerName = existingFastFoodItem.sellerBusinessName || existingFastFoodItem.fastFood?.vendorDetail?.businessName || existingFastFoodItem.fastFood?.vendorDetail?.name || existingFastFoodItem.product?.seller?.businessName || existingFastFoodItem.product?.seller?.name || existingFastFoodItem.kitchenVendor || 'Another Seller';
           const existingItemId = existingFastFoodItem.fastFoodId || existingFastFoodItem.productId || existingFastFoodItem.id;
@@ -743,7 +756,7 @@ export function CartProvider({ children }) {
 
           if (choice === 'redirect') {
             if (existingItemId) {
-                window.location.href = `/fastfood/${existingItemId}`;
+              window.location.href = `/fastfood/${existingItemId}`;
             }
             return;
           } else if (choice === 'clear_and_add') {
