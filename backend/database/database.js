@@ -228,6 +228,65 @@ const ensureHeroPromotionsSchema = async (sequelizeInstance = sequelize) => {
   }
 };
 
+const ensureCartSchema = async (sequelizeInstance = sequelize) => {
+  try {
+    const { Cart } = require('./models.registry');
+    await Cart.sync({ force: false, alter: false });
+
+    const queryInterface = sequelizeInstance.getQueryInterface();
+    let tableName = 'Cart';
+    let columns;
+
+    try {
+      columns = await queryInterface.describeTable(tableName);
+    } catch (_) {
+      const isSqlite = sequelizeInstance.options.dialect === 'sqlite';
+      if (isSqlite) {
+        const [rows] = await sequelizeInstance.query(
+          "SELECT name FROM sqlite_master WHERE type='table';"
+        );
+        tableName = rows.map(row => row.name).find(name =>
+          String(name).toLowerCase() === 'cart'
+        ) || tableName;
+      } else {
+        const [rows] = await sequelizeInstance.query('SHOW TABLES;');
+        tableName = rows.map(row => Object.values(row)[0]).find(name =>
+          String(name).toLowerCase() === 'cart'
+        ) || tableName;
+      }
+      columns = await queryInterface.describeTable(tableName);
+    }
+
+    const requiredColumns = {
+      cartType: { type: Sequelize.STRING, allowNull: false, defaultValue: 'personal' },
+      itemType: { type: Sequelize.STRING, allowNull: false, defaultValue: 'product' },
+      variantId: { type: Sequelize.STRING, allowNull: true },
+      comboId: { type: Sequelize.STRING, allowNull: true },
+      batchId: { type: Sequelize.INTEGER, allowNull: true },
+      fastFoodId: { type: Sequelize.INTEGER, allowNull: true },
+      serviceId: { type: Sequelize.INTEGER, allowNull: true },
+      deliveryFee: { type: Sequelize.FLOAT, allowNull: true, defaultValue: 0 },
+      itemCommission: { type: Sequelize.FLOAT, allowNull: true, defaultValue: 0 }
+    };
+
+    const added = [];
+    for (const [name, definition] of Object.entries(requiredColumns)) {
+      if (!columns[name] && !columns[name.toLowerCase()]) {
+        await queryInterface.addColumn(tableName, name, definition);
+        added.push(name);
+      }
+    }
+
+    if (added.length) {
+      console.error(`[Database] Cart schema healed. Added columns: ${added.join(', ')}`);
+    }
+    return { ok: true, added };
+  } catch (error) {
+    console.warn('[Database] Cart schema check failed:', error.message);
+    return { ok: false, error: error.message };
+  }
+};
+
 // Test the database connection and sync models
 const testConnection = async () => {
   try {
@@ -595,71 +654,9 @@ const testConnection = async () => {
       console.warn('⚠️ Warning: HeroPromotions column self-healing check:', hpErr.message);
     }
 
-    // Self-healing: verify User verification columns and Campaign table exist
-    try {
-      const ensureUserAndCampaignSchema = require('../scripts/ensure_user_and_campaign_schema');
-      await ensureUserAndCampaignSchema();
-    } catch (uErr) {
-      console.warn('⚠️ Warning: User/Campaign schema self-healing check:', uErr.message);
-    }
-
-    // Self-healing: verify payment_methods table & Order voucher columns exist
-    try {
-      const { PaymentMethod } = require('./models.registry');
-      if (PaymentMethod) {
-        await PaymentMethod.sync({ alter: false });
-      }
-    } catch (pmErr) {
-      console.warn('⚠️ Warning: PaymentMethod schema self-healing check:', pmErr.message);
-    }
-
-    try {
-      const qi = sequelize.getQueryInterface();
-      const orderCols = await qi.describeTable('Order');
-      if (!orderCols.voucherCode) {
-        await qi.addColumn('Order', 'voucherCode', { type: Sequelize.STRING, allowNull: true });
-        console.log('✅ [Self-Healing] Added Order.voucherCode');
-      }
-      if (!orderCols.voucherAmount) {
-        await qi.addColumn('Order', 'voucherAmount', { type: Sequelize.FLOAT, defaultValue: 0 });
-        console.log('✅ [Self-Healing] Added Order.voucherAmount');
-      }
-
-      if (dbConfig.dialect === 'mysql') {
-        const [ptCol] = await sequelize.query("SHOW COLUMNS FROM `Order` LIKE 'paymentType'");
-        const ptType = String(ptCol?.[0]?.Type || '');
-        if (ptType.startsWith('enum(') && !ptType.includes("'voucher'")) {
-          await sequelize.query(
-            "ALTER TABLE `Order` MODIFY COLUMN `paymentType` ENUM('cash_on_delivery', 'prepay', 'voucher') NULL"
-          );
-          console.log('✅ [Self-Healing] Expanded Order.paymentType ENUM');
-        }
-
-        const [pstCol] = await sequelize.query("SHOW COLUMNS FROM `Order` LIKE 'paymentSubType'");
-        const pstType = String(pstCol?.[0]?.Type || '');
-        if (pstType.startsWith('enum(') && (!pstType.includes("'mpesa_till'") || !pstType.includes("'wallet'") || !pstType.includes("'voucher'"))) {
-          await sequelize.query(
-            "ALTER TABLE `Order` MODIFY COLUMN `paymentSubType` ENUM('cash', 'mpesa', 'mpesa_till', 'mpesa_paybill', 'stk_push', 'wallet', 'voucher', 'bank_transfer', 'paypal', 'mpesa_prepay', 'airtel_money_prepay', 'bank_transfer_prepay', 'lipa_mdogo_mdogo') NULL"
-          );
-          console.log('✅ [Self-Healing] Expanded Order.paymentSubType ENUM');
-        }
-      }
-    } catch (orderColErr) {
-      console.warn('⚠️ Warning: Order schema self-healing check:', orderColErr.message);
-    }
-
-    // Self-healing: ensure vouchers.buyerEmail is nullable (email is optional)
-    try {
-      if (dbConfig.dialect === 'mysql') {
-        const [beCol] = await sequelize.query("SHOW COLUMNS FROM `vouchers` LIKE 'buyerEmail'");
-        if (beCol?.[0]?.Null === 'NO') {
-          await sequelize.query("ALTER TABLE `vouchers` MODIFY COLUMN `buyerEmail` VARCHAR(255) NULL");
-          console.log('✅ [Self-Healing] Made vouchers.buyerEmail nullable');
-        }
-      }
-    } catch (voucherColErr) {
-      console.warn('⚠️ Warning: Voucher buyerEmail self-healing check:', voucherColErr.message);
-    }
+    // Cart is a write-heavy production table. Verify critical columns even when
+    // production auto-sync is disabled.
+    await ensureCartSchema(sequelize);
 
   } catch (error) {
     console.error('❌ Unable to connect to the database:', error);
@@ -673,4 +670,5 @@ module.exports = {
   Sequelize,
   testConnection,
   ensureHeroPromotionsSchema,
+  ensureCartSchema,
 };

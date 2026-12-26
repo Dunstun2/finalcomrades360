@@ -46,7 +46,10 @@ router.put('/update', validate({
   productId: require('joi').number().integer().positive().required(),
   quantity: require('joi').number().integer().min(0).max(99).required(),
   type: require('joi').string().valid('product', 'fastfood', 'service').default('product'),
-  cartType: require('joi').string().valid('personal', 'marketing').default('personal')
+  cartType: require('joi').string().valid('personal', 'marketing').default('personal'),
+  variantId: require('joi').string().allow('', null).optional(),
+  comboId: require('joi').string().allow('', null).optional(),
+  batchId: require('joi').number().integer().positive().allow(null).optional()
 }), updateCartItem);
 
 // Apply one shared batch to all fastfood items in cart (order-level batch selection)

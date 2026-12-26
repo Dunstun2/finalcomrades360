@@ -19,6 +19,9 @@ deployment:
     - /bin/cp -f backend/.sequelizerc /home/vdranjxy/comrades-master/.sequelizerc >> /home/vdranjxy/logs/git-deploy.log 2>&1 || true
     - /bin/mkdir -p /home/vdranjxy/comrades-master/.wwebjs_auth >> /home/vdranjxy/logs/git-deploy.log 2>&1 || true
     - /bin/cp -rf backend/.wwebjs_auth/* /home/vdranjxy/comrades-master/.wwebjs_auth/ >> /home/vdranjxy/logs/git-deploy.log 2>&1 || true
+
+    # 2b. Apply database migrations before restarting the production app
+    - cd /home/vdranjxy/comrades-master && NODE_ENV=production node scripts/run_migrations.js >> /home/vdranjxy/logs/git-deploy.log 2>&1
     
     # 3. Auto-restart PM2 processes and save process list
     - cd /home/vdranjxy/comrades-master && ./node_modules/.bin/pm2 restart comrades360 --update-env >> /home/vdranjxy/logs/git-deploy.log 2>&1 || true
@@ -30,4 +33,3 @@ deployment:
     - echo "" >> /home/vdranjxy/logs/git-deploy.log
 
     
-
