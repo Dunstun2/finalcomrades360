@@ -211,8 +211,11 @@ export default function FastFood() {
     }, [selectedCategory, selectedSubcategory, urlSearchQuery, location.search]);
 
     useEffect(() => {
-        fetchCounts();
-    }, [fetchCounts]);
+        // 'all' tab already receives full browseAll counts inside GET /api/fastfood
+        if (activeTab !== 'all') {
+            fetchCounts();
+        }
+    }, [fetchCounts, activeTab]);
 
     useEffect(() => {
         if ("geolocation" in navigator) {

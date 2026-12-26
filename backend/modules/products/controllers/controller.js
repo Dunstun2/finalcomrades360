@@ -841,7 +841,7 @@ const getAllProducts = async (req, res) => {
     // Performance: Force minimal fields for lite mode and marketing queries
     if (forceLite) {
       findOptions.attributes = [
-        'id', 'name', 'shortDescription', 'basePrice', 'displayPrice', 'discountPrice',
+        'id', 'name', 'basePrice', 'displayPrice', 'discountPrice',
         'discountPercentage',
         'stock', 'status', 'approved', 'reviewStatus', 'categoryId',
         'subcategoryId', 'sellerId', 'createdAt', 'updatedAt', 'isActive', 'visibilityStatus', 'suspended',
@@ -872,13 +872,15 @@ const getAllProducts = async (req, res) => {
           plain.coverImage = `/${p}`;
         }
 
-        // Strip base64 from galleryImages to save bandwidth on list endpoints
+        // Strip base64 from galleryImages and keep lite list payload compact (use first gallery image only as fallback if coverImage missing)
         let rawGallery = plain.galleryImages || [];
         if (typeof rawGallery === 'string') { try { rawGallery = JSON.parse(rawGallery); } catch (_) { rawGallery = []; } }
-        plain.galleryImages = Array.isArray(rawGallery) ? rawGallery.filter(g => !isInlineData(g)) : [];
-
-        // Ensure images[] is populated for frontend fallback chain
-        plain.images = plain.coverImage ? [plain.coverImage, ...plain.galleryImages] : plain.galleryImages;
+        const nonBase64Gallery = Array.isArray(rawGallery) ? rawGallery.filter(g => !isInlineData(g)) : [];
+        if (!plain.coverImage && nonBase64Gallery.length > 0) {
+          plain.coverImage = nonBase64Gallery[0];
+        }
+        plain.galleryImages = [];
+        plain.images = plain.coverImage ? [plain.coverImage] : [];
       } else {
         // Full mode: process all images
         // Use new columns if available, otherwise fallback to images

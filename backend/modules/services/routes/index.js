@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const { Service, ServiceImage, User, Category, Subcategory, Notification } = require('../../../database/models.registry');
 const { auth: authenticateToken, checkRole: requireRole, optionalAuth } = require('../../../middleware/auth');
+const cacheService = require('../../../scripts/services/cacheService');
 const { uploadServiceImages } = require('../../../config/multer');
 const { compressUploadedImages } = require('../../../utils/imageCompression');
 const { getIO } = require('../../../realtime/socket');
@@ -83,56 +84,89 @@ router.get('/', optionalAuth, async (req, res) => {
       }
     }
 
-    const services = await Service.findAndCountAll({
-      where: whereClause,
-      include: [
-        {
-          model: ServiceImage,
-          as: 'images'
-        },
-        {
-          model: User,
-          as: 'provider',
-          attributes: ['id', 'name', 'email', 'phone']
-        },
-        {
-          model: Category,
-          as: 'category'
-        },
-        {
-          model: Subcategory,
-          as: 'subcategory'
-        }
-      ],
-      limit: parseInt(limit),
-      offset: (parseInt(page) - 1) * parseInt(limit),
-      order: [[sortBy === 'distance' ? 'createdAt' : sortBy, 'DESC']] // Default sort, re-sorted below if distance
-    });
+    const cacheKey = !isAdmin
+      ? `services:list:${status || 'public'}:${userId || 'all'}:${categoryId || 'all'}:${subcategoryId || 'all'}:${isMarketing ? 'mkt' : 'std'}:${sortBy === 'distance' ? 'createdAt' : sortBy}:${page}:${limit}:${(req.query.search || req.query.q || '').trim()}`
+      : null;
 
-    // Optimize response: Only return the first image for list view
-    let sanitizedServices = services.rows.map(service => {
-      const plainService = service.get({ plain: true });
-      if (plainService.images && plainService.images.length > 0) {
-        // Set cover image from first image
-        plainService.coverImage = plainService.images[0].imageUrl;
-        plainService.images = [plainService.images[0]];
-      } else {
-        plainService.coverImage = null;
+    let cachedBase = cacheKey ? await cacheService.get(cacheKey) : null;
+    let baseServices = [];
+    let totalServiceCount = 0;
+
+    if (cachedBase) {
+      baseServices = cachedBase.services;
+      totalServiceCount = cachedBase.totalCount;
+      res.set('X-Cache', 'HIT');
+    } else {
+      const findOptions = {
+        where: whereClause,
+        include: [
+          {
+            model: ServiceImage,
+            as: 'images',
+            attributes: ['serviceId', 'imageUrl', 'isThumbnail'],
+            separate: true
+          },
+          {
+            model: User,
+            as: 'provider',
+            attributes: ['id', 'name', 'email', 'phone']
+          },
+          {
+            model: Category,
+            as: 'category',
+            attributes: ['id', 'name', 'emoji', 'slug']
+          },
+          {
+            model: Subcategory,
+            as: 'subcategory',
+            attributes: ['id', 'name', 'emoji', 'slug']
+          }
+        ],
+        limit: parseInt(limit),
+        offset: (parseInt(page) - 1) * parseInt(limit),
+        order: [[sortBy === 'distance' ? 'createdAt' : sortBy, 'DESC']] // Default sort, re-sorted below if distance
+      };
+
+      if (!isAdmin && req.query.includeDescription !== 'true') {
+        findOptions.attributes = { exclude: ['description'] };
       }
-      // Calculate distance
+
+      const services = await Service.findAndCountAll(findOptions);
+
+      baseServices = services.rows.map(service => {
+        const plainService = service.get({ plain: true });
+        if (plainService.images && plainService.images.length > 0) {
+          plainService.coverImage = plainService.images[0].imageUrl;
+          plainService.images = [plainService.images[0]];
+        } else {
+          plainService.coverImage = null;
+        }
+        return plainService;
+      });
+      totalServiceCount = services.count;
+
+      if (cacheKey) {
+        await cacheService.set(cacheKey, { services: baseServices, totalCount: totalServiceCount }, 120);
+        res.set('X-Cache', 'MISS');
+      }
+    }
+
+    // Optimize response: compute distance dynamically if coordinates provided
+    let sanitizedServices = baseServices.map(plain => {
+      const serviceObj = { ...plain };
       if (userLat && userLng) {
-        if (plainService.vendorLat && plainService.vendorLng) {
-          plainService.distance = calculateDistance(
+        if (serviceObj.vendorLat && serviceObj.vendorLng) {
+          serviceObj.distance = calculateDistance(
             parseFloat(userLat),
             parseFloat(userLng),
-            parseFloat(plainService.vendorLat),
-            parseFloat(plainService.vendorLng)
+            parseFloat(serviceObj.vendorLat),
+            parseFloat(serviceObj.vendorLng)
           );
         } else {
-          plainService.distance = null;
+          serviceObj.distance = null;
         }
       }
-      return plainService;
+      return serviceObj;
     });
 
     // Sort by distance if requested
@@ -146,14 +180,14 @@ router.get('/', optionalAuth, async (req, res) => {
 
     res.json({
       services: sanitizedServices,
-      totalCount: services.count,
+      totalCount: totalServiceCount,
       currentPage: parseInt(page),
-      totalPages: Math.ceil(services.count / parseInt(limit)),
+      totalPages: Math.ceil(totalServiceCount / parseInt(limit)),
       pagination: {
-        totalServices: services.count,
-        totalCount: services.count,
+        totalServices: totalServiceCount,
+        totalCount: totalServiceCount,
         currentPage: parseInt(page),
-        totalPages: Math.ceil(services.count / parseInt(limit))
+        totalPages: Math.ceil(totalServiceCount / parseInt(limit))
       }
     });
   } catch (error) {

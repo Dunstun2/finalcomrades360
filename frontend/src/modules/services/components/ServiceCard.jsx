@@ -132,11 +132,11 @@ export default function ServiceCard({
       <div className="relative h-32 sm:h-40 md:h-48 overflow-hidden bg-gray-100">
         <img
           src={getVersionedUrl(
-            getResizedImageUrl(resolveImageUrl(
+            resolveImageUrl(
               service.coverImage ||
               (imageUrls && imageUrls.length > 0 ? (imageUrls[0].imageUrl || imageUrls[0].url || imageUrls[0]) : null) ||
               service.thumbnail
-            ), { width: 400, quality: 80 })
+            )
           )}
           className={`w-full h-full object-cover object-center transition-transform duration-500 ${!isOpen ? 'grayscale brightness-75' : ''}`}
           loading="lazy"

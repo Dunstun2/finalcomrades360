@@ -50,7 +50,7 @@ const createEmptySubsection = (loading = false) => ({
     loadingMore: false
 });
 
-export default function FastFoodSection({ initialData = null, initialTotal = 0, initialCounts = null }) {
+export default function FastFoodSection({ initialData = null, initialReadyData = null, initialOrderData = null, initialTotal = 0, initialCounts = null }) {
     const navigate = useNavigate();
     const { categories } = useCategories();
     const isMarketingMode = localStorage.getItem('marketing_mode') === 'true';
@@ -60,8 +60,8 @@ export default function FastFoodSection({ initialData = null, initialTotal = 0, 
     );
     const twoRowsLimit = cols * 2;
 
-    const [readyState, setReadyState] = useState(() => createEmptySubsection(!initialData?.length));
-    const [orderState, setOrderState] = useState(() => createEmptySubsection(!initialData?.length));
+    const [readyState, setReadyState] = useState(() => createEmptySubsection(!(initialReadyData?.length || initialData?.length)));
+    const [orderState, setOrderState] = useState(() => createEmptySubsection(!(initialOrderData?.length || initialData?.length)));
     const [counts, setCounts] = useState(
         initialCounts || {
             total: initialTotal || (initialData?.length || 0),
@@ -111,14 +111,11 @@ export default function FastFoodSection({ initialData = null, initialTotal = 0, 
         }
     }, [initialCounts]);
 
-    // Seed initial preview immediately from Home batch data so there's zero flash before subsection fetches finish
+    // Seed initial preview immediately from Home batch data so there's zero flash or duplicate fetch on mount
     useEffect(() => {
-        if (
-            selectedCategory === 'all' &&
-            !hasSeededFromInitialRef.current &&
-            Array.isArray(initialData) &&
-            initialData.length > 0
-        ) {
+        const hasDedicatedBatch = Array.isArray(initialReadyData) || Array.isArray(initialOrderData);
+        const hasFallbackBatch = Array.isArray(initialData) && initialData.length > 0;
+        if (selectedCategory === 'all' && !hasSeededFromInitialRef.current && (hasDedicatedBatch || hasFallbackBatch)) {
             hasSeededFromInitialRef.current = true;
             const sortByOpen = (list) =>
                 [...list].sort((a, b) => {
@@ -129,37 +126,37 @@ export default function FastFoodSection({ initialData = null, initialTotal = 0, 
                     return 0;
                 });
 
-            const previewReady = sortByOpen(initialData.filter(isReadyMatch)).slice(0, twoRowsLimit);
-            const previewOrder = sortByOpen(initialData.filter(isMadeToOrderMatch)).slice(0, twoRowsLimit);
+            const rawReady = Array.isArray(initialReadyData) ? initialReadyData : (initialData || []).filter(isReadyMatch);
+            const rawOrder = Array.isArray(initialOrderData) ? initialOrderData : (initialData || []).filter(isMadeToOrderMatch);
 
-            if (previewReady.length > 0) {
-                setReadyState((prev) =>
-                    prev.items.length === 0
-                        ? {
-                              ...prev,
-                              items: previewReady,
-                              total: initialCounts?.ready ?? previewReady.length,
-                              hasMore: (initialCounts?.ready ?? previewReady.length) > previewReady.length,
-                              loading: false
-                          }
-                        : prev
-                );
-            }
-            if (previewOrder.length > 0) {
-                setOrderState((prev) =>
-                    prev.items.length === 0
-                        ? {
-                              ...prev,
-                              items: previewOrder,
-                              total: initialCounts?.madeToOrder ?? previewOrder.length,
-                              hasMore: (initialCounts?.madeToOrder ?? previewOrder.length) > previewOrder.length,
-                              loading: false
-                          }
-                        : prev
-                );
-            }
+            const previewReady = sortByOpen(rawReady).slice(0, twoRowsLimit);
+            const previewOrder = sortByOpen(rawOrder).slice(0, twoRowsLimit);
+
+            setReadyState((prev) =>
+                prev.items.length === 0
+                    ? {
+                          ...prev,
+                          items: previewReady,
+                          total: initialCounts?.ready ?? previewReady.length,
+                          hasMore: (initialCounts?.ready ?? previewReady.length) > previewReady.length,
+                          loading: false
+                      }
+                    : prev
+            );
+
+            setOrderState((prev) =>
+                prev.items.length === 0
+                    ? {
+                          ...prev,
+                          items: previewOrder,
+                          total: initialCounts?.madeToOrder ?? previewOrder.length,
+                          hasMore: (initialCounts?.madeToOrder ?? previewOrder.length) > previewOrder.length,
+                          loading: false
+                      }
+                    : prev
+            );
         }
-    }, [initialData, initialCounts, selectedCategory, twoRowsLimit, currentTime]);
+    }, [initialData, initialReadyData, initialOrderData, initialCounts, selectedCategory, twoRowsLimit, currentTime]);
 
     // Fetch a single subsection ('ready' | 'made_to_order') independently
     const fetchSubsection = useCallback(
@@ -253,8 +250,12 @@ export default function FastFoodSection({ initialData = null, initialTotal = 0, 
         [fetchSubsection, selectedCategory, twoRowsLimit]
     );
 
-    // Fetch exact 2 rows for both subsections on mount and whenever category changes
+    // Fetch exact 2 rows for both subsections when category changes (skip redundant mount fetch if batch already hydrated both subsections)
     useEffect(() => {
+        const hasDedicatedBatch = Array.isArray(initialReadyData) || Array.isArray(initialOrderData);
+        if (selectedCategory === 'all' && hasDedicatedBatch && !isMarketingMode) {
+            return;
+        }
         fetchBothSubsections(selectedCategory, twoRowsLimit, {
             silent: selectedCategory === 'all' && (stateRef.current.ready.items.length > 0 || stateRef.current.order.items.length > 0)
         });

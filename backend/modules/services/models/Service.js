@@ -293,12 +293,33 @@ module.exports = (sequelize, DataTypes) => {
         }
       },
       afterSave: async (service) => {
+        try {
+          const cacheService = require('../../../scripts/services/cacheService');
+          await Promise.all([
+            cacheService.delPattern('services:*'),
+            cacheService.delPattern('homepage:*')
+          ]);
+        } catch {}
         emitRealtimeUpdate('services', { id: service.id });
       },
       afterDestroy: async (service) => {
+        try {
+          const cacheService = require('../../../scripts/services/cacheService');
+          await Promise.all([
+            cacheService.delPattern('services:*'),
+            cacheService.delPattern('homepage:*')
+          ]);
+        } catch {}
         emitRealtimeUpdate('services', { id: service.id, deleted: true });
       },
       afterBulkUpdate: async (options) => {
+        try {
+          const cacheService = require('../../../scripts/services/cacheService');
+          await Promise.all([
+            cacheService.delPattern('services:*'),
+            cacheService.delPattern('homepage:*')
+          ]);
+        } catch {}
         emitRealtimeUpdate('services');
       }
     },

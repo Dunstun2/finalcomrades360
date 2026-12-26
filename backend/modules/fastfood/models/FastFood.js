@@ -440,12 +440,33 @@ module.exports = (sequelize) => {
                 }
             },
             afterSave: async (fastFood) => {
+                try {
+                    const cacheService = require('../../../scripts/services/cacheService');
+                    await Promise.all([
+                        cacheService.delPattern('fastfood:*'),
+                        cacheService.delPattern('homepage:*')
+                    ]);
+                } catch {}
                 emitRealtimeUpdate('fastfood', { id: fastFood.id });
             },
             afterDestroy: async (fastFood) => {
+                try {
+                    const cacheService = require('../../../scripts/services/cacheService');
+                    await Promise.all([
+                        cacheService.delPattern('fastfood:*'),
+                        cacheService.delPattern('homepage:*')
+                    ]);
+                } catch {}
                 emitRealtimeUpdate('fastfood', { id: fastFood.id, deleted: true });
             },
             afterBulkUpdate: async (options) => {
+                try {
+                    const cacheService = require('../../../scripts/services/cacheService');
+                    await Promise.all([
+                        cacheService.delPattern('fastfood:*'),
+                        cacheService.delPattern('homepage:*')
+                    ]);
+                } catch {}
                 emitRealtimeUpdate('fastfood');
             }
         }

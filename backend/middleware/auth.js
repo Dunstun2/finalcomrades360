@@ -65,14 +65,23 @@ const optionalAuth = async (req, res, next) => {
     const secret = JWT_SECRET || (() => { throw new Error('JWT_SECRET not configured'); })();
     const decoded = jwt.verify(token, secret);
 
-    const user = await User.findByPk(decoded.id);
+    let user = getCachedUser(decoded.id);
+    if (!user) {
+      user = await User.findByPk(decoded.id, {
+        attributes: ['id', 'email', 'role', 'roles', 'isVerified', 'activeRole', 'tokenVersion']
+      });
+      if (user) {
+        setCachedUser(decoded.id, user);
+      }
+    }
     if (user) {
       req.user = {
         id: user.id,
         email: user.email,
         role: user.role,
         roles: user.roles || [user.role],
-        isVerified: user.isVerified
+        isVerified: user.isVerified,
+        activeRole: user.activeRole
       };
     }
     next();

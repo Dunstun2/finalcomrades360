@@ -1,5 +1,13 @@
 const { DataTypes } = require('sequelize');
 const { emitRealtimeUpdate } = require('../../../utils/realtimeEmitter');
+const cacheService = require('../../../scripts/services/cacheService');
+
+const invalidateHeroPromoCaches = () => {
+  Promise.all([
+    cacheService.delPattern('hero_promos:*'),
+    cacheService.delPattern('homepage:*')
+  ]).catch(() => {});
+};
 
 module.exports = (sequelize, DataTypes) => {
   const HeroPromotion = sequelize.define('HeroPromotion', {
@@ -194,9 +202,9 @@ module.exports = (sequelize, DataTypes) => {
     timestamps: true,
     tableName: 'HeroPromotions',
     hooks: {
-      afterSave: async () => { emitRealtimeUpdate('marketing'); },
-      afterDestroy: async () => { emitRealtimeUpdate('marketing'); },
-      afterBulkUpdate: async () => { emitRealtimeUpdate('marketing'); }
+      afterSave: async () => { invalidateHeroPromoCaches(); emitRealtimeUpdate('marketing'); },
+      afterDestroy: async () => { invalidateHeroPromoCaches(); emitRealtimeUpdate('marketing'); },
+      afterBulkUpdate: async () => { invalidateHeroPromoCaches(); emitRealtimeUpdate('marketing'); }
     }
   })
 

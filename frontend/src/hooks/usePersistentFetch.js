@@ -38,6 +38,11 @@ export const usePersistentFetch = (key, urlOrFetcher, options = {}) => {
     const [error, setError] = useState(null);
     const [isOffline, setIsOffline] = useState(!navigator.onLine);
     const lastFetchTime = useRef(0);
+    const hasDataRef = useRef(Boolean(data));
+
+    useEffect(() => {
+        hasDataRef.current = Boolean(data);
+    }, [data]);
 
     const scopesKey = Array.isArray(scopes) ? scopes.join(',') : '';
 
@@ -156,7 +161,7 @@ export const usePersistentFetch = (key, urlOrFetcher, options = {}) => {
 
             if (incomingScope === 'system' || incomingScope === key.split('_')[0] || matchesConfigured) {
                 try { localStorage.removeItem(key); } catch (_) {}
-                fetchData(false); // Force non-silent refresh
+                fetchData(hasDataRef.current); // Refresh silently in background if data is already visible
             }
         };
         window.addEventListener('realtime:data-updated', handleGlobalUpdate);

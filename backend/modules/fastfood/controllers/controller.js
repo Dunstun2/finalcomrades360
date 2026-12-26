@@ -235,8 +235,26 @@ const getFastFoodCountsHelper = async (baseWhere = {}) => {
 // @desc    Get true database meal counts (total, ready, made_to_order)
 exports.getFastFoodCounts = async (req, res) => {
     try {
+        const userRole = String(req.user?.role || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+        const isPrivileged = userRole === 'admin' || userRole === 'superadmin';
+        const cacheKey = `fastfood:counts:${isPrivileged ? 'admin' : 'public'}:${req.query.view || 'default'}:${req.query.browseAll || 'false'}:${req.query.category || 'all'}:${req.query.subcategoryId || 'none'}:${req.query.vendor || 'none'}:${req.query.marketing || 'false'}:${req.query.search || ''}`;
+
+        if (!isPrivileged || req.query.view === 'public') {
+            const cachedCounts = await cacheService.get(cacheKey);
+            if (cachedCounts) {
+                res.set('X-Cache', 'HIT');
+                return res.status(200).json({ success: true, counts: cachedCounts });
+            }
+        }
+
         const whereClause = buildFastFoodWhereClause({ ...req.query, preparationType: undefined }, req.user);
         const counts = await getFastFoodCountsHelper(whereClause);
+
+        if (!isPrivileged || req.query.view === 'public') {
+            await cacheService.set(cacheKey, counts, 60);
+            res.set('X-Cache', 'MISS');
+        }
+
         res.status(200).json({
             success: true,
             counts
@@ -252,8 +270,6 @@ exports.getAllFastFoods = async (req, res) => {
     try {
         const { limit, page, userLat, userLng, sortBy = 'createdAt' } = req.query;
 
-        console.log(`🔍 [getAllFastFoods] Request: page=${page}, limit=${limit}, sortBy=${sortBy}`);
-
         // Sanitize sortBy to prevent SQL/SQLite errors
         let dbSortBy = sortBy;
         if (dbSortBy === 'soldCount') {
@@ -263,22 +279,8 @@ exports.getAllFastFoods = async (req, res) => {
         // Validate that dbSortBy is a valid FastFood attribute or 'distance' to prevent crash
         const validSortFields = Object.keys(FastFood.rawAttributes);
         if (dbSortBy !== 'distance' && !validSortFields.includes(dbSortBy)) {
-            console.warn(`⚠️ [getAllFastFoods] Invalid sortBy parameter: '${dbSortBy}'. Falling back to 'createdAt'.`);
             dbSortBy = 'createdAt';
         }
-
-        const whereClause = buildFastFoodWhereClause(req.query, req.user);
-        const countsWhereClause = buildFastFoodWhereClause({ ...req.query, preparationType: undefined }, req.user);
-
-        const queryOptions = {
-            where: whereClause,
-            // Use provided sort unless it's 'distance', then fall back to createdAt for DB query
-            order: [[dbSortBy === 'distance' ? 'createdAt' : dbSortBy, 'DESC']],
-            // Include review status fields explicitly
-            attributes: {
-                include: ['reviewStatus', 'hasBeenApproved']
-            }
-        };
 
         const userRole = String(req.user?.role || '').toLowerCase().replace(/[^a-z0-9]/g, '');
         const isSuperAdmin = userRole === 'superadmin';
@@ -286,37 +288,59 @@ exports.getAllFastFoods = async (req, res) => {
         const isPublicView = req.query.view === 'public';
         const isPublicBrowse = !isPrivileged || isPublicView;
 
-        // Include vendor details
-        queryOptions.include = [
-            {
-                model: User,
-                as: 'vendorDetail',
-                attributes: ['id', 'name', 'email', 'phone', 'businessName', 'businessNames']
-            }
-        ];
+        const cacheKey = isPublicBrowse
+            ? `fastfood:raw:${req.query.browseAll || 'false'}:${req.query.marketing || 'false'}:${req.query.category || 'all'}:${req.query.subcategoryId || 'none'}:${req.query.vendor || 'none'}:${req.query.preparationType || 'all'}:${dbSortBy}:${req.query.search || ''}`
+            : null;
 
-        // Pagination: Only apply to DB query if NOT in public browse mode 
-        // (Public browse needs all items to sort by 'isOpen' in memory)
-        if (limit && page && !isPublicBrowse) {
-            queryOptions.limit = parseInt(limit);
-            queryOptions.offset = (parseInt(page) - 1) * parseInt(limit);
+        let cachedRaw = cacheKey ? await cacheService.get(cacheKey) : null;
+        let counts, count, fastFoodsPlain;
+
+        if (cachedRaw) {
+            counts = cachedRaw.counts;
+            count = cachedRaw.count;
+            fastFoodsPlain = cachedRaw.items;
+            res.set('X-Cache', 'HIT');
+        } else {
+            const whereClause = buildFastFoodWhereClause(req.query, req.user);
+            const countsWhereClause = buildFastFoodWhereClause({ ...req.query, preparationType: undefined }, req.user);
+
+            const queryOptions = {
+                where: whereClause,
+                order: [[dbSortBy === 'distance' ? 'createdAt' : dbSortBy, 'DESC']],
+                attributes: isPublicBrowse
+                    ? { exclude: ['description', 'ingredients', 'galleryImages'] }
+                    : { include: ['reviewStatus', 'hasBeenApproved'] },
+                include: [
+                    {
+                        model: User,
+                        as: 'vendorDetail',
+                        attributes: ['id', 'name', 'email', 'phone', 'businessName', 'businessNames']
+                    }
+                ]
+            };
+
+            if (limit && page && !isPublicBrowse) {
+                queryOptions.limit = parseInt(limit);
+                queryOptions.offset = (parseInt(page) - 1) * parseInt(limit);
+            }
+
+            const [fetchedCounts, dbRes] = await Promise.all([
+                getFastFoodCountsHelper(countsWhereClause),
+                FastFood.findAndCountAll(queryOptions)
+            ]);
+            counts = fetchedCounts;
+            count = dbRes.count;
+            fastFoodsPlain = dbRes.rows.map(item => item.get({ plain: true }));
+
+            if (cacheKey) {
+                await cacheService.set(cacheKey, { counts, count, items: fastFoodsPlain }, 60);
+                res.set('X-Cache', 'MISS');
+            }
         }
 
-        console.log('🔍 [getAllFastFoods] Executing DB Query...');
-        const [counts, { count, rows: fastFoodsRaw }] = await Promise.all([
-            getFastFoodCountsHelper(countsWhereClause),
-            FastFood.findAndCountAll(queryOptions)
-        ]);
-        console.log(`✅ [getAllFastFoods] DB Success: Found ${count} items. True DB Counts:`, counts);
-
-        // --- SMART SORTING & PAGINATION ---
-        // For public views, we want to show OPEN kitchens first. 
-        // Since "open" status is dynamic (time-based), we fetch all matching items, 
-        // calculate status in memory, sort, and then paginate.
-
-        // Convert to plain objects and add distance + open status
-        let fastFoods = fastFoodsRaw.map(item => {
-            const plain = item.get({ plain: true });
+        // Convert cached plain rows and compute live distance + open status in memory
+        let fastFoods = fastFoodsPlain.map(item => {
+            const plain = { ...item };
 
             // Add distance if coordinates provided
             if (userLat && userLng && plain.vendorLat && plain.vendorLng) {

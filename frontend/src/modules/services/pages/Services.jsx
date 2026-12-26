@@ -28,7 +28,7 @@ const Services = () => {
   const [totalCount, setTotalCount] = useState(0);
   const [loadingMore, setLoadingMore] = useState(false);
   const observerSentinel = useRef(null);
-  const { heroPromotions } = useHeroPromotions('services');
+  const { heroPromotions, loading: heroLoading } = useHeroPromotions('services');
 
   const servicesPerPage = 12;
 
@@ -80,16 +80,30 @@ const Services = () => {
     fetchServices();
   }, [selectedSubcategory, currentPage, userLocation, urlSearchQuery]);
 
-  // Get user location on mount
+  // Get user location on mount without forcing slow high-accuracy GPS lock
   useEffect(() => {
     if ("geolocation" in navigator) {
-      navigator.geolocation.getCurrentPosition(
-        (position) => {
-          setUserLocation({ lat: position.coords.latitude, lng: position.coords.longitude });
-        },
-        (error) => console.warn('📍 Geolocation tracking failed/denied:', error.message),
-        { enableHighAccuracy: true, timeout: 5000, maximumAge: 0 }
-      );
+      const requestLocation = () => {
+        navigator.geolocation.getCurrentPosition(
+          (position) => {
+            setUserLocation({ lat: position.coords.latitude, lng: position.coords.longitude });
+          },
+          (error) => console.warn('📍 Geolocation tracking failed/denied:', error.message),
+          { enableHighAccuracy: false, timeout: 4000, maximumAge: 300000 }
+        );
+      };
+
+      if (navigator.permissions && navigator.permissions.query) {
+        navigator.permissions.query({ name: 'geolocation' })
+          .then((result) => {
+            if (result.state === 'granted' || result.state === 'prompt') {
+              requestLocation();
+            }
+          })
+          .catch(() => requestLocation());
+      } else {
+        requestLocation();
+      }
     }
   }, []);
 
@@ -196,7 +210,7 @@ const Services = () => {
               title="Browse Services"
               subtitle="Professional services from trusted campus providers"
               promotions={heroPromotions}
-              loading={loading}
+              loading={heroLoading}
             />
 
             {/* Navigation — compact tabs */}

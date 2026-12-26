@@ -172,7 +172,7 @@ const getHomepageBatchData = async (req, res) => {
 
   try {
     // Keep response variants separate because homepage requests can omit categories.
-    const cacheKey = `homepage:batch:v11:${isMarketing ? 'marketing' : 'standard'}:${includeCategories ? 'with-categories' : 'without-categories'}`;
+    const cacheKey = `homepage:batch:v12:${isMarketing ? 'marketing' : 'standard'}:${includeCategories ? 'with-categories' : 'without-categories'}`;
     const ignoreCache = req.query.ignoreCache === 'true';
     const cachedData = ignoreCache ? null : await cacheService.get(cacheKey);
     if (cachedData) {
@@ -214,7 +214,7 @@ const getHomepageBatchData = async (req, res) => {
               'id', 'name', 'basePrice', 'displayPrice',
               'discountPrice', 'discountPercentage', 'stock',
               'categoryId', 'subcategoryId', 'createdAt',
-              'coverImage', 'galleryImages', 'images',
+              'coverImage',
               'deliveryFee',
               'marketingCommission', 'marketingCommissionType', 'approved',
               'variants',
@@ -316,13 +316,13 @@ const getHomepageBatchData = async (req, res) => {
               'status', 'isAvailable', 'availabilityMode', 'availabilityDays',
               'location', 'vendorLocation', 'isFeatured', 'discountPercentage',
               'discountPrice', 'deliveryFee', 'marketingCommission', 'marketingCommissionType', 'marketingEnabled',
-              'categoryId', 'subcategoryId', 'coverImage', 'description'
+              'categoryId', 'subcategoryId', 'coverImage'
             ],
             include: [{
               model: ServiceImage,
               as: 'images',
-              attributes: ['imageUrl'],
-              limit: 1
+              attributes: ['serviceId', 'imageUrl', 'isThumbnail'],
+              separate: true
             }],
             order: [['createdAt', 'DESC']],
             limit: 18
@@ -357,61 +357,80 @@ const getHomepageBatchData = async (req, res) => {
 
         const READY_PREP_TYPES = ['ready', 'ready_to_order', 'ready_food'];
         const BOTH_PREP_TYPES = ['both', 'flexible'];
+        const readyWhere = {
+          [Op.and]: [
+            whereClause,
+            {
+              [Op.or]: [
+                { preparationType: { [Op.in]: READY_PREP_TYPES } },
+                { preparationType: { [Op.in]: BOTH_PREP_TYPES } },
+                {
+                  preparationType: { [Op.notIn]: READY_PREP_TYPES },
+                  readyQuantity: { [Op.gt]: 0 }
+                }
+              ]
+            }
+          ]
+        };
+        const orderWhere = {
+          [Op.and]: [
+            whereClause,
+            {
+              [Op.or]: [
+                { preparationType: null },
+                { preparationType: { [Op.notIn]: READY_PREP_TYPES } }
+              ]
+            }
+          ]
+        };
+        const ffAttributes = [
+          'id', 'name', 'category', 'basePrice', 'displayPrice', 'mainImage', 'ratings',
+          'vendor', 'isFeatured', 'isBoosted', 'isActive', 'isAvailable',
+          'availabilityMode', 'availabilityDays', 'availableFrom', 'availableTo',
+          'dietaryTags', 'kitchenVendor', 'vendorLocation', 'updatedAt',
+          'discountPercentage', 'discountPrice', 'deliveryFee', 'marketingCommission', 'marketingCommissionType', 'marketingEnabled',
+          'categoryId', 'subcategoryId', 'status',
+          'preparationType', 'readyQuantity', 'preparationTimeMinutes'
+        ];
+        const ffInclude = [
+          { model: User, as: 'vendorDetail', attributes: ['id', 'name', 'businessName', 'fastFoodDeliveryFee'] }
+        ];
 
-        const [items, totalCount, readyCount, madeToOrderCount] = await Promise.all([
+        const [readyItems, madeToOrderItems, totalCount, readyCount, madeToOrderCount] = await Promise.all([
           FastFood.findAll({
-            where: whereClause,
-            attributes: [
-              'id', 'name', 'category', 'basePrice', 'displayPrice', 'mainImage', 'ratings',
-              'vendor', 'isFeatured', 'isBoosted', 'isActive', 'isAvailable',
-              'availabilityMode', 'availabilityDays', 'availableFrom', 'availableTo',
-              'dietaryTags', 'kitchenVendor', 'vendorLocation', 'updatedAt',
-              'discountPercentage', 'discountPrice', 'deliveryFee', 'marketingCommission', 'marketingCommissionType', 'marketingEnabled',
-              'categoryId', 'subcategoryId', 'status',
-              'preparationType', 'readyQuantity', 'preparationTimeMinutes'
-            ],
-            include: [
-              { model: User, as: 'vendorDetail', attributes: ['id', 'name', 'businessName', 'fastFoodDeliveryFee'] }
-            ],
-            order: [['createdAt', 'DESC']],
-            limit: 18
+            where: readyWhere,
+            attributes: ffAttributes,
+            include: ffInclude,
+            order: [['isBoosted', 'DESC'], ['isFeatured', 'DESC'], ['createdAt', 'DESC']],
+            limit: 12
+          }),
+          FastFood.findAll({
+            where: orderWhere,
+            attributes: ffAttributes,
+            include: ffInclude,
+            order: [['isBoosted', 'DESC'], ['isFeatured', 'DESC'], ['createdAt', 'DESC']],
+            limit: 12
           }),
           FastFood.count({ where: whereClause }),
-          FastFood.count({
-            where: {
-              [Op.and]: [
-                whereClause,
-                {
-                  [Op.or]: [
-                    { preparationType: { [Op.in]: READY_PREP_TYPES } },
-                    { preparationType: { [Op.in]: BOTH_PREP_TYPES } },
-                    {
-                      preparationType: { [Op.notIn]: READY_PREP_TYPES },
-                      readyQuantity: { [Op.gt]: 0 }
-                    }
-                  ]
-                }
-              ]
-            }
-          }),
-          FastFood.count({
-            where: {
-              [Op.and]: [
-                whereClause,
-                {
-                  [Op.or]: [
-                    { preparationType: null },
-                    { preparationType: { [Op.notIn]: READY_PREP_TYPES } }
-                  ]
-                }
-              ]
-            }
-          })
+          FastFood.count({ where: readyWhere }),
+          FastFood.count({ where: orderWhere })
         ]);
-        return { items, totalCount, readyCount, madeToOrderCount };
+
+        const mergedMap = new Map();
+        [...readyItems, ...madeToOrderItems].forEach(it => {
+          if (!mergedMap.has(it.id)) mergedMap.set(it.id, it);
+        });
+        return {
+          items: Array.from(mergedMap.values()),
+          readyItems,
+          madeToOrderItems,
+          totalCount,
+          readyCount,
+          madeToOrderCount
+        };
       } catch (err) {
         console.error('[HomepageBatch] FastFood query failed:', err.message);
-        return { items: [], totalCount: 0, readyCount: 0, madeToOrderCount: 0 };
+        return { items: [], readyItems: [], madeToOrderItems: [], totalCount: 0, readyCount: 0, madeToOrderCount: 0 };
       }
     };
 
@@ -684,12 +703,11 @@ const getHomepageBatchData = async (req, res) => {
       }
     }).filter(Boolean);
 
-    // Process fast food
-    const fastFoodRes = fastFoodResult || { items: [], totalCount: 0 };
-    const fastFood = fastFoodRes.items.map(item => {
+    // Process fast food (plus dedicated ready & madeToOrder slices for FastFoodSection)
+    const fastFoodRes = fastFoodResult || { items: [], readyItems: [], madeToOrderItems: [], totalCount: 0 };
+    const formatBatchFastFoodItem = (item) => {
       try {
         const plain = item.get ? item.get({ plain: true }) : item;
-        // Prioritize admin-set seller profile fastFoodDeliveryFee
         const vendorFee = plain.vendorDetail?.fastFoodDeliveryFee;
         if (vendorFee !== null && vendorFee !== undefined) {
           const numericVendorFee = Number(vendorFee);
@@ -697,14 +715,16 @@ const getHomepageBatchData = async (req, res) => {
             plain.deliveryFee = numericVendorFee;
           }
         }
-        // Map FastFood prices for consistency
         plain.price = plain.discountPrice || plain.displayPrice || plain.basePrice || 0;
         plain.displayPrice = plain.displayPrice || plain.basePrice || 0;
         return plain;
       } catch (err) {
         return null;
       }
-    }).filter(Boolean);
+    };
+    const fastFood = fastFoodRes.items.map(formatBatchFastFoodItem).filter(Boolean);
+    const readyFastFood = (fastFoodRes.readyItems || []).map(formatBatchFastFoodItem).filter(Boolean);
+    const madeToOrderFastFood = (fastFoodRes.madeToOrderItems || []).map(formatBatchFastFoodItem).filter(Boolean);
 
     // Process categories
     const categories = (categoriesResult || []).map(category => {
@@ -725,6 +745,8 @@ const getHomepageBatchData = async (req, res) => {
       categories,
       services: services,
       fastFood,
+      readyFastFood,
+      madeToOrderFastFood,
       heroPromotions: heroPromosResult,
       loadedAt: new Date().toISOString(),
       isBatchData: true,

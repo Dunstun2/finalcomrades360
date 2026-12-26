@@ -47,7 +47,7 @@ function Home({ isMarketingMode: propMarketingMode }) {
   }, [allCategories]);
   const { toggleWishlist, isInWishlist: checkWishlist } = useWishlist();
   const { toast } = useToast();
-  const { heroPromotions: dynamicHeroPromotions, loading: heroLoading } = useHeroPromotions('homepage');
+  const { heroPromotions: dynamicHeroPromotions, loading: heroLoading } = useHeroPromotions('homepage', { skip: true });
   const [batchHeroPromotions, setBatchHeroPromotions] = useState([]);
 
   // Services and categories state
@@ -623,6 +623,8 @@ function Home({ isMarketingMode: propMarketingMode }) {
       products: data.products?.map(cleanItem),
       services: data.services?.map(cleanItem),
       fastFood: data.fastFood?.map(cleanItem),
+      readyFastFood: data.readyFastFood?.map(cleanItem),
+      madeToOrderFastFood: data.madeToOrderFastFood?.map(cleanItem),
       // Preserve other fields
       heroPromotions: data.heroPromotions,
       categories: data.categories,
@@ -886,11 +888,23 @@ const batchUrl = isMarketingMode
    */
 
 
-  // Render loading state
+  // Render progressive skeleton layout instead of blocking the entire page behind a spinner
   if (loading) {
     return (
-      <div className="min-h-screen flex items-center justify-center">
-        <LoadingSpinner />
+      <div className="min-h-screen flex flex-col bg-gray-50">
+        <HeroBanner apiStatus={apiStatus} promotions={[]} loading={true} />
+        <div className="w-full px-1.5 sm:px-4 pt-4 pb-8 space-y-8 animate-pulse">
+          {[0, 1, 2].map((sectionIdx) => (
+            <div key={`home-skel-${sectionIdx}`}>
+              <div className="h-7 w-44 bg-gray-200 rounded mb-4" />
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-2">
+                {Array.from({ length: 6 }).map((_, cardIdx) => (
+                  <div key={`home-skel-card-${sectionIdx}-${cardIdx}`} className="bg-white rounded-lg border border-gray-100 h-60" />
+                ))}
+              </div>
+            </div>
+          ))}
+        </div>
       </div>
     );
   }
@@ -1049,7 +1063,7 @@ const batchUrl = isMarketingMode
         onRetry={retryLoadProducts}
         promotions={dynamicHeroPromotions && dynamicHeroPromotions.length > 0 ? dynamicHeroPromotions : batchHeroPromotions}
         onAddToCart={handleAddToCart}
-        loading={heroLoading && (!batchHeroPromotions || batchHeroPromotions.length === 0)}
+        loading={hookLoading && (!batchHeroPromotions || batchHeroPromotions.length === 0)}
       />
 
 
@@ -1081,6 +1095,8 @@ const batchUrl = isMarketingMode
         {isSectionVisible('fastfood') && (
           <FastFoodSection
             initialData={sortedFastFoodData}
+            initialReadyData={homeBatchData?.readyFastFood}
+            initialOrderData={homeBatchData?.madeToOrderFastFood}
             initialTotal={homeBatchData?.pagination?.totalFastFood || 0}
             initialCounts={homeBatchData?.pagination?.fastFoodCounts}
           />

@@ -1,6 +1,10 @@
 const { Op } = require('sequelize');
 const { HeroPromotion, Product, User, Notification, PlatformConfig, FastFood, Subscription, Plan, Benefit, Feature } = require('../../../database/models.registry');
 const { shouldShowPromotion } = require('../../../utils/scheduleChecker');
+const cacheService = require('../../../scripts/services/cacheService');
+
+let lastHeroStatusSyncAt = 0;
+const HERO_SYNC_INTERVAL_MS = 60 * 1000;
 
 const getRateConfig = async () => {
   const keys = [
@@ -376,32 +380,53 @@ const locationMatches = (bannerLoc, targetLoc) => {
 }
 
 const listActiveHeroPromotions = async (req, res) => {
-  // Prevent HTTP caching so new or edited banners appear immediately
-  res.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
-  res.set('Pragma', 'no-cache');
-  res.set('Expires', '0');
+  res.set('Cache-Control', 'public, max-age=30');
 
   // Auto-expire banners whose endAt has passed and activate scheduled ones whose startAt <= now
-  // NOTE: isDefault (fallback) banners are intentionally excluded from auto-expiry —
-  //       they must remain 'active' so they can serve as permanent defaults indefinitely.
-  try {
-    const now = new Date();
-    await Promise.all([
-      HeroPromotion.update(
-        { status: 'expired' },
-        { where: { endAt: { [Op.lt]: now }, isDefault: false, status: { [Op.in]: ['approved', 'scheduled', 'active', 'under_review'] } } }
-      ),
-      HeroPromotion.update(
-        { status: 'active' },
-        { where: { startAt: { [Op.lte]: now }, endAt: { [Op.gte]: now }, status: 'scheduled' } }
-      )
-    ]);
-  } catch { /* non-fatal, proceed */ }
+  // Throttled to run at most once per minute with hooks: false so passive GETs do not cause write locks or realtime storms.
+  const nowMs = Date.now();
+  if (nowMs - lastHeroStatusSyncAt > HERO_SYNC_INTERVAL_MS) {
+    lastHeroStatusSyncAt = nowMs;
+    try {
+      const now = new Date();
+      const [[expiredCount], [activatedCount]] = await Promise.all([
+        HeroPromotion.update(
+          { status: 'expired' },
+          {
+            where: { endAt: { [Op.lt]: now }, isDefault: false, status: { [Op.in]: ['approved', 'scheduled', 'active', 'under_review'] } },
+            hooks: false
+          }
+        ),
+        HeroPromotion.update(
+          { status: 'active' },
+          {
+            where: { startAt: { [Op.lte]: now }, endAt: { [Op.gte]: now }, status: 'scheduled' },
+            hooks: false
+          }
+        )
+      ]);
+      if (expiredCount > 0 || activatedCount > 0) {
+        await Promise.all([
+          cacheService.delPattern('hero_promos:*'),
+          cacheService.delPattern('homepage:*')
+        ]).catch(() => {});
+      }
+    } catch { /* non-fatal, proceed */ }
+  }
 
   try {
     const now = new Date()
     const { location, bannerLocation } = req.query || {}
     const loc = (bannerLocation || location || '').toLowerCase().trim()
+
+    const cacheKey = `hero_promos:active:${loc || 'all'}`;
+    if (req.query?.ignoreCache !== 'true') {
+      const cached = await cacheService.get(cacheKey);
+      if (cached) {
+        res.set('X-Cache', 'HIT');
+        return res.json(cached);
+      }
+    }
 
     // Build location where clause for database query
     const buildLocationFilter = () => {
@@ -496,27 +521,48 @@ const listActiveHeroPromotions = async (req, res) => {
       })
     }
 
-    // hydrate with item details minimal
-    const result = []
+    // Batch hydrate items in parallel instead of N+1 sequential queries
+    const allFastFoodIds = new Set();
+    const allProductIds = new Set();
     for (const p of items) {
       if (p.promoType === 'fastfood') {
-        const ids = p.fastFoodIds || []
-        const fastfoods = ids.length > 0 ? await FastFood.findAll({
-          where: { id: { [Op.in]: ids }, isAvailable: true },
-          attributes: ['id', 'name', 'mainImage', 'galleryImages', 'basePrice', 'displayPrice', 'discountPrice', 'discountPercentage']
-        }) : []
-        result.push({ ...p.toJSON(), fastfoods })
+        (p.fastFoodIds || []).forEach(id => allFastFoodIds.add(id));
       } else {
-        const ids = p.productIds || []
-        const prods = ids.length > 0 ? await Product.findAll({
-          where: { id: { [Op.in]: ids }, stock: { [Op.gt]: 0 } },
-          attributes: ['id', 'name', 'coverImage', 'galleryImages', 'price', 'displayPrice', 'discountPrice', 'discountPercentage']
-        }) : []
-        result.push({ ...p.toJSON(), products: prods })
+        (p.productIds || []).forEach(id => allProductIds.add(id));
       }
     }
 
-    res.json({ items: result })
+    const [fastfoodsList, productsList] = await Promise.all([
+      allFastFoodIds.size > 0
+        ? FastFood.findAll({
+            where: { id: { [Op.in]: Array.from(allFastFoodIds) }, isAvailable: true },
+            attributes: ['id', 'name', 'mainImage', 'basePrice', 'displayPrice', 'discountPrice', 'discountPercentage']
+          })
+        : Promise.resolve([]),
+      allProductIds.size > 0
+        ? Product.findAll({
+            where: { id: { [Op.in]: Array.from(allProductIds) }, stock: { [Op.gt]: 0 } },
+            attributes: ['id', 'name', 'coverImage', 'price', 'displayPrice', 'discountPrice', 'discountPercentage']
+          })
+        : Promise.resolve([])
+    ]);
+
+    const fastFoodMap = new Map(fastfoodsList.map(f => [f.id, f]));
+    const productMap = new Map(productsList.map(pr => [pr.id, pr]));
+
+    const result = items.map(p => {
+      if (p.promoType === 'fastfood') {
+        const fastfoods = (p.fastFoodIds || []).map(id => fastFoodMap.get(id)).filter(Boolean);
+        return { ...p.toJSON(), fastfoods };
+      }
+      const products = (p.productIds || []).map(id => productMap.get(id)).filter(Boolean);
+      return { ...p.toJSON(), products };
+    });
+
+    const payload = { items: result };
+    await cacheService.set(cacheKey, payload, 60);
+    res.set('X-Cache', 'MISS');
+    res.json(payload)
   } catch (e) {
     res.status(500).json({ error: e.message })
   }

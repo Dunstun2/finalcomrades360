@@ -1,24 +1,47 @@
 import { useState, useEffect } from 'react';
 import api from '@/shared/services/api';
 
+const HERO_PROMO_CACHE_TTL_MS = 30 * 1000;
+const heroPromoMemoryCache = new Map();
+
 /**
  * Shared hook to fetch active hero promotions for a specific page/location.
  * Supports locations: 'homepage', 'products', 'services', 'fastfood', etc.
  * Handles both `{ items: [] }` and bare array response shapes.
  */
-const useHeroPromotions = (location = '') => {
-    const [heroPromotions, setHeroPromotions] = useState([]);
-    const [loading, setLoading] = useState(true);
+const useHeroPromotions = (location = '', { skip = false } = {}) => {
+    const cacheKey = location || 'all';
+    const [heroPromotions, setHeroPromotions] = useState(() => {
+        if (skip) return [];
+        const cached = heroPromoMemoryCache.get(cacheKey);
+        if (cached && Date.now() - cached.ts < HERO_PROMO_CACHE_TTL_MS) {
+            return cached.items;
+        }
+        return [];
+    });
+    const [loading, setLoading] = useState(() => {
+        if (skip) return false;
+        const cached = heroPromoMemoryCache.get(cacheKey);
+        return !(cached && Date.now() - cached.ts < HERO_PROMO_CACHE_TTL_MS);
+    });
 
     useEffect(() => {
+        if (skip) {
+            setLoading(false);
+            return;
+        }
+
+        const cached = heroPromoMemoryCache.get(cacheKey);
+        if (cached && Date.now() - cached.ts < HERO_PROMO_CACHE_TTL_MS) {
+            setHeroPromotions(cached.items);
+            setLoading(false);
+            return;
+        }
+
         let cancelled = false;
         const load = async () => {
             try {
-                // Bust browser and proxy cache with timestamp parameter
-                const params = {
-                    ...(location ? { location } : {}),
-                    _t: Date.now()
-                };
+                const params = location ? { location } : {};
                 const res = await api.get('/hero-promotions/active', { params });
                 if (cancelled) return;
                 let items = [];
@@ -41,6 +64,7 @@ const useHeroPromotions = (location = '') => {
                     Boolean(p.title)
                 );
 
+                heroPromoMemoryCache.set(cacheKey, { items: validItems, ts: Date.now() });
                 setHeroPromotions(validItems);
             } catch (err) {
                 // Silently fail – page will show its static fallback banner
@@ -50,7 +74,7 @@ const useHeroPromotions = (location = '') => {
         };
         load();
         return () => { cancelled = true; };
-    }, [location]);
+    }, [location, skip, cacheKey]);
 
     return { heroPromotions, loading };
 };

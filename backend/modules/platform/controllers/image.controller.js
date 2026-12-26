@@ -52,7 +52,7 @@ exports.resizeImage = async (req, res) => {
             }
         }
 
-        if (!fs.existsSync(originalFilePath)) {
+        if (!originalFilePath || !fs.existsSync(originalFilePath)) {
             // Serve a proper SVG placeholder so <img> tags show something instead of broken icon
             const placeholderSvg = `<svg width="400" height="400" viewBox="0 0 400 400" fill="none" xmlns="http://www.w3.org/2000/svg">
   <rect width="400" height="400" fill="#f3f4f6"/>
