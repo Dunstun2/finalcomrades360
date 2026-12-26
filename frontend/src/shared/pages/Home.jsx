@@ -1072,22 +1072,22 @@ const batchUrl = isMarketingMode
         <div className="mb-3 sm:mb-6">
           <div className="flex flex-row gap-1.5 sm:gap-2 w-full max-w-lg mx-auto">
             {isSectionVisible('products') && (
-              <a href="/products" className="flex-1 px-2 py-2 sm:py-3 rounded-xl bg-gradient-to-br from-blue-500 to-blue-700 text-white font-bold text-xs sm:text-sm shadow-md hover:scale-105 hover:shadow-lg transition-all flex flex-row items-center justify-center gap-1">
+              <Link to="/products" className="flex-1 px-2 py-2 sm:py-3 rounded-xl bg-gradient-to-br from-blue-500 to-blue-700 text-white font-bold text-xs sm:text-sm shadow-md hover:scale-105 hover:shadow-lg transition-all flex flex-row items-center justify-center gap-1">
                 <span className="text-sm sm:text-lg">🛒</span>
                 <span>Products</span>
-              </a>
+              </Link>
             )}
             {isSectionVisible('fastfood') && (
-              <a href="/fastfood" className="flex-1 px-2 py-2 sm:py-3 rounded-xl bg-gradient-to-br from-orange-400 to-amber-500 text-white font-bold text-xs sm:text-sm shadow-md hover:scale-105 hover:shadow-lg transition-all flex flex-row items-center justify-center gap-1">
+              <Link to="/fastfood" className="flex-1 px-2 py-2 sm:py-3 rounded-xl bg-gradient-to-br from-orange-400 to-amber-500 text-white font-bold text-xs sm:text-sm shadow-md hover:scale-105 hover:shadow-lg transition-all flex flex-row items-center justify-center gap-1">
                 <span className="text-sm sm:text-lg">🍔</span>
                 <span>Fastfood</span>
-              </a>
+              </Link>
             )}
             {isSectionVisible('services') && (
-              <a href="/services" className="flex-1 px-2 py-2 sm:py-3 rounded-xl bg-gradient-to-br from-purple-500 to-violet-700 text-white font-bold text-xs sm:text-sm shadow-md hover:scale-105 hover:shadow-lg transition-all flex flex-row items-center justify-center gap-1">
+              <Link to="/services" className="flex-1 px-2 py-2 sm:py-3 rounded-xl bg-gradient-to-br from-purple-500 to-violet-700 text-white font-bold text-xs sm:text-sm shadow-md hover:scale-105 hover:shadow-lg transition-all flex flex-row items-center justify-center gap-1">
                 <span className="text-sm sm:text-lg">🛠️</span>
                 <span>Services</span>
-              </a>
+              </Link>
             )}
           </div>
         </div>

@@ -174,13 +174,33 @@ export default defineConfig(({ mode }) => ({
             return 'page-commerce';
           }
 
-          // ── FastFood (separate from products) ─────────────────────────────
+          // ── FastFood: keep public catalog lightweight, isolate admin/seller/worker views
           if (id.includes('/modules/fastfood/')) {
+            if (
+              id.includes('Management') ||
+              id.includes('Form') ||
+              id.includes('Batch') ||
+              id.includes('Worker') ||
+              id.includes('Admin') ||
+              id.includes('Seller') ||
+              id.includes('PickupPoints')
+            ) {
+              return 'page-fastfood-mgmt';
+            }
+            if (id.includes('FastFoodDetails')) {
+              return 'page-fastfood-detail';
+            }
             return 'page-fastfood';
           }
 
-          // ── Products ──────────────────────────────────────────────────────
+          // ── Products: separate public catalog from seller/admin/detail ────
           if (id.includes('/modules/products/')) {
+            if (id.includes('Seller') || id.includes('ProductForm') || id.includes('AdminProduct')) {
+              return 'page-products-mgmt';
+            }
+            if (id.includes('ProductDetails') || id.includes('ProductShare')) {
+              return 'page-products-detail';
+            }
             return 'page-products';
           }
 
@@ -234,11 +254,23 @@ export default defineConfig(({ mode }) => ({
             return 'page-shared';
           }
 
-          // ── Shared components: heavy widgets ──────────────────────────────
+          // ── Shared components: heavy widgets & assets ──────────────────────
           if (id.includes('components/')) {
             if (id.includes('Navbar') || id.includes('Sidebar')) return 'components-nav';
             if (id.includes('ProductCard') || id.includes('ServiceCard')) return 'components-cards';
-            if (id.includes('MealPlanBuilder') || id.includes('ScheduleProjectedCost') || id.includes('HandoverCodeWidget')) {
+            if (
+              id.includes('brandAssets') ||
+              id.includes('BenefitPackagePoster') ||
+              id.includes('PromoPoster') ||
+              id.includes('MealPlanBuilder') ||
+              id.includes('ScheduleProjectedCost') ||
+              id.includes('SavedCostProjectionTable') ||
+              id.includes('HandoverCodeWidget') ||
+              id.includes('WithdrawalModal') ||
+              id.includes('CollectionConfirmationModal') ||
+              id.includes('MpesaManualInstructions') ||
+              id.includes('DynamicFormSwitcher')
+            ) {
               return 'components-heavy';
             }
             if (id.includes('/shared/components/')) return 'components-shared';

@@ -1,4 +1,5 @@
 import React from 'react';
+import { Link } from 'react-router-dom';
 import HeroSlider from '@/modules/marketing/components/HeroSlider';
 
 
@@ -43,12 +44,12 @@ const HeroBanner = ({
                     customCta
                 ) : showCta ? (
                     <div className="flex flex-row gap-3">
-                        <a href="/products" className="px-5 py-2 sm:px-6 sm:py-3 bg-white text-blue-700 font-semibold rounded-lg shadow-lg hover:shadow-xl hover:scale-105 transition-all text-sm sm:text-base">
+                        <Link to="/products" className="px-5 py-2 sm:px-6 sm:py-3 bg-white text-blue-700 font-semibold rounded-lg shadow-lg hover:shadow-xl hover:scale-105 transition-all text-sm sm:text-base">
                             Shop Now
-                        </a>
-                        <a href="/services" className="px-5 py-2 sm:px-6 sm:py-3 bg-white/20 backdrop-blur text-white font-semibold rounded-lg border border-white/30 hover:bg-white/30 hover:scale-105 transition-all text-sm sm:text-base">
+                        </Link>
+                        <Link to="/services" className="px-5 py-2 sm:px-6 sm:py-3 bg-white/20 backdrop-blur text-white font-semibold rounded-lg border border-white/30 hover:bg-white/30 hover:scale-105 transition-all text-sm sm:text-base">
                             Our Services
-                        </a>
+                        </Link>
                     </div>
                 ) : null}
             </div>

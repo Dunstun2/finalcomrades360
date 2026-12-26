@@ -289,7 +289,7 @@ exports.getAllFastFoods = async (req, res) => {
         const isPublicBrowse = !isPrivileged || isPublicView;
 
         const cacheKey = isPublicBrowse
-            ? `fastfood:raw:${req.query.browseAll || 'false'}:${req.query.marketing || 'false'}:${req.query.category || 'all'}:${req.query.subcategoryId || 'none'}:${req.query.vendor || 'none'}:${req.query.preparationType || 'all'}:${dbSortBy}:${req.query.search || ''}`
+            ? `fastfood:raw:${req.query.browseAll || 'false'}:${req.query.includeAllCounts || 'false'}:${req.query.marketing || 'false'}:${req.query.category || 'all'}:${req.query.subcategoryId || 'none'}:${req.query.vendor || 'none'}:${req.query.preparationType || 'all'}:${dbSortBy}:${req.query.search || ''}`
             : null;
 
         let cachedRaw = cacheKey ? await cacheService.get(cacheKey) : null;
@@ -302,7 +302,11 @@ exports.getAllFastFoods = async (req, res) => {
             res.set('X-Cache', 'HIT');
         } else {
             const whereClause = buildFastFoodWhereClause(req.query, req.user);
-            const countsWhereClause = buildFastFoodWhereClause({ ...req.query, preparationType: undefined }, req.user);
+            const countsWhereClause = buildFastFoodWhereClause({
+                ...req.query,
+                preparationType: undefined,
+                browseAll: req.query.includeAllCounts === 'true' ? 'true' : req.query.browseAll
+            }, req.user);
 
             const queryOptions = {
                 where: whereClause,

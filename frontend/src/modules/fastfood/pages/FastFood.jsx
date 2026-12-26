@@ -17,26 +17,70 @@ import PageLayout from '@/shared/components/PageLayout';
 import { isFastFoodOpen } from '@/utils/availabilityUtils';
 import useRealtimeSync from '@/hooks/useRealtimeSync';
 
+const GEO_CACHE_KEY = 'user_geo_location';
+const FASTFOOD_CACHE_TTL_MS = 60 * 1000;
+
+const readCachedGeo = () => {
+    try {
+        const raw = sessionStorage.getItem(GEO_CACHE_KEY);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        if (parsed && Date.now() - parsed.ts < 5 * 60 * 1000) {
+            return { lat: parsed.lat, lng: parsed.lng };
+        }
+    } catch {}
+    return null;
+};
+
+const readInitialFastFoodCache = (tab, isMkt) => {
+    try {
+        const raw = sessionStorage.getItem(`fastfood_list_${tab}_${isMkt ? 'mkt' : 'std'}`);
+        if (raw) {
+            const parsed = JSON.parse(raw);
+            if (parsed?.items?.length && Date.now() - parsed.ts < FASTFOOD_CACHE_TTL_MS) {
+                return parsed;
+            }
+        }
+        const homeKey = `home_data_v20_critical_refresh_${isMkt ? 'marketing' : 'personal'}`;
+        const homeRaw = localStorage.getItem(homeKey);
+        if (homeRaw) {
+            const parsedHome = JSON.parse(homeRaw);
+            const homeItems = parsedHome?.data?.fastFood;
+            if (Array.isArray(homeItems) && homeItems.length > 0) {
+                return {
+                    items: homeItems,
+                    counts: parsedHome?.data?.pagination?.fastFoodCounts || { total: homeItems.length, ready: 0, madeToOrder: 0 },
+                    fromHomeSeed: true
+                };
+            }
+        }
+    } catch {}
+    return null;
+};
+
 export default function FastFood() {
-    const [items, setItems] = useState([]);
-    const [loading, setLoading] = useState(true);
+    const initialTabParam = new URLSearchParams(window.location.search).get('tab') || 'live';
+    const isInitialMarketing = localStorage.getItem('marketing_mode') === 'true';
+    const initialCache = useMemo(() => readInitialFastFoodCache(initialTabParam, isInitialMarketing), []);
+
+    const [items, setItems] = useState(() => initialCache?.items || []);
+    const [loading, setLoading] = useState(() => !(initialCache?.items?.length > 0));
     const [loadingMore, setLoadingMore] = useState(false);
     const [page, setPage] = useState(1);
     const [hasMore, setHasMore] = useState(true);
     const [selectedCategory, setSelectedCategory] = useState('all');
     const [selectedSubcategory, setSelectedSubcategory] = useState(null);
     const [isCategoryDropdownOpen, setIsCategoryDropdownOpen] = useState(false);
-    const [userLocation, setUserLocation] = useState(null);
-    const [activeTab, setActiveTab] = useState(() => {
-        const urlParams = new URLSearchParams(window.location.search);
-        return urlParams.get('tab') || 'live';
-    });
-    const [hasAttemptedDefaultTab, setHasAttemptedDefaultTab] = useState(false);
+    const [userLocation, setUserLocation] = useState(() => readCachedGeo());
+    const [activeTab, setActiveTab] = useState(initialTabParam);
+    const hasAttemptedDefaultTabRef = useRef(false);
     const [searchTerm, setSearchTerm] = useState('');
     const [prepFilter, setPrepFilter] = useState('all'); // 'all' | 'ready' | 'made_to_order'
-    const [counts, setCounts] = useState({ total: 0, ready: 0, madeToOrder: 0 });
+    const [counts, setCounts] = useState(() => initialCache?.counts || { total: 0, ready: 0, madeToOrder: 0 });
     const [currentTime, setCurrentTime] = useState(new Date());
     const { heroPromotions, loading: heroLoading } = useHeroPromotions('fastfood');
+    const itemsRef = useRef(items);
+    useEffect(() => { itemsRef.current = items; }, [items]);
 
     useEffect(() => {
         const timer = setInterval(() => setCurrentTime(new Date()), 60000);
@@ -136,12 +180,21 @@ export default function FastFood() {
         }
     }, [location.search, subcategories]);
 
-    const fetchFastFood = useCallback(async (pageNum, reset = false) => {
+    const fetchFastFood = useCallback(async (pageNum, reset = false, { silent = false } = {}) => {
         try {
-            if (reset) setLoading(true);
-            else setLoadingMore(true);
-            const limit = activeTab === 'live' ? '100' : '12';
-            const params = new URLSearchParams({ limit, page: pageNum.toString(), view: 'public', search: urlSearchQuery });
+            if (reset) {
+                if (!silent && itemsRef.current.length === 0) setLoading(true);
+            } else {
+                setLoadingMore(true);
+            }
+            const limit = activeTab === 'live' ? '60' : '12';
+            const params = new URLSearchParams({
+                limit,
+                page: pageNum.toString(),
+                view: 'public',
+                includeAllCounts: 'true',
+                search: urlSearchQuery
+            });
 
             const urlParams = new URLSearchParams(location.search);
             const vendorId = urlParams.get('vendorId');
@@ -154,21 +207,26 @@ export default function FastFood() {
                 params.append('userLng', userLocation.lng);
                 params.append('sortBy', 'distance');
             }
-            if (localStorage.getItem('marketing_mode') === 'true') params.append('marketing', 'true');
+            const isMkt = localStorage.getItem('marketing_mode') === 'true';
+            if (isMkt) params.append('marketing', 'true');
 
             const response = await api.get(`/fastfood?${params.toString()}`);
             if (response.data.success) {
-                let fetchedItems = response.data.data;
+                let fetchedItems = response.data.data || [];
 
-                // Fallback logic: If 'live' was default and no items, switch to 'all'
-                if (activeTab === 'live' && fetchedItems.length === 0 && !hasAttemptedDefaultTab && !urlSearchQuery) {
-                    setHasAttemptedDefaultTab(true);
+                // Fallback logic: If 'live' was default and either 0 items returned OR 0 kitchens are currently open, switch cleanly to 'all'
+                const hasAnyOpen = fetchedItems.some(it => isFastFoodOpen(it));
+                if (activeTab === 'live' && (!fetchedItems.length || !hasAnyOpen) && !hasAttemptedDefaultTabRef.current && !urlSearchQuery && !urlParams.get('tab')) {
+                    hasAttemptedDefaultTabRef.current = true;
+                    itemsRef.current = [];
+                    setItems([]);
                     setActiveTab('all');
                     return; // The useEffect for activeTab will trigger a fresh fetch
                 }
 
-                setHasAttemptedDefaultTab(true);
+                hasAttemptedDefaultTabRef.current = true;
 
+                const resolvedCounts = response.data.counts || (response.data.totalCount !== undefined ? { ...counts, total: response.data.totalCount } : null);
                 if (response.data.counts) {
                     setCounts(response.data.counts);
                 } else if (response.data.totalCount !== undefined) {
@@ -177,6 +235,14 @@ export default function FastFood() {
 
                 if (reset) {
                     setItems(fetchedItems);
+                    if (pageNum === 1 && !selectedSubcategory && selectedCategory === 'all' && !urlSearchQuery && !vendorId) {
+                        try {
+                            sessionStorage.setItem(
+                                `fastfood_list_${activeTab}_${isMkt ? 'mkt' : 'std'}`,
+                                JSON.stringify({ items: fetchedItems, counts: resolvedCounts, ts: Date.now() })
+                            );
+                        } catch {}
+                    }
                 } else {
                     setItems(prev => [...prev, ...fetchedItems]);
                 }
@@ -185,45 +251,21 @@ export default function FastFood() {
             }
         } catch (error) { console.error('Failed to fetch fast food items:', error); }
         finally { setLoading(false); setLoadingMore(false); }
-    }, [selectedCategory, selectedSubcategory, activeTab, userLocation, urlSearchQuery]);
-
-    const fetchCounts = useCallback(async () => {
-        try {
-            const params = new URLSearchParams({
-                browseAll: 'true',
-                view: 'public',
-                search: urlSearchQuery
-            });
-            if (selectedSubcategory) params.append('subcategoryId', selectedSubcategory.id);
-            if (selectedCategory !== 'all') params.append('category', selectedCategory);
-            const urlParams = new URLSearchParams(location.search);
-            const vendorId = urlParams.get('vendorId');
-            if (vendorId) params.append('vendor', vendorId);
-            if (localStorage.getItem('marketing_mode') === 'true') params.append('marketing', 'true');
-
-            const res = await api.get(`/fastfood/counts?${params.toString()}`);
-            if (res.data?.success && res.data?.counts) {
-                setCounts(res.data.counts);
-            }
-        } catch (e) {
-            console.warn('Could not fetch fast food counts:', e);
-        }
-    }, [selectedCategory, selectedSubcategory, urlSearchQuery, location.search]);
+    }, [selectedCategory, selectedSubcategory, activeTab, userLocation, urlSearchQuery, location.search]);
 
     useEffect(() => {
-        // 'all' tab already receives full browseAll counts inside GET /api/fastfood
-        if (activeTab !== 'all') {
-            fetchCounts();
-        }
-    }, [fetchCounts, activeTab]);
-
-    useEffect(() => {
-        if ("geolocation" in navigator) {
+        if ("geolocation" in navigator && !userLocation) {
             const requestLocation = () => {
                 navigator.geolocation.getCurrentPosition(
-                    (position) => setUserLocation({ lat: position.coords.latitude, lng: position.coords.longitude }),
+                    (position) => {
+                        const nextGeo = { lat: position.coords.latitude, lng: position.coords.longitude };
+                        try {
+                            sessionStorage.setItem(GEO_CACHE_KEY, JSON.stringify({ ...nextGeo, ts: Date.now() }));
+                        } catch {}
+                        setUserLocation(nextGeo);
+                    },
                     () => { }, // Silent fallback on denial/timeout
-                    { enableHighAccuracy: false, timeout: 5000, maximumAge: 60000 }
+                    { enableHighAccuracy: false, timeout: 4000, maximumAge: 300000 }
                 );
             };
 
@@ -241,12 +283,14 @@ export default function FastFood() {
         }
     }, []);
 
-    useEffect(() => { fetchFastFood(1, true); }, [selectedCategory, selectedSubcategory, activeTab, userLocation, urlSearchQuery, fetchFastFood]);
+    useEffect(() => {
+        const hasVisibleItems = itemsRef.current.length > 0;
+        fetchFastFood(1, true, { silent: hasVisibleItems });
+    }, [selectedCategory, selectedSubcategory, activeTab, userLocation, urlSearchQuery, fetchFastFood]);
 
     const handleRealtimeFastFoodRefresh = useCallback(() => {
-        fetchCounts();
-        fetchFastFood(1, true);
-    }, [fetchCounts, fetchFastFood]);
+        fetchFastFood(1, true, { silent: itemsRef.current.length > 0 });
+    }, [fetchFastFood]);
 
     useRealtimeSync(['fastfood', 'fast-food'], handleRealtimeFastFoodRefresh);
 
@@ -264,6 +308,7 @@ export default function FastFood() {
         const url = new URL(window.location);
         url.searchParams.set('tab', tab);
         navigate(`${url.pathname}${url.search}`, { replace: true });
+        itemsRef.current = [];
         setPage(1); setItems([]); setLoading(true);
     };
 
