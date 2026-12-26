@@ -29,8 +29,10 @@ echo "node: ${NODE_BIN}/node $(${NODE_BIN}/node --version 2>/dev/null)" >> "$LOG
 echo "npm:  ${NODE_BIN}/npm $(${NODE_BIN}/npm --version 2>/dev/null)" >> "$LOG"
 
 # 2b. Install/update backend dependencies
+# --ignore-scripts prevents @whiskeysockets/baileys postinstall hitting EAGAIN fork limit
+# --omit=dev is the modern equivalent of --production
 echo "--- npm install ---" >> "$LOG"
-cd "$APP" && npm install --production --no-audit --no-fund >> "$LOG" 2>&1
+cd "$APP" && npm install --omit=dev --ignore-scripts --no-audit --no-fund >> "$LOG" 2>&1
 echo "npm install exit: $?" >> "$LOG"
 
 # 2c. Run database migrations
@@ -38,9 +40,23 @@ echo "--- migrations ---" >> "$LOG"
 cd "$APP" && NODE_ENV=production node scripts/run_migrations.js >> "$LOG" 2>&1
 echo "migrations exit: $?" >> "$LOG"
 
-# 3. Restart PM2 processes
+# 3. Restart PM2 - use global pm2 if available, else local
 echo "--- pm2 restart ---" >> "$LOG"
-PM2="$APP/node_modules/.bin/pm2"
+if command -v pm2 &>/dev/null; then
+  PM2="pm2"
+  echo "Using global pm2: $(which pm2)" >> "$LOG"
+elif [ -x "${NODE_BIN}/pm2" ]; then
+  PM2="${NODE_BIN}/pm2"
+  echo "Using node bin pm2: ${NODE_BIN}/pm2" >> "$LOG"
+elif [ -x "$APP/node_modules/.bin/pm2" ]; then
+  PM2="$APP/node_modules/.bin/pm2"
+  echo "Using local pm2: $APP/node_modules/.bin/pm2" >> "$LOG"
+else
+  echo "ERROR: pm2 not found. Installing globally..." >> "$LOG"
+  npm install -g pm2 >> "$LOG" 2>&1
+  PM2="pm2"
+fi
+
 cd "$APP" && $PM2 restart comrades360 --update-env >> "$LOG" 2>&1 || true
 cd "$APP" && $PM2 restart comrades-whatsapp --update-env >> "$LOG" 2>&1 || true
 cd "$APP" && $PM2 save >> "$LOG" 2>&1 || true
