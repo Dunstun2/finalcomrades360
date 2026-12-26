@@ -534,13 +534,18 @@ const getHomepageBatchData = async (req, res) => {
           items = items.filter(matchesHomepage);
 
           const result = [];
-          for (const p of items) {
-            const populatedItems = await populatePromo(p);
-            const isFallback = p.isSystem || !!p.customImageUrl || !!p.videoUrl;
-            if (populatedItems.length > 0 || isFallback) {
-              result.push({ ...p.toJSON(), products: populatedItems });
-            }
-          }
+          // Run all populatePromo calls in parallel instead of serially (was N+1 sequential queries)
+          const populatedResults = await Promise.all(
+            items.map(async (p) => {
+              const populatedItems = await populatePromo(p);
+              const isFallback = p.isSystem || !!p.customImageUrl || !!p.videoUrl;
+              if (populatedItems.length > 0 || isFallback) {
+                return { ...p.toJSON(), products: populatedItems };
+              }
+              return null;
+            })
+          );
+          populatedResults.filter(Boolean).forEach(r => result.push(r));
 
           // Step 2: If no active promotions, fall back to isDefault banners
           // Default banners are not subject to date expiry — they show whenever no paid promos are active
@@ -565,13 +570,17 @@ const getHomepageBatchData = async (req, res) => {
               defaultItems = defaultItems.filter(matchesHomepage);
             }
 
-            for (const p of defaultItems) {
-              const populatedItems = await populatePromo(p);
-              const isFallback = p.isSystem || p.isDefault || !!p.customImageUrl || !!p.videoUrl;
-              if (populatedItems.length > 0 || isFallback) {
-                result.push({ ...p.toJSON(), products: populatedItems });
-              }
-            }
+            const defaultResults = await Promise.all(
+              defaultItems.map(async (p) => {
+                const populatedItems = await populatePromo(p);
+                const isFallback = p.isSystem || p.isDefault || !!p.customImageUrl || !!p.videoUrl;
+                if (populatedItems.length > 0 || isFallback) {
+                  return { ...p.toJSON(), products: populatedItems };
+                }
+                return null;
+              })
+            );
+            defaultResults.filter(Boolean).forEach(r => result.push(r));
           }
 
           return result;

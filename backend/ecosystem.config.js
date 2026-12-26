@@ -3,8 +3,11 @@ module.exports = {
     {
       name: 'comrades360',
       script: 'server.js',
-      node_args: '--max-old-space-size=256',
-      max_memory_restart: '350M',
+      // Increase heap from 256MB — the app carries 35+ modules, cron jobs, in-memory cache,
+      // and Socket.IO all in one process. 256MB caused frequent restarts under load which
+      // wiped the in-memory cache and caused cold-start DB bursts.
+      node_args: '--max-old-space-size=460',
+      max_memory_restart: '512M',
       autorestart: true,
       max_restarts: 10,
       restart_delay: 3000,

@@ -5,11 +5,11 @@ const { emitRealtimeUpdate } = require('../../../utils/realtimeEmitter');
 module.exports = (sequelize, DataTypes) => {
   class Product extends Model {
     static async isNameTaken(name, excludeId = null) {
-      const where = { 
+      const where = {
         name,
         deletedAt: null
       };
-      
+
       if (excludeId) {
         const SafeOp = sequelize.Op || (sequelize.Sequelize && sequelize.Sequelize.Op) || { ne: '$ne' };
         where.id = { [SafeOp.ne]: excludeId };
@@ -474,7 +474,7 @@ module.exports = (sequelize, DataTypes) => {
         using: 'BTREE'
       },
       {
-        fields: ['approved', 'visibilityStatus', 'suspended', 'isActive', 'status'],
+        fields: ['approved', 'visibilityStatus', 'suspended', 'isActive', 'status', 'stock'],
         name: 'product_active_filter_idx'
       },
       {

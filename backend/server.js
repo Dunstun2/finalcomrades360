@@ -88,11 +88,13 @@ const authLimiter = rateLimit({
   message: { error: 'Too many authentication attempts, please try again in 15 minutes.' },
   validate: { trustProxy: false } // Acknowledge proxy trust to stop validation warnings
 });
-// DIAGNOSTIC LOGGING: Enabled for ALL environments temporarily to debug 404s
-app.use('/api', (req, res, next) => {
-  console.error(`[ROUTE-DIAGNOSTIC] ${req.method} ${req.url} (Path: ${req.path})`);
-  next();
-});
+// DIAGNOSTIC LOGGING: Dev only — remove console.error spam from production
+if (process.env.NODE_ENV !== 'production') {
+  app.use('/api', (req, res, next) => {
+    console.error(`[ROUTE-DIAGNOSTIC] ${req.method} ${req.url} (Path: ${req.path})`);
+    next();
+  });
+}
 
 app.use('/api', globalLimiter); // Apply global rate limit to all API routes
 app.use('/api/auth/login', authLimiter); // Stricter limit on login

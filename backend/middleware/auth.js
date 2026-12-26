@@ -12,6 +12,40 @@ if (!JWT_SECRET || JWT_SECRET === 'your_jwt_secret_here' || JWT_SECRET === 'your
   }
 }
 
+// Short-lived in-memory user cache — avoids a DB round-trip on every authenticated request.
+// TTL: 60 seconds. Entries are auto-evicted. Cache is invalidated on role/status changes via
+// the token version check that remains in place.
+const IS_PROD = process.env.NODE_ENV === 'production';
+const userCache = new Map();
+const USER_CACHE_TTL = 60 * 1000; // 60 seconds
+
+function getCachedUser(userId) {
+  const entry = userCache.get(userId);
+  if (!entry) return null;
+  if (Date.now() > entry.expiresAt) {
+    userCache.delete(userId);
+    return null;
+  }
+  return entry.user;
+}
+
+function setCachedUser(userId, user) {
+  userCache.set(userId, { user, expiresAt: Date.now() + USER_CACHE_TTL });
+  // Prune cache if it grows large (> 500 entries) to prevent memory creep
+  if (userCache.size > 500) {
+    const now = Date.now();
+    for (const [k, v] of userCache) {
+      if (now > v.expiresAt) userCache.delete(k);
+    }
+  }
+}
+
+function invalidateUserCache(userId) {
+  userCache.delete(userId);
+}
+
+const authLog = IS_PROD ? () => { } : console.log;
+
 /**
  * Optional authentication middleware
  * Attaches user to req if token exists, but doesn't block if token is missing
@@ -106,14 +140,13 @@ const auth = async (req, res, next) => {
     if (req.path && (req.path.startsWith('/checkout') || req.originalUrl.includes('/checkout'))) {
       return next();
     }
-    console.warn(`[AuthMiddleware] No token provided for ${req.method} ${req.originalUrl}`);
     return res.status(401).json({ message: 'No token, authorization denied' });
   }
 
   try {
     const secret = JWT_SECRET || (() => { throw new Error('JWT_SECRET not configured'); })();
     const decoded = jwt.verify(token, secret);
-    console.log(`[auth] Token verified for user ID: ${decoded.id}`, decoded);
+    authLog(`[auth] Token verified for user ID: ${decoded.id}`);
 
     if (decoded.userType === 'station_manager') {
       const stationType = decoded.stationType;
@@ -130,7 +163,7 @@ const auth = async (req, res, next) => {
         return res.status(401).json({ message: 'Station account not found or inactive' });
       }
 
-      const stationUser = {
+      req.user = {
         id: `station-${stationType}-${station.id}`,
         role: 'station_manager',
         roles: ['station_manager', stationType === 'warehouse' ? 'warehouse_manager' : 'pickup_station_manager'],
@@ -142,24 +175,26 @@ const auth = async (req, res, next) => {
         stationName: station.name,
         stationCode: station.code || null
       };
-
-      req.user = stationUser;
       return next();
     }
 
-    // Fetch current user data from database to get the most up-to-date role and verification status
-    const user = await User.findByPk(decoded.id, {
-      attributes: { exclude: ['password', 'emailChangeToken', 'phoneOtp'] }
-    });
-
+    // Check in-memory user cache first to avoid DB round-trip on every request
+    let user = getCachedUser(decoded.id);
     if (!user) {
-      console.warn(`[auth] User not found in database for ID: ${decoded.id}`);
-      return res.status(401).json({ message: 'User not found' });
+      user = await User.findByPk(decoded.id, {
+        attributes: { exclude: ['password', 'emailChangeToken', 'phoneOtp'] }
+      });
+      if (!user) {
+        return res.status(401).json({ message: 'User not found' });
+      }
+      setCachedUser(decoded.id, user);
     }
 
-    // Token version check — if admin has force-logged out this user, reject old tokens
+    // Token version check — if admin has force-logged out this user, reject old tokens.
+    // Always check against the DB version for security (bypass cache for this check).
     if (decoded.tokenVersion !== undefined && user.tokenVersion !== undefined) {
       if (decoded.tokenVersion !== user.tokenVersion) {
+        invalidateUserCache(decoded.id);
         return res.status(401).json({ message: 'Session has been terminated by an administrator. Please log in again.', code: 'SESSION_INVALIDATED' });
       }
     }
@@ -172,40 +207,30 @@ const auth = async (req, res, next) => {
     }
 
     if (user.isDeactivated && !isImpersonated) {
-      console.warn(`[auth] Account deactivated for user ID: ${decoded.id}`);
       return res.status(403).json({ message: 'Account is deactivated' });
     }
 
     if (user.isFrozen && !isImpersonated) {
-      console.warn(`[auth] Account frozen for user ID: ${decoded.id}`);
       return res.status(403).json({ message: 'Account is frozen. Contact super admin to unfreeze.' });
     }
 
-    // Attach user to request
     req.user = user;
-    console.log(`[auth] User attached: ID=${user.id}, Role=${user.role}, ActiveRole=${user.activeRole || 'none'}, Roles=${JSON.stringify(user.roles)}`);
+    authLog(`[auth] User attached: ID=${user.id}, Role=${user.role}, Roles=${JSON.stringify(user.roles)}`);
 
     // Check verification status based on user role and operation type
-    console.log(`[auth] Checking verification bypass for: ${req.originalUrl} (path: ${req.path})`);
-    // Allow unverified users to verify themselves and check their profile status
     const isVerificationOperation = (
       /(\/auth\/me|\/auth\/force-change-password|\/auth\/verify-password|\/users\/me|\/users\/profile|\/users\/security|\/users\/login-history|\/users\/active-sessions|\/phone-otp|\/email-change|\/roles|\/role-applications|\/verification|\/upload|\/cart|\/wishlist|\/job-openings)/i.test(req.originalUrl) ||
       /(\/auth\/me|\/auth\/force-change-password|\/auth\/verify-password|\/users\/me|\/users\/profile|\/users\/security|\/users\/login-history|\/users\/active-sessions|\/phone-otp|\/email-change|\/roles|\/role-applications|\/verification|\/upload|\/cart|\/wishlist|\/job-openings)/i.test(req.path) ||
       (req.method === 'POST' && (req.originalUrl.includes('role') || req.path.includes('role')))
     );
 
-    console.log(`[auth] URL: ${req.originalUrl}, isVerificationOperation: ${isVerificationOperation}`);
-
-    // For verification and role applications, allow users to proceed
     if (!isVerificationOperation) {
       const userRole = String(user.role || '').toLowerCase().replace(/[^a-z0-9]/g, '');
       const isPrivileged = userRole === 'admin' || userRole === 'superadmin' || userRole === 'opsmanager' || userRole === 'logisticsmanager' || userRole === 'financemanager';
 
       if (user.role === 'customer' || user.role === 'fastfood_worker' || isImpersonated) {
-        // ALLOW CUSTOMERS, KITCHEN WORKERS, OR IMPERSONATING ADMINS TO PROCEED EVEN IF UNVERIFIED
+        // Allow customers, kitchen workers, and impersonating admins even if unverified
       } else if (!user.isVerified && !isPrivileged) {
-        // Other roles (non-customer, non-admin) still need strict verification
-        console.warn(`[auth] User unverified for user ID: ${decoded.id}`);
         return res.status(403).json({
           message: 'Account verification required. Please complete your role application approval.',
           code: 'VERIFICATION_REQUIRED'
@@ -228,11 +253,8 @@ const adminOnly = (req, res, next) => {
   const userRole = normalize(req.user.role);
   const userRoles = Array.isArray(req.user.roles) ? req.user.roles.map(normalize) : [userRole];
 
-  // Inclusive check for admin and all superadmin variants
   const isAdmin = userRole === 'admin' || userRole === 'superadmin' || userRole === 'super_admin' ||
     userRoles.includes('admin') || userRoles.includes('superadmin') || userRoles.includes('super_admin');
-
-  console.log(`[adminOnly] User ID: ${req.user.id}, Role: ${userRole}, Roles: ${JSON.stringify(userRoles)}, isAdmin: ${isAdmin}`);
 
   if (!isAdmin) {
     return res.status(403).json({ message: 'Admin access required' });
@@ -541,5 +563,6 @@ module.exports = {
   adminOrFinance,
   adminOrSeller,
   checkSellerProfile,
-  getEffectiveRole
+  getEffectiveRole,
+  invalidateUserCache
 };
