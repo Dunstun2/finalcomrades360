@@ -156,6 +156,10 @@ app.use(realtimeSyncMiddleware);
 let routesInitialized = false;
 app.use('/api', (req, res, next) => {
   if (!routesInitialized) {
+    res.set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.set('Pragma', 'no-cache');
+    res.set('Expires', '0');
+    res.set('Retry-After', '2');
     return res.status(503).json({
       success: false,
       message: 'Server is starting up, please retry in a moment.'
@@ -602,6 +606,10 @@ async function startServer() {
           try {
             console.error('🔄 [Init] Beginning deferred service initialization...');
 
+            // Register routes before database checks so a slow or unavailable DB
+            // does not leave every API request stuck behind the startup guard.
+            initializeRoutes(app);
+
             // 1. Initialize Database Connection & Sync
             const { testConnection } = require('./database/database');
             try {
@@ -610,9 +618,6 @@ async function startServer() {
             } catch (dbError) {
               console.error('⚠️ Critical Database Initialization Failure:', dbError.message);
             }
-
-            // 2. Initialize Routes (Lazy Loaded to prevent cPanel timeouts)
-            initializeRoutes(app);
 
             // 2.5 Initialize Loyalty Points System
             try {
@@ -700,9 +705,12 @@ async function startServer() {
     // Defer initialization for managed environments
     setImmediate(async () => {
       try {
+        // Register routes before the database check; the API should not remain
+        // globally unavailable while the database is recovering.
+        initializeRoutes(app);
+
         const { testConnection } = require('./database/database');
         await testConnection();
-        initializeRoutes(app);
 
         // Initialize Loyalty Points System
         try {
