@@ -228,6 +228,65 @@ const ensureHeroPromotionsSchema = async (sequelizeInstance = sequelize) => {
   }
 };
 
+const ensureCartSchema = async (sequelizeInstance = sequelize) => {
+  try {
+    const { Cart } = require('./models.registry');
+    await Cart.sync({ force: false, alter: false });
+
+    const queryInterface = sequelizeInstance.getQueryInterface();
+    let tableName = 'Cart';
+    let columns;
+
+    try {
+      columns = await queryInterface.describeTable(tableName);
+    } catch (_) {
+      const isSqlite = sequelizeInstance.options.dialect === 'sqlite';
+      if (isSqlite) {
+        const [rows] = await sequelizeInstance.query(
+          "SELECT name FROM sqlite_master WHERE type='table';"
+        );
+        tableName = rows.map(row => row.name).find(name =>
+          String(name).toLowerCase() === 'cart'
+        ) || tableName;
+      } else {
+        const [rows] = await sequelizeInstance.query('SHOW TABLES;');
+        tableName = rows.map(row => Object.values(row)[0]).find(name =>
+          String(name).toLowerCase() === 'cart'
+        ) || tableName;
+      }
+      columns = await queryInterface.describeTable(tableName);
+    }
+
+    const requiredColumns = {
+      cartType: { type: Sequelize.STRING, allowNull: false, defaultValue: 'personal' },
+      itemType: { type: Sequelize.STRING, allowNull: false, defaultValue: 'product' },
+      variantId: { type: Sequelize.STRING, allowNull: true },
+      comboId: { type: Sequelize.STRING, allowNull: true },
+      batchId: { type: Sequelize.INTEGER, allowNull: true },
+      fastFoodId: { type: Sequelize.INTEGER, allowNull: true },
+      serviceId: { type: Sequelize.INTEGER, allowNull: true },
+      deliveryFee: { type: Sequelize.FLOAT, allowNull: true, defaultValue: 0 },
+      itemCommission: { type: Sequelize.FLOAT, allowNull: true, defaultValue: 0 }
+    };
+
+    const added = [];
+    for (const [name, definition] of Object.entries(requiredColumns)) {
+      if (!columns[name] && !columns[name.toLowerCase()]) {
+        await queryInterface.addColumn(tableName, name, definition);
+        added.push(name);
+      }
+    }
+
+    if (added.length) {
+      console.error(`[Database] Cart schema healed. Added columns: ${added.join(', ')}`);
+    }
+    return { ok: true, added };
+  } catch (error) {
+    console.warn('[Database] Cart schema check failed:', error.message);
+    return { ok: false, error: error.message };
+  }
+};
+
 // Test the database connection and sync models
 const testConnection = async () => {
   try {
@@ -534,6 +593,10 @@ const testConnection = async () => {
       console.warn('⚠️ Warning: HeroPromotions column self-healing check:', hpErr.message);
     }
 
+    // Cart is a write-heavy production table. Verify critical columns even when
+    // production auto-sync is disabled.
+    await ensureCartSchema(sequelize);
+
   } catch (error) {
     console.error('❌ Unable to connect to the database:', error);
     throw error;
@@ -546,4 +609,5 @@ module.exports = {
   Sequelize,
   testConnection,
   ensureHeroPromotionsSchema,
+  ensureCartSchema,
 };

@@ -776,7 +776,7 @@ const getCart = async (req, res) => {
 const updateCartItem = async (req, res) => {
   try {
     const userId = req.user.id;
-    const { productId, quantity, type = 'product', cartType = 'personal', variantId, comboId } = req.body;
+    const { productId, quantity, type = 'product', cartType = 'personal', variantId, comboId, batchId } = req.body;
 
     // productId here is generic ID (either product or fastfood ID)
     if (!productId || quantity < 0) {
@@ -795,6 +795,7 @@ const updateCartItem = async (req, res) => {
       query.itemType = 'fastfood';
       query.variantId = variantId || null;
       query.comboId = comboId || null;
+      query.batchId = batchId || null;
     } else if (isService) {
       query.serviceId = productId;
       query.itemType = 'service';

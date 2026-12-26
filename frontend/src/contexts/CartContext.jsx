@@ -228,6 +228,10 @@ export function CartProvider({ children }) {
             // Clear all guest cart storage after successful merge to prevent "Merge Loops" or stale hydration
             localStorage.removeItem('cartState_personal');
             localStorage.removeItem('cartState_marketing');
+            const mergedCart = await api.get(`/cart?cartType=${cartType}`, { skipDedupe: true });
+            setCart(mergedCart.data || { items: [], summary: { itemCount: 0 } });
+            setCount(mergedCart.data?.summary?.itemCount || 0);
+            return;
           } catch (e) {
             console.error('Failed to merge guest cart:', e);
             // If merge fails, keep the guest cart in local storage for potential retry or user intervention
@@ -775,7 +779,15 @@ export function CartProvider({ children }) {
 
     try {
       if (localStorage.getItem('token')) {
-        await api.put('/cart/update', { productId, quantity, type, cartType, variantId: options.variantId, comboId: options.comboId });
+        await api.put('/cart/update', {
+          productId,
+          quantity,
+          type,
+          cartType,
+          variantId: options.variantId,
+          comboId: options.comboId,
+          batchId: options.batchId
+        });
         await refresh(true);
       }
     } catch (error) {
