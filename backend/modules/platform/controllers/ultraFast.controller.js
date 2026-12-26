@@ -170,8 +170,8 @@ const getHomepageBatchData = async (req, res) => {
   const isMarketing = req.query.marketing === 'true';
 
   try {
-    // FORCE CACHE BUST FROM V9 -> V10
-    const cacheKey = `homepage:batch:v10:${isMarketing ? 'marketing' : 'standard'}`;
+    // FORCE CACHE BUST FROM V10 -> V11 (reduced query limits for faster response)
+    const cacheKey = `homepage:batch:v11:${isMarketing ? 'marketing' : 'standard'}`;
     const ignoreCache = req.query.ignoreCache === 'true';
     const cachedData = ignoreCache ? null : await cacheService.get(cacheKey);
     if (cachedData) {
@@ -227,7 +227,7 @@ const getHomepageBatchData = async (req, res) => {
               required: false
             }],
             order: [['createdAt', 'DESC']],
-            limit: 48,
+            limit: 24,
             subQuery: false
           }),
           Product.count({ where: whereClause })
@@ -323,7 +323,7 @@ const getHomepageBatchData = async (req, res) => {
               limit: 1
             }],
             order: [['createdAt', 'DESC']],
-            limit: 48
+            limit: 24
           }),
           Service.count({ where: whereClause })
         ]);
@@ -372,7 +372,7 @@ const getHomepageBatchData = async (req, res) => {
               { model: User, as: 'vendorDetail', attributes: ['id', 'name', 'businessName', 'fastFoodDeliveryFee'] }
             ],
             order: [['createdAt', 'DESC']],
-            limit: 48
+            limit: 24
           }),
           FastFood.count({ where: whereClause }),
           FastFood.count({
@@ -738,8 +738,8 @@ const getHomepageBatchData = async (req, res) => {
       }
     };
 
-    // Cache for 5 minutes (300 seconds)
-    await cacheService.set(cacheKey, batchData, 300);
+    // Cache for 10 minutes (600 seconds)
+    await cacheService.set(cacheKey, batchData, 600);
 
     const responseTime = Date.now() - startTime;
 
