@@ -1,6 +1,5 @@
 ---
 deployment:
-  # Create log directory first to fix cPanel null log_path error
   tasks:
     - /bin/mkdir -p /home/vdranjxy/logs
     - /bin/mkdir -p /home/vdranjxy/public_html
@@ -9,32 +8,23 @@ deployment:
     # Log start
     - echo "=== Deployment started at $(date) ===" >> /home/vdranjxy/logs/git-deploy.log
 
-    # Detect Node.js binary - cPanel deploy shell has no user PATH loaded
-    - echo "node at: $(ls /opt/cpanel/ea-nodejs20/root/usr/bin/node /opt/cpanel/ea-nodejs18/root/usr/bin/node /opt/cpanel/ea-nodejs16/root/usr/bin/node /usr/local/bin/node /usr/bin/node 2>/dev/null | head -1)" >> /home/vdranjxy/logs/git-deploy.log
-
     # 1. Sync Frontend to public_html
     - /bin/cp -rf frontend/dist/* /home/vdranjxy/public_html/ >> /home/vdranjxy/logs/git-deploy.log 2>&1
     - /bin/cp -f .htaccess /home/vdranjxy/public_html/.htaccess >> /home/vdranjxy/logs/git-deploy.log 2>&1
-    
-    # 2. Sync Backend to comrades-master (the runtime root)
+
+    # 2. Sync Backend to comrades-master
     - /bin/cp -rf backend/* /home/vdranjxy/comrades-master/ >> /home/vdranjxy/logs/git-deploy.log 2>&1
     - /bin/cp -f backend/.sequelizerc /home/vdranjxy/comrades-master/.sequelizerc >> /home/vdranjxy/logs/git-deploy.log 2>&1 || true
     - /bin/mkdir -p /home/vdranjxy/comrades-master/.wwebjs_auth >> /home/vdranjxy/logs/git-deploy.log 2>&1 || true
     - /bin/cp -rf backend/.wwebjs_auth/* /home/vdranjxy/comrades-master/.wwebjs_auth/ >> /home/vdranjxy/logs/git-deploy.log 2>&1 || true
 
-    # 2b. Install/update backend dependencies using full node path
-    - NODEDIR=$(ls -d /opt/cpanel/ea-nodejs20/root/usr/bin /opt/cpanel/ea-nodejs18/root/usr/bin /opt/cpanel/ea-nodejs16/root/usr/bin /usr/local/bin 2>/dev/null | head -1) && cd /home/vdranjxy/comrades-master && PATH=$NODEDIR:$PATH npm install --production --no-audit --no-fund >> /home/vdranjxy/logs/git-deploy.log 2>&1
+    # 3. Copy deploy script and make it executable
+    - /bin/cp -f deploy.sh /home/vdranjxy/deploy.sh >> /home/vdranjxy/logs/git-deploy.log 2>&1
+    - chmod +x /home/vdranjxy/deploy.sh >> /home/vdranjxy/logs/git-deploy.log 2>&1
 
-    # 2c. Apply database migrations before restarting the production app
-    - NODEDIR=$(ls -d /opt/cpanel/ea-nodejs20/root/usr/bin /opt/cpanel/ea-nodejs18/root/usr/bin /opt/cpanel/ea-nodejs16/root/usr/bin /usr/local/bin 2>/dev/null | head -1) && cd /home/vdranjxy/comrades-master && PATH=$NODEDIR:$PATH NODE_ENV=production node scripts/run_migrations.js >> /home/vdranjxy/logs/git-deploy.log 2>&1
-    
-    # 3. Auto-restart PM2 processes and save process list
-    - cd /home/vdranjxy/comrades-master && ./node_modules/.bin/pm2 restart comrades360 --update-env >> /home/vdranjxy/logs/git-deploy.log 2>&1 || true
-    - cd /home/vdranjxy/comrades-master && ./node_modules/.bin/pm2 restart comrades-whatsapp --update-env >> /home/vdranjxy/logs/git-deploy.log 2>&1 || true
-    - cd /home/vdranjxy/comrades-master && ./node_modules/.bin/pm2 save >> /home/vdranjxy/logs/git-deploy.log 2>&1 || true
+    # 4. Run deploy script as the vdranjxy user (loads full user env with node/npm/pm2)
+    - bash /home/vdranjxy/deploy.sh
 
     # Log completion
     - echo "=== Deployment completed at $(date) ===" >> /home/vdranjxy/logs/git-deploy.log
     - echo "" >> /home/vdranjxy/logs/git-deploy.log
-
-    
