@@ -13,6 +13,8 @@
   # Disable compression and buffering for Socket.IO polling to prevent 503 timeouts
   SetEnvIf Request_URI "^/socket\.io" no-gzip 1
   SetEnvIf Request_URI "^/socket\.io" proxy-initial-not-pooled 1
+  # Never cache transient API errors, including the startup 503 response.
+  SetEnvIf Request_URI "^/api(/|$)" no_cache_api=1
 </IfModule>
 
 <IfModule mod_rewrite.c>
@@ -69,6 +71,10 @@
 </IfModule>
 
 <IfModule mod_headers.c>
+  Header onsuccess unset Cache-Control env=no_cache_api
+  Header always set Cache-Control "no-store, no-cache, must-revalidate, proxy-revalidate" env=no_cache_api
+  Header always set Pragma "no-cache" env=no_cache_api
+  Header always set Expires "0" env=no_cache_api
   <FilesMatch "\.(ico|jpe?g|png|gif|webp|svg|css|js)$">
     Header set Cache-Control "public, max-age=31536000, immutable"
   </FilesMatch>
