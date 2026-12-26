@@ -480,11 +480,15 @@ const initWhatsApp = async () => {
                         if (!isShuttingDown && !isWhatsAppReady && !isInitializing) initWhatsApp();
                     }, delay);
                 } else {
-                    // Keep retrying cleanly with capped backoff (5s -> 60s) so rebooting offline never leaves worker stuck
+                    // If we were showing a QR (waiting for scan) and the connection dropped,
+                    // reconnect quickly (2s) so a fresh QR appears before the user gives up.
+                    // For all other generic drops use a capped backoff (5s → 60s).
+                    const wasWaitingForScan = latestQr !== null;
                     const attemptIndex = Math.min(connectionAttempts, MAX_FAST_RECONNECT_ATTEMPTS);
-                    const delay = Math.min(5000 * attemptIndex, RETRY_CAP_DELAY_MS);
-                    log(`⏳ Reconnecting in ${delay / 1000}s... (attempt ${connectionAttempts})`);
-                    whatsappStatus = 'disconnected';
+                    const delay = wasWaitingForScan ? 2000 : Math.min(5000 * attemptIndex, RETRY_CAP_DELAY_MS);
+                    log(`⏳ Reconnecting in ${delay / 1000}s... (attempt ${connectionAttempts}, wasWaitingForScan=${wasWaitingForScan})`);
+                    whatsappStatus = wasWaitingForScan ? 'initializing' : 'disconnected';
+                    latestQr = null;
                     if (reconnectTimeout) clearTimeout(reconnectTimeout);
                     reconnectTimeout = setTimeout(() => {
                         if (!isShuttingDown && !isWhatsAppReady && !isInitializing) initWhatsApp();

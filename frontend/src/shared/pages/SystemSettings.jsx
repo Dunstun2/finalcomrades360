@@ -109,6 +109,8 @@ export default function SystemSettings() {
   const [pairingPhone, setPairingPhone] = useState('');
   const [pairingCodeResult, setPairingCodeResult] = useState('');
   const [isRequestingPairing, setIsRequestingPairing] = useState(false);
+  const [qrSecondsLeft, setQrSecondsLeft] = useState(null);
+  const qrCountdownRef = React.useRef(null);
 
   const [showLogoDeleteDialog, setShowLogoDeleteDialog] = useState(false);
   const [adminPasswordInput, setAdminPasswordInput] = useState('');
@@ -334,16 +336,43 @@ export default function SystemSettings() {
 
   useEffect(() => {
     fetchWhatsAppStatus();
-    // Fast polling (3 seconds) while waiting for QR or worker initialization
-    // Slower polling (30 seconds) once connected
+    // Fast polling while waiting for QR — 1.5s so the new QR appears as soon as Baileys generates it.
+    // Medium polling (5s) while disconnected/initializing.
+    // Slow polling (30s) once fully connected.
     const isConnected = whatsappStatus.status === 'ready' || whatsappStatus.status === 'cloud_active';
-    const pollInterval = isConnected ? 30000 : 3000;
+    const isWaitingForQR = whatsappStatus.status === 'qr_ready' || whatsappStatus.status === 'initializing';
+    const pollInterval = isConnected ? 30000 : isWaitingForQR ? 1500 : 5000;
 
     const interval = setInterval(() => {
       fetchWhatsAppStatus();
     }, pollInterval);
     return () => clearInterval(interval);
   }, [whatsappStatus.status, fetchWhatsAppStatus]);
+
+  // Start a 20s countdown whenever a fresh QR arrives; reset it when QR changes
+  const prevQrRef = React.useRef(null);
+  useEffect(() => {
+    if (whatsappStatus.qr && whatsappStatus.qr !== prevQrRef.current) {
+      prevQrRef.current = whatsappStatus.qr;
+      setQrSecondsLeft(20);
+      if (qrCountdownRef.current) clearInterval(qrCountdownRef.current);
+      qrCountdownRef.current = setInterval(() => {
+        setQrSecondsLeft(s => {
+          if (s <= 1) {
+            clearInterval(qrCountdownRef.current);
+            return 0;
+          }
+          return s - 1;
+        });
+      }, 1000);
+    }
+    if (!whatsappStatus.qr) {
+      prevQrRef.current = null;
+      setQrSecondsLeft(null);
+      if (qrCountdownRef.current) clearInterval(qrCountdownRef.current);
+    }
+    return () => { if (qrCountdownRef.current) clearInterval(qrCountdownRef.current); };
+  }, [whatsappStatus.qr]);
 
   const [isLoggingOut, setIsLoggingOut] = useState(false);
 
@@ -1220,13 +1249,22 @@ export default function SystemSettings() {
                         {!showPairingMode ? (
                           <>
                             {whatsappStatus.qr ? (
-                              <div className="bg-white p-6 rounded-3xl border-4 border-blue-50 shadow-inner flex items-center justify-center">
-                                <QRCodeSVG
-                                  value={whatsappStatus.qr}
-                                  size={256}
-                                  level="M"
-                                  includeMargin={true}
-                                />
+                              <div className="relative">
+                                <div className={`bg-white p-6 rounded-3xl border-4 shadow-inner flex items-center justify-center transition-all ${qrSecondsLeft !== null && qrSecondsLeft <= 5 ? 'border-red-300 opacity-60' : 'border-blue-50'}`}>
+                                  <QRCodeSVG
+                                    value={whatsappStatus.qr}
+                                    size={256}
+                                    level="M"
+                                    includeMargin={true}
+                                  />
+                                </div>
+                                {qrSecondsLeft !== null && (
+                                  <div className={`mt-2 text-center text-xs font-bold ${qrSecondsLeft <= 5 ? 'text-red-500' : qrSecondsLeft <= 10 ? 'text-orange-500' : 'text-green-600'}`}>
+                                    {qrSecondsLeft > 0
+                                      ? `⏱ Scan within ${qrSecondsLeft}s — refreshing automatically`
+                                      : '🔄 QR expired — fetching new one...'}
+                                  </div>
+                                )}
                               </div>
                             ) : (
                               <div className="py-8">
