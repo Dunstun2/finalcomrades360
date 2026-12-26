@@ -1316,7 +1316,7 @@ const FastFoodDetails = () => {
                 )}
                 <div className="rounded-xl border border-gray-100 p-2.5 bg-gray-50/50">
                   <p className="text-[10px] uppercase font-bold text-gray-500">Vendor</p>
-                  <p className="font-bold text-sm text-gray-900 truncate">{item.kitchenVendor || item.vendorDetail?.name || item.seller?.name || 'Comrades Kitchen'}</p>
+                  <p className="font-bold text-sm text-gray-900 truncate">{item.vendorDetail?.businessNames?.kitchen || item.kitchenVendor || item.vendorDetail?.businessName || item.vendorDetail?.name || 'Comrades Kitchen'}</p>
                 </div>
               </div>
 
@@ -1523,7 +1523,7 @@ const FastFoodDetails = () => {
             <div>
               <h2 className="text-2xl md:text-3xl font-black text-gray-900">More From This Seller</h2>
               <p className="text-sm text-gray-600 mt-1">
-                Explore other dishes from {item.kitchenVendor || item.vendorDetail?.name || item.seller?.name || 'this seller'}.
+                Explore other dishes from {item.vendorDetail?.businessNames?.kitchen || item.kitchenVendor || item.vendorDetail?.businessName || item.vendorDetail?.name || 'this seller'}.
               </p>
             </div>
             <div className="hidden md:flex gap-2">

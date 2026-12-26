@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
     FaStore,
@@ -30,8 +30,9 @@ export default function SellerProfile() {
     const [saving, setSaving] = useState(false);
     const [activeTab, setActiveTab] = useState('personal'); // personal, business, preferences
     const [profileComplete, setProfileComplete] = useState(true);
-    const [adminFastFoodDeliveryFee, setAdminFastFoodDeliveryFee] = useState(null);
+    const [adminFastFoodDeliveryFee, setAdminFastFoodDeliveryFee] = useState({ madeToOrder: null, readyToOrder: null });
     const { alertState, showAlert, closeAlert } = useAlert();
+    const [isDirty, setIsDirty] = useState(false);
     const [formData, setFormData] = useState({
         // Personal data
         name: '',
@@ -63,6 +64,24 @@ export default function SellerProfile() {
     });
 
     const { verifyPhones, isOpen, phonesToVerify, handleVerificationComplete } = usePhoneVerification();
+
+    // Block in-app navigation when there are unsaved changes
+    // Block browser refresh/tab-close
+    useEffect(() => {
+        const handler = (e) => {
+            if (!isDirty) return;
+            e.preventDefault();
+            e.returnValue = '';
+        };
+        window.addEventListener('beforeunload', handler);
+        return () => window.removeEventListener('beforeunload', handler);
+    }, [isDirty]);
+
+    // Wrapper so every form change marks the form dirty
+    const updateFormData = useCallback((updater) => {
+        setFormData(updater);
+        setIsDirty(true);
+    }, []);
 
     useEffect(() => {
         fetchUserProfile();
@@ -103,11 +122,10 @@ export default function SellerProfile() {
                 sellsFastFood: user.sellsFastFood || false,
                 offersServices: user.offersServices || false
             };
-            setAdminFastFoodDeliveryFee(
-                user.fastFoodDeliveryFee !== null && user.fastFoodDeliveryFee !== undefined
-                    ? Number(user.fastFoodDeliveryFee)
-                    : null
-            );
+            setAdminFastFoodDeliveryFee({
+                madeToOrder: user.prepareOnOrderDeliveryFee != null ? Number(user.prepareOnOrderDeliveryFee) : null,
+                readyToOrder: user.readyToOrderDeliveryFee != null ? Number(user.readyToOrderDeliveryFee) : null,
+            });
             setFormData(data);
             setProfileComplete(isSellerProfileComplete(data));
         } catch (error) {
@@ -128,7 +146,7 @@ export default function SellerProfile() {
         setLoading(true);
         navigator.geolocation.getCurrentPosition(
             (position) => {
-                setFormData(prev => ({
+                updateFormData(prev => ({
                     ...prev,
                     businessLat: position.coords.latitude,
                     businessLng: position.coords.longitude
@@ -154,7 +172,7 @@ export default function SellerProfile() {
     };
 
     const handleClearCoordinates = () => {
-        setFormData(prev => ({
+        updateFormData(prev => ({
             ...prev,
             businessLat: null,
             businessLng: null
@@ -231,6 +249,7 @@ export default function SellerProfile() {
             await api.put('/users/profile', formData);
             if (updateUser) await updateUser();
             setProfileComplete(true);
+            setIsDirty(false);
             showAlert('✅ Seller profile saved successfully!', 'success', 'Success');
             setTimeout(() => {
                 navigate('/seller');
@@ -340,7 +359,7 @@ export default function SellerProfile() {
                                     <input
                                         type="text"
                                         value={formData.name}
-                                        onChange={(e) => setFormData({ ...formData, name: e.target.value })}
+                                        onChange={(e) => updateFormData(prev => ({ ...prev, name: e.target.value }))}
                                         className="w-full px-3 py-2 border border-gray-300 rounded-md focus:ring-2 focus:ring-blue-500"
                                         placeholder="Your full name"
                                         disabled
@@ -382,7 +401,7 @@ export default function SellerProfile() {
                                     </label>
                                     <select
                                         value={formData.gender}
-                                        onChange={(e) => setFormData({ ...formData, gender: e.target.value })}
+                                        onChange={(e) => updateFormData(prev => ({ ...prev, gender: e.target.value }))}
                                         className="w-full px-3 py-2 border border-gray-300 rounded-md focus:ring-2 focus:ring-blue-500"
                                     >
                                         <option value="">Select gender</option>
@@ -398,7 +417,7 @@ export default function SellerProfile() {
                                     </label>
                                     <textarea
                                         value={formData.bio}
-                                        onChange={(e) => setFormData({ ...formData, bio: e.target.value })}
+                                        onChange={(e) => updateFormData(prev => ({ ...prev, bio: e.target.value }))}
                                         className="w-full px-3 py-2 border border-gray-300 rounded-md focus:ring-2 focus:ring-blue-500"
                                         rows="4"
                                         placeholder="Tell customers about yourself and your business..."
@@ -425,7 +444,7 @@ export default function SellerProfile() {
                                 <textarea
                                     required
                                     value={formData.businessAddress}
-                                    onChange={(e) => setFormData({ ...formData, businessAddress: e.target.value })}
+                                    onChange={(e) => updateFormData(prev => ({ ...prev, businessAddress: e.target.value }))}
                                     className="w-full px-3 py-2 border border-gray-300 rounded-md focus:ring-2 focus:ring-blue-500"
                                     rows="3"
                                     placeholder="Enter your complete business address including building name/number, street, area..."
@@ -457,7 +476,7 @@ export default function SellerProfile() {
                                             type="number"
                                             step="any"
                                             value={formData.businessLat || ''}
-                                            onChange={(e) => setFormData({ ...formData, businessLat: e.target.value ? parseFloat(e.target.value) : null })}
+                                            onChange={(e) => updateFormData(prev => ({ ...prev, businessLat: e.target.value ? parseFloat(e.target.value) : null }))}
                                             className="w-full px-3 py-2 bg-gray-50 border border-gray-200 rounded-lg focus:ring-2 focus:ring-blue-500 focus:bg-white text-sm font-mono"
                                             placeholder="e.g. -1.286389"
                                         />
@@ -468,7 +487,7 @@ export default function SellerProfile() {
                                             type="number"
                                             step="any"
                                             value={formData.businessLng || ''}
-                                            onChange={(e) => setFormData({ ...formData, businessLng: e.target.value ? parseFloat(e.target.value) : null })}
+                                            onChange={(e) => updateFormData(prev => ({ ...prev, businessLng: e.target.value ? parseFloat(e.target.value) : null }))}
                                             className="w-full px-3 py-2 bg-gray-50 border border-gray-200 rounded-lg focus:ring-2 focus:ring-blue-500 focus:bg-white text-sm font-mono"
                                             placeholder="e.g. 36.817223"
                                         />
@@ -510,7 +529,7 @@ export default function SellerProfile() {
                                             type="text"
                                             required
                                             value={formData.businessCounty}
-                                            onChange={(e) => setFormData({ ...formData, businessCounty: e.target.value })}
+                                            onChange={(e) => updateFormData(prev => ({ ...prev, businessCounty: e.target.value }))}
                                             className="w-full px-3 py-2 border border-gray-300 rounded-md focus:ring-2 focus:ring-blue-500"
                                             placeholder="e.g., Nairobi"
                                         />
@@ -524,7 +543,7 @@ export default function SellerProfile() {
                                             type="text"
                                             required
                                             value={formData.businessTown}
-                                            onChange={(e) => setFormData({ ...formData, businessTown: e.target.value })}
+                                            onChange={(e) => updateFormData(prev => ({ ...prev, businessTown: e.target.value }))}
                                             className="w-full px-3 py-2 border border-gray-300 rounded-md focus:ring-2 focus:ring-blue-500"
                                             placeholder="e.g., Westlands, CBD, Kilimani"
                                         />
@@ -539,7 +558,7 @@ export default function SellerProfile() {
                                         type="text"
                                         required
                                         value={formData.businessLandmark}
-                                        onChange={(e) => setFormData({ ...formData, businessLandmark: e.target.value })}
+                                        onChange={(e) => updateFormData(prev => ({ ...prev, businessLandmark: e.target.value }))}
                                         className="w-full px-3 py-2 border border-gray-300 rounded-md focus:ring-2 focus:ring-blue-500"
                                         placeholder="e.g., Opposite Sarit Centre Mall, Next to KCB Bank"
                                     />
@@ -555,7 +574,7 @@ export default function SellerProfile() {
                                             type="tel"
                                             required
                                             value={formData.businessPhone}
-                                            onChange={(e) => setFormData({ ...formData, businessPhone: e.target.value })}
+                                            onChange={(e) => updateFormData(prev => ({ ...prev, businessPhone: e.target.value }))}
                                             onInput={(e) => e.target.value = formatKenyanPhoneInput(e.target.value)}
                                             maxLength={13}
                                             className="w-full pl-10 pr-3 py-2 border border-gray-300 rounded-md focus:ring-2 focus:ring-blue-500"
@@ -569,19 +588,20 @@ export default function SellerProfile() {
                                     <div className="flex flex-wrap items-center justify-between gap-2">
                                         <div>
                                             <label className="block text-sm font-bold text-gray-800">
-                                                Fast Food Home Delivery Fee
+                                                Fast Food Home Delivery Fees
                                             </label>
                                             <p className="text-xs text-gray-600 mt-0.5">
                                                 Assigned and managed exclusively by platform administrators for your kitchen.
                                             </p>
                                         </div>
-                                        <span className="inline-flex items-center px-3 py-1.5 rounded-lg bg-white border border-orange-300 text-sm font-bold text-orange-700">
-                                            {adminFastFoodDeliveryFee === null
-                                                ? 'Not set by Admin yet'
-                                                : adminFastFoodDeliveryFee === 0
-                                                    ? 'Free Delivery (KES 0)'
-                                                    : `KES ${adminFastFoodDeliveryFee.toLocaleString()}`}
-                                        </span>
+                                        <div className="flex flex-col gap-1 text-right">
+                                            <span className="text-xs text-gray-500">Made to Order: <span className="font-bold text-orange-700">
+                                                {adminFastFoodDeliveryFee.madeToOrder === null ? 'Not set' : adminFastFoodDeliveryFee.madeToOrder === 0 ? 'Free' : `KES ${adminFastFoodDeliveryFee.madeToOrder.toLocaleString()}`}
+                                            </span></span>
+                                            <span className="text-xs text-gray-500">Ready to Order: <span className="font-bold text-orange-700">
+                                                {adminFastFoodDeliveryFee.readyToOrder === null ? 'Not set' : adminFastFoodDeliveryFee.readyToOrder === 0 ? 'Free' : `KES ${adminFastFoodDeliveryFee.readyToOrder.toLocaleString()}`}
+                                            </span></span>
+                                        </div>
                                     </div>
                                 </div>
                             </div>
@@ -594,7 +614,9 @@ export default function SellerProfile() {
                                         <div className="flex items-start gap-2">
                                             <FaMapMarkerAlt className="text-gray-400 mt-1 flex-shrink-0" />
                                             <div className="text-sm">
-                                                <p className="font-medium text-gray-900">{formData.businessName}</p>
+                                                <p className="font-medium text-gray-900">
+                                                    {formData.businessNames?.kitchen || formData.businessNames?.store || formData.businessNames?.service || <span className="text-gray-400 italic">Business name not set</span>}
+                                                </p>
                                                 <p className="text-gray-700 mt-1">{formData.businessAddress}</p>
                                                 {(formData.businessCounty || formData.businessTown) && (
                                                     <p className="text-gray-600 text-xs mt-1">
@@ -632,7 +654,7 @@ export default function SellerProfile() {
                                     : 'border-gray-200'
                                     }`}>
                                     <div
-                                        onClick={() => setFormData({ ...formData, sellsProducts: !formData.sellsProducts })}
+                                        onClick={() => updateFormData(prev => ({ ...prev, sellsProducts: !prev.sellsProducts }))}
                                         className="p-6 cursor-pointer"
                                     >
                                         <div className="flex items-start gap-4">
@@ -665,13 +687,13 @@ export default function SellerProfile() {
                                                 type="text"
                                                 required={formData.sellsProducts}
                                                 value={formData.businessNames.store}
-                                                onChange={(e) => setFormData({
-                                                    ...formData,
+                                                onChange={(e) => updateFormData(prev => ({
+                                                    ...prev,
                                                     businessNames: {
-                                                        ...formData.businessNames,
+                                                        ...prev.businessNames,
                                                         store: e.target.value
                                                     }
-                                                })}
+                                                }))}
                                                 onClick={(e) => e.stopPropagation()}
                                                 className="w-full px-3 py-2 border border-gray-300 rounded-md focus:ring-2 focus:ring-blue-500"
                                                 placeholder="e.g., Tech Shop Kenya, Fashion Hub"
@@ -679,27 +701,6 @@ export default function SellerProfile() {
                                             <p className="text-xs text-gray-500 mt-1">
                                                 Your store name that customers will see when browsing products
                                             </p>
-                                            <div className="mt-2 flex flex-wrap gap-2">
-                                                {['Tech Shop Kenya', 'Fashion Hub', 'Green Mart'].map((example, idx) => (
-                                                    <button
-                                                        key={idx}
-                                                        type="button"
-                                                        onClick={(e) => {
-                                                            e.stopPropagation();
-                                                            setFormData({
-                                                                ...formData,
-                                                                businessNames: {
-                                                                    ...formData.businessNames,
-                                                                    store: example
-                                                                }
-                                                            });
-                                                        }}
-                                                        className="text-xs px-2 py-1 bg-blue-100 hover:bg-blue-200 text-blue-700 rounded-md transition-colors"
-                                                    >
-                                                        {example}
-                                                    </button>
-                                                ))}
-                                            </div>
                                         </div>
                                     )}
                                 </div>
@@ -710,7 +711,7 @@ export default function SellerProfile() {
                                     : 'border-gray-200'
                                     }`}>
                                     <div
-                                        onClick={() => setFormData({ ...formData, sellsFastFood: !formData.sellsFastFood })}
+                                        onClick={() => updateFormData(prev => ({ ...prev, sellsFastFood: !prev.sellsFastFood }))}
                                         className="p-6 cursor-pointer"
                                     >
                                         <div className="flex items-start gap-4">
@@ -743,13 +744,13 @@ export default function SellerProfile() {
                                                 type="text"
                                                 required={formData.sellsFastFood}
                                                 value={formData.businessNames.kitchen}
-                                                onChange={(e) => setFormData({
-                                                    ...formData,
+                                                onChange={(e) => updateFormData(prev => ({
+                                                    ...prev,
                                                     businessNames: {
-                                                        ...formData.businessNames,
+                                                        ...prev.businessNames,
                                                         kitchen: e.target.value
                                                     }
-                                                })}
+                                                }))}
                                                 onClick={(e) => e.stopPropagation()}
                                                 className="w-full px-3 py-2 border border-gray-300 rounded-md focus:ring-2 focus:ring-orange-500"
                                                 placeholder="e.g., Mama's Kitchen, Joe's BBQ"
@@ -757,27 +758,6 @@ export default function SellerProfile() {
                                             <p className="text-xs text-gray-500 mt-1">
                                                 Your kitchen name that customers will see when browsing fastfood items
                                             </p>
-                                            <div className="mt-2 flex flex-wrap gap-2">
-                                                {['Mama\'s Kitchen', 'Urban Grill', 'Spice Corner'].map((example, idx) => (
-                                                    <button
-                                                        key={idx}
-                                                        type="button"
-                                                        onClick={(e) => {
-                                                            e.stopPropagation();
-                                                            setFormData({
-                                                                ...formData,
-                                                                businessNames: {
-                                                                    ...formData.businessNames,
-                                                                    kitchen: example
-                                                                }
-                                                            });
-                                                        }}
-                                                        className="text-xs px-2 py-1 bg-orange-100 hover:bg-orange-200 text-orange-700 rounded-md transition-colors"
-                                                    >
-                                                        {example}
-                                                    </button>
-                                                ))}
-                                            </div>
                                         </div>
                                     )}
                                 </div>
@@ -788,7 +768,7 @@ export default function SellerProfile() {
                                     : 'border-gray-200'
                                     }`}>
                                     <div
-                                        onClick={() => setFormData({ ...formData, offersServices: !formData.offersServices })}
+                                        onClick={() => updateFormData(prev => ({ ...prev, offersServices: !prev.offersServices }))}
                                         className="p-6 cursor-pointer"
                                     >
                                         <div className="flex items-start gap-4">
@@ -821,13 +801,13 @@ export default function SellerProfile() {
                                                 type="text"
                                                 required={formData.offersServices}
                                                 value={formData.businessNames.service}
-                                                onChange={(e) => setFormData({
-                                                    ...formData,
+                                                onChange={(e) => updateFormData(prev => ({
+                                                    ...prev,
                                                     businessNames: {
-                                                        ...formData.businessNames,
+                                                        ...prev.businessNames,
                                                         service: e.target.value
                                                     }
-                                                })}
+                                                }))}
                                                 onClick={(e) => e.stopPropagation()}
                                                 className="w-full px-3 py-2 border border-gray-300 rounded-md focus:ring-2 focus:ring-green-500"
                                                 placeholder="e.g., QuickFix Plumbing, Clean Pro"
@@ -835,27 +815,6 @@ export default function SellerProfile() {
                                             <p className="text-xs text-gray-500 mt-1">
                                                 Your service provider name that customers will see
                                             </p>
-                                            <div className="mt-2 flex flex-wrap gap-2">
-                                                {['QuickFix Plumbing', 'Clean Pro Services', 'TechRepair Hub'].map((example, idx) => (
-                                                    <button
-                                                        key={idx}
-                                                        type="button"
-                                                        onClick={(e) => {
-                                                            e.stopPropagation();
-                                                            setFormData({
-                                                                ...formData,
-                                                                businessNames: {
-                                                                    ...formData.businessNames,
-                                                                    service: example
-                                                                }
-                                                            });
-                                                        }}
-                                                        className="text-xs px-2 py-1 bg-green-100 hover:bg-green-200 text-green-700 rounded-md transition-colors"
-                                                    >
-                                                        {example}
-                                                    </button>
-                                                ))}
-                                            </div>
                                         </div>
                                     )}
                                 </div>
@@ -874,7 +833,8 @@ export default function SellerProfile() {
                                 </div>
                             )}
                         </div>
-                    )}
+                    )
+                    }
 
                     {/* Save Button - Always visible at bottom */}
                     <div className="mt-6 flex items-center justify-between bg-white rounded-lg shadow-md border border-gray-200 p-6">
@@ -890,8 +850,8 @@ export default function SellerProfile() {
                             {saving ? 'Saving...' : 'Save Profile'}
                         </button>
                     </div>
-                </form>
-            </div>
+                </form >
+            </div >
 
             <GlobalPhoneVerifierModal
                 isOpen={isOpen}
@@ -912,6 +872,6 @@ export default function SellerProfile() {
                 .no-scrollbar::-webkit-scrollbar { display: none; }
                 .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
             `}} />
-        </div>
+        </div >
     );
 }

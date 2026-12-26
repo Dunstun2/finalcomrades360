@@ -291,7 +291,7 @@ exports.getAllFastFoods = async (req, res) => {
             {
                 model: User,
                 as: 'vendorDetail',
-                attributes: ['id', 'name', 'email', 'phone', 'businessName', 'fastFoodDeliveryFee']
+                attributes: ['id', 'name', 'email', 'phone', 'businessName', 'businessNames']
             }
         ];
 
@@ -332,15 +332,6 @@ exports.getAllFastFoods = async (req, res) => {
 
             // Add open status
             plain.isOpen = isFastFoodOpen(plain);
-
-            // Prioritize admin-set seller profile delivery fee when configured
-            if (plain.vendorDetail?.fastFoodDeliveryFee !== null && plain.vendorDetail?.fastFoodDeliveryFee !== undefined) {
-                const vendorFee = normalizeDeliveryFee(plain.vendorDetail.fastFoodDeliveryFee);
-                if (vendorFee !== null) {
-                    plain.deliveryFee = vendorFee;
-                    plain.deliveryFeeType = vendorFee === 0 ? 'free' : 'flat';
-                }
-            }
 
             return plain;
         });
@@ -415,7 +406,7 @@ exports.getFastFoodById = async (req, res) => {
                 {
                     model: User,
                     as: 'vendorDetail',
-                    attributes: ['id', 'name', 'email', 'phone', 'businessName', 'fastFoodDeliveryFee']
+                    attributes: ['id', 'name', 'email', 'phone', 'businessName', 'businessNames']
                 }
             ]
         });
@@ -688,6 +679,15 @@ exports.createFastFood = async (req, res, next) => {
 
         // Audit Trail: explicit creator ID
         createData.addedBy = req.user.id;
+
+        // Auto-populate kitchenVendor from seller's businessNames.kitchen if not provided
+        if (!createData.kitchenVendor) {
+            const vendorForName = await User.findByPk(createData.vendor || req.user.id, { attributes: ['businessNames', 'businessName'] });
+            if (vendorForName) {
+                const names = vendorForName.businessNames;
+                createData.kitchenVendor = names?.kitchen || vendorForName.businessName || null;
+            }
+        }
 
         // --- Subscription Limit Check: max_products (applies to meals too) ---
         if (!isPrivileged && !isDraft) {

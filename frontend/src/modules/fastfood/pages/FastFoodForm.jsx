@@ -141,8 +141,6 @@ const FastFoodForm = ({
       vendorLocation: currentUser?.businessAddress || '',
       vendorLat: currentUser?.businessLat || '',
       vendorLng: currentUser?.businessLng || '',
-      deliveryFeeType: 'fixed',
-      deliveryFee: '',
       deliveryCoverageZones: '',
       marketingEnabled: false,
       marketingCommissionType: 'flat',
@@ -260,8 +258,6 @@ const FastFoodForm = ({
     vendor: '',
     vendorLocation: '',
     // Delivery Configuration
-    deliveryFeeType: 'fixed',
-    deliveryFee: '',
     deliveryCoverageZones: '',
     // Marketing Configuration
     marketingEnabled: false,
@@ -281,16 +277,6 @@ const FastFoodForm = ({
   const selectedSellerProfile = isAdmin && formData.vendor
     ? sellers.find((s) => String(s.id) === String(formData.vendor))
     : null;
-  const rawSellerProfileFee =
-    selectedSellerProfile?.fastFoodDeliveryFee ??
-    vendorInfo?.fastFoodDeliveryFee ??
-    initialProduct?.vendorDetail?.fastFoodDeliveryFee ??
-    (isSellerContext ? currentUser?.fastFoodDeliveryFee : null);
-  const sellerProfileFee =
-    rawSellerProfileFee !== null && rawSellerProfileFee !== undefined && rawSellerProfileFee !== ''
-      ? Number(rawSellerProfileFee)
-      : null;
-
   // Auto-save integration
   const draftKey = `fastfood_draft_${id || 'new'}`;
 
@@ -840,15 +826,7 @@ const FastFoodForm = ({
             minOrderQty: item.minOrderQty !== undefined && item.minOrderQty !== null ? item.minOrderQty : 1,
             maxOrderQty: item.maxOrderQty || '',
             allergens: ensureArray(item.allergens),
-            // Delivery Configuration (prefer admin-set seller profile fee if configured)
-            deliveryFeeType:
-              item.vendorDetail?.fastFoodDeliveryFee !== null && item.vendorDetail?.fastFoodDeliveryFee !== undefined
-                ? (Number(item.vendorDetail.fastFoodDeliveryFee) === 0 ? 'free' : 'fixed')
-                : (item.deliveryFeeType || 'fixed'),
-            deliveryFee:
-              item.vendorDetail?.fastFoodDeliveryFee !== null && item.vendorDetail?.fastFoodDeliveryFee !== undefined
-                ? Number(item.vendorDetail.fastFoodDeliveryFee)
-                : (item.deliveryFee !== undefined && item.deliveryFee !== null ? item.deliveryFee : ''),
+            // Delivery Configuration
             deliveryCoverageZones: ensureArray(item.deliveryCoverageZones).join(', '),
             // Marketing Configuration
             marketingCommissionType: item.marketingCommissionType || 'flat',
@@ -940,20 +918,12 @@ const FastFoodForm = ({
     if (isAdmin && formData.vendor && sellers.length > 0) {
       const selectedSeller = sellers.find(s => String(s.id) === String(formData.vendor));
       if (selectedSeller) {
-        const hasProfileFee = selectedSeller.fastFoodDeliveryFee !== null && selectedSeller.fastFoodDeliveryFee !== undefined;
-        const profileFeeNum = hasProfileFee ? Number(selectedSeller.fastFoodDeliveryFee) : null;
         setFormData(prev => ({
           ...prev,
           kitchenVendor: selectedSeller.businessName || prev.kitchenVendor,
           vendorLocation: selectedSeller.businessAddress || prev.vendorLocation,
           vendorLat: selectedSeller.businessLat || prev.vendorLat,
           vendorLng: selectedSeller.businessLng || prev.vendorLng,
-          ...(hasProfileFee && Number.isFinite(profileFeeNum)
-            ? {
-                deliveryFee: profileFeeNum,
-                deliveryFeeType: profileFeeNum === 0 ? 'free' : 'fixed'
-              }
-            : {})
         }));
       }
     }
@@ -1127,42 +1097,6 @@ const FastFoodForm = ({
           'displayPrice'
         );
         return;
-      }
-
-      // 2. Delivery Configuration Validation (skipped when Seller Profile fee is already configured by Admin)
-      if (sellerProfileFee === null) {
-        if (!formData.deliveryFeeType) {
-          showListingError(
-            'Delivery Fee Type Required',
-            'Please select a Delivery Fee Type (Fixed, Percentage, or Free Delivery) before listing this item.',
-            'deliveryFeeType'
-          );
-          return;
-        }
-
-        const fee = parseFloat(formData.deliveryFee);
-        // If "Free Delivery" is selected, fee MUST be 0
-        if (formData.deliveryFeeType === 'free') {
-          if (fee > 0) {
-            showListingError(
-              'Invalid Delivery Fee',
-              'You selected Free Delivery, but the Delivery Fee is set to a value greater than 0. Please set it to 0 or change the delivery type.',
-              'deliveryFee'
-            );
-            return;
-          }
-        }
-        // If NOT Free Delivery, fee must be > 0
-        else {
-          if (isNaN(fee) || fee <= 0) {
-            showListingError(
-              'Delivery Fee Required',
-              'A valid Delivery Fee greater than 0 is required for the selected delivery type. Please enter a delivery fee or switch to Free Delivery.',
-              'deliveryFee'
-            );
-            return;
-          }
-        }
       }
 
       // 3. Marketing Configuration Validation (Only if enabled)
@@ -1432,22 +1366,6 @@ const FastFoodForm = ({
       return;
     }
 
-    // Delivery Fee Validation: Required for made-to-order unless seller profile fee is set by Admin
-    if (!isSellerContext && sellerProfileFee === null && formData.deliveryFeeType !== 'free' && formData.preparationType !== 'ready') {
-      // If fixed or percentage, fee must be > 0 and present for made-to-order
-      if (!formData.deliveryFee || parseFloat(formData.deliveryFee) <= 0) {
-        console.error('❌ Validation Failed: Delivery Fee invalid');
-        toast({
-          title: 'Validation Error',
-          description: 'Unique delivery fee is required for prepared-on-order items.',
-          variant: 'destructive'
-        });
-        setLoading(false);
-        scrollToError('deliveryFee');
-        return;
-      }
-    }
-
     // Schedule Validation
     const hasActiveSchedule = formData.availabilityDays && formData.availabilityDays.length > 0 && formData.availabilityDays.some(d => d.available);
     if (!hasActiveSchedule && formData.availabilityMode === 'AUTO') {
@@ -1533,8 +1451,6 @@ const FastFoodForm = ({
           comboOptions: formData.comboOptions || [],
 
           // Delivery Configuration
-          deliveryFeeType: formData.deliveryFeeType || 'fixed',
-          deliveryFee: parseFloat(formData.deliveryFee) || 0,
           deliveryCoverageZones: (formData.deliveryCoverageZones || '').split(',').map(x => x.trim()).filter(Boolean),
 
           // Marketing Configuration
@@ -1644,8 +1560,6 @@ const FastFoodForm = ({
         }
 
         // Delivery Configuration
-        submitData.append('deliveryFeeType', formData.deliveryFeeType || 'fixed');
-        submitData.append('deliveryFee', String(parseFloat(formData.deliveryFee) || 0));
         const deliveryZones = (formData.deliveryCoverageZones || '').split(',').map(x => x.trim()).filter(Boolean);
         submitData.append('deliveryCoverageZones', JSON.stringify(deliveryZones));
 
@@ -1722,7 +1636,7 @@ const FastFoodForm = ({
           } else if (targetId) {
             localStorage.removeItem(`fastfood_detail_${targetId}`);
           }
-        } catch (_) {}
+        } catch (_) { }
 
         if (onAfterSave) {
           onAfterSave(savedData);
@@ -2697,943 +2611,883 @@ const FastFoodForm = ({
             </div>
 
             {isSellerContext ? (
-              <div className="md:col-span-2 bg-orange-50/80 border border-orange-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <p className="text-sm font-bold text-gray-900">Home Delivery Fee (Admin-Managed)</p>
-                  <p className="text-xs text-gray-600 mt-0.5">
-                    Set once on your seller profile by platform Administrators. Applies to all your Fast Food items.
-                  </p>
-                </div>
-                <span className="px-3 py-1.5 rounded-lg bg-white border border-orange-300 text-sm font-bold text-orange-700">
-                  {sellerProfileFee === null
-                    ? 'Assigned on Approval'
-                    : sellerProfileFee === 0
-                      ? 'Free Delivery (Ksh 0)'
-                      : `Ksh ${sellerProfileFee.toLocaleString()}`}
-                </span>
+              <div className="md:col-span-2 bg-blue-50 border border-blue-200 rounded-xl p-4">
+                <p className="text-sm font-bold text-gray-900">Delivery Fee</p>
+                <p className="text-xs text-gray-600 mt-0.5">
+                  Delivery fees for your fast food items are managed by platform administrators per preparation mode (Made to Order / Ready to Order).
+                </p>
               </div>
             ) : (
-              <>
-                {sellerProfileFee !== null && (
-                  <div className="md:col-span-2 bg-emerald-50 border border-emerald-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <p className="text-sm font-bold text-emerald-900">Seller Profile Delivery Fee Active</p>
-                      <p className="text-xs text-emerald-700 mt-0.5">
-                        This vendor has an Admin-configured Fast Food Delivery Fee. To change it for all items by this seller, edit it in User Management or Seller Management.
-                      </p>
-                    </div>
-                    <span className="px-3 py-1.5 rounded-lg bg-white border border-emerald-300 text-sm font-bold text-emerald-800">
-                      {sellerProfileFee === 0 ? 'Free Delivery (Ksh 0)' : `Ksh ${sellerProfileFee.toLocaleString()}`}
-                    </span>
-                  </div>
-                )}
-
-                <div className="md:col-span-1">
-                  <Label htmlFor="deliveryFeeType">Delivery Fee Type</Label>
-                  <select
-                    id="deliveryFeeType"
-                    name="deliveryFeeType"
-                    value={sellerProfileFee !== null ? (sellerProfileFee === 0 ? 'free' : 'fixed') : formData.deliveryFeeType}
-                    onChange={handleInputChange}
-                    className="w-full px-4 py-3 border-2 border-blue-100 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 bg-white text-gray-900 font-semibold shadow-sm hover:border-blue-200 transition-all appearance-none cursor-pointer disabled:bg-gray-100 disabled:cursor-not-allowed"
-                    disabled={isViewMode || sellerProfileFee !== null}
-                  >
-                    <option value="fixed">Fixed Amount (Ksh)</option>
-                    <option value="percentage">Percentage (%)</option>
-                    <option value="free">Free Delivery</option>
-                  </select>
-                </div>
-
-                {(sellerProfileFee !== null ? sellerProfileFee > 0 : formData.deliveryFeeType !== 'free') && (
-                  <div className="md:col-span-1">
-                    <Label htmlFor="deliveryFee">
-                      Delivery Fee {formData.deliveryFeeType === 'percentage' ? '(%)' : '(Ksh)'} {sellerProfileFee !== null ? '(From Seller Profile)' : (formData.preparationType !== 'ready' ? '*' : '(Optional Override)')}
-                    </Label>
-                    <Input
-                      id="deliveryFee"
-                      name="deliveryFee"
-                      type="number"
-                      value={sellerProfileFee !== null ? sellerProfileFee : formData.deliveryFee}
-                      onChange={handleInputChange}
-                      placeholder={formData.preparationType === 'ready' ? "Uses system route fee by default" : "e.g. 100"}
-                      min="0"
-                      max={formData.deliveryFeeType === 'percentage' ? 100 : undefined}
-                      disabled={isViewMode || sellerProfileFee !== null}
-                    />
-                    {sellerProfileFee !== null ? (
-                      <p className="text-xs text-emerald-700 mt-1">Inherited automatically from the seller&apos;s Admin-configured delivery fee.</p>
-                    ) : formData.preparationType === 'ready' ? (
-                      <p className="text-xs text-blue-600 mt-1">Ready-to-order meals use the system route delivery fee by default.</p>
-                    ) : (
-                      <p className="text-xs text-amber-700 mt-1">Each prepared-on-order meal has its unique custom delivery fee.</p>
-                    )}
-                  </div>
-                )}
-
-                {/* Delivery Coverage Zones */}
-                <div className="md:col-span-2">
-                  <Label htmlFor="deliveryCoverageZones">Delivery Coverage Zones</Label>
-                  <Textarea
-                    id="deliveryCoverageZones"
-                    name="deliveryCoverageZones"
-                    value={typeof formData.deliveryCoverageZones === 'string'
-                      ? formData.deliveryCoverageZones
-                      : (Array.isArray(formData.deliveryCoverageZones) ? formData.deliveryCoverageZones.join(', ') : '')}
-                    onChange={handleInputChange}
-                    placeholder="e.g., Nairobi, Kiambu, Machakos"
-                    rows={3}
-                    disabled={isViewMode}
-                    className="mt-1"
-                  />
-                  <p className="text-xs text-gray-500 mt-1">
-                    Enter zones separated by commas
-                  </p>
-                </div>
-              </>
+              <div className="md:col-span-2 bg-blue-50 border border-blue-200 rounded-xl p-4">
+                <p className="text-sm font-bold text-gray-900">Delivery Fee</p>
+                <p className="text-xs text-gray-600 mt-0.5">
+                  Delivery fees are set per vendor by administrators in Seller Management, separately for Made to Order and Ready to Order modes.
+                </p>
+              </div>
             )}
-          </div>
-        </div>
 
-        {/* Additional Information */}
-        <div className="bg-green-50 rounded-lg p-6">
-          <h3 className="text-lg font-semibold text-gray-900 mb-4 flex items-center">
-            <span className="mr-2">🏷️</span>
-            Additional Information
-          </h3>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-            <div>
-              <Label htmlFor="tags">Tags</Label>
-              <Input
-                id="tags"
-                name="tags"
-                value={formData.tags}
+            {/* Delivery Coverage Zones */}
+            <div className="md:col-span-2">
+              <Label htmlFor="deliveryCoverageZones">Delivery Coverage Zones</Label>
+              <Textarea
+                id="deliveryCoverageZones"
+                name="deliveryCoverageZones"
+                value={typeof formData.deliveryCoverageZones === 'string'
+                  ? formData.deliveryCoverageZones
+                  : (Array.isArray(formData.deliveryCoverageZones) ? formData.deliveryCoverageZones.join(', ') : '')}
                 onChange={handleInputChange}
-                placeholder="popular, spicy, vegetarian, traditional"
+                placeholder="e.g., Nairobi, Kiambu, Machakos"
+                rows={3}
                 disabled={isViewMode}
+                className="mt-1"
               />
               <p className="text-xs text-gray-500 mt-1">
-                Enter tags separated by commas (e.g., popular, spicy, vegetarian)
+                Enter zones separated by commas
               </p>
             </div>
-          </div>
-          <div className="mt-4">
-            <Label htmlFor="ingredients">Ingredients <span className="text-red-500">*</span></Label>
-            <Textarea
-              id="ingredients"
-              name="ingredients"
-              required
-              value={formData.ingredients}
-              onChange={handleInputChange}
-              rows={3}
-              placeholder="Potato (3 pieces), Onion (1 medium), Chickpea flour (1 cup), Spices (1 tsp)"
-              disabled={isViewMode}
-            />
-            <p className="text-xs text-gray-500 mt-1">
-              Enter each ingredient on a <b>new line</b>. Format: ingredient name (quantity unit)
-            </p>
-          </div>
         </div>
+    </div>
+
+        {/* Additional Information */ }
+  <div className="bg-green-50 rounded-lg p-6">
+    <h3 className="text-lg font-semibold text-gray-900 mb-4 flex items-center">
+      <span className="mr-2">🏷️</span>
+      Additional Information
+    </h3>
+    <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+      <div>
+        <Label htmlFor="tags">Tags</Label>
+        <Input
+          id="tags"
+          name="tags"
+          value={formData.tags}
+          onChange={handleInputChange}
+          placeholder="popular, spicy, vegetarian, traditional"
+          disabled={isViewMode}
+        />
+        <p className="text-xs text-gray-500 mt-1">
+          Enter tags separated by commas (e.g., popular, spicy, vegetarian)
+        </p>
+      </div>
+    </div>
+    <div className="mt-4">
+      <Label htmlFor="ingredients">Ingredients <span className="text-red-500">*</span></Label>
+      <Textarea
+        id="ingredients"
+        name="ingredients"
+        required
+        value={formData.ingredients}
+        onChange={handleInputChange}
+        rows={3}
+        placeholder="Potato (3 pieces), Onion (1 medium), Chickpea flour (1 cup), Spices (1 tsp)"
+        disabled={isViewMode}
+      />
+      <p className="text-xs text-gray-500 mt-1">
+        Enter each ingredient on a <b>new line</b>. Format: ingredient name (quantity unit)
+      </p>
+    </div>
+  </div>
 
 
 
-        {/* Size Variants */}
-        <div className="bg-orange-50 rounded-lg p-6">
-          <h3 className="text-lg font-semibold text-gray-900 mb-4 flex items-center">
-            <span className="mr-2">📏</span>
-            Size Variants
-          </h3>
-          <p className="text-sm text-gray-600 mb-4">
-            Add different sizes for your food item (optional)
-          </p>
-          <div className="space-y-3">
-            {formData.sizeVariants.length > 0 ? (
-              <div className="space-y-4">
-                {formData.sizeVariants.map((variant, index) => {
-                  const calculateVariantPrice = (v) => {
-                    const base = parseFloat(v.basePrice || v.price || 0);
-                    const display = parseFloat(v.displayPrice || 0);
-                    const discount = parseFloat(v.discountPercentage || 0);
-                    const final = discount > 0 ? display * (1 - discount / 100) : display;
-                    return { base, display, discount, final: final.toFixed(2) };
-                  };
-                  const prices = calculateVariantPrice(variant);
+  {/* Size Variants */ }
+  <div className="bg-orange-50 rounded-lg p-6">
+    <h3 className="text-lg font-semibold text-gray-900 mb-4 flex items-center">
+      <span className="mr-2">📏</span>
+      Size Variants
+    </h3>
+    <p className="text-sm text-gray-600 mb-4">
+      Add different sizes for your food item (optional)
+    </p>
+    <div className="space-y-3">
+      {formData.sizeVariants.length > 0 ? (
+        <div className="space-y-4">
+          {formData.sizeVariants.map((variant, index) => {
+            const calculateVariantPrice = (v) => {
+              const base = parseFloat(v.basePrice || v.price || 0);
+              const display = parseFloat(v.displayPrice || 0);
+              const discount = parseFloat(v.discountPercentage || 0);
+              const final = discount > 0 ? display * (1 - discount / 100) : display;
+              return { base, display, discount, final: final.toFixed(2) };
+            };
+            const prices = calculateVariantPrice(variant);
 
-                  return (
-                    <div key={index} className="bg-white rounded-xl p-4 sm:p-5 border-2 border-orange-50 shadow-sm relative group hover:border-orange-200 transition-all">
-                      {!isViewMode && (
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          className="absolute -top-4 -right-4 text-red-500 hover:text-white hover:bg-red-500 h-9 w-9 p-0 rounded-full shadow-lg bg-white border border-red-100 z-10 transition-all opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
-                          onClick={() => {
-                            const newVariants = formData.sizeVariants.filter((_, i) => i !== index);
-                            setFormData(prev => ({ ...prev, sizeVariants: newVariants }));
-                          }}
-                        >
-                          <FaTimes size={16} />
-                        </Button>
-                      )}
+            return (
+              <div key={index} className="bg-white rounded-xl p-4 sm:p-5 border-2 border-orange-50 shadow-sm relative group hover:border-orange-200 transition-all">
+                {!isViewMode && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="absolute -top-4 -right-4 text-red-500 hover:text-white hover:bg-red-500 h-9 w-9 p-0 rounded-full shadow-lg bg-white border border-red-100 z-10 transition-all opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
+                    onClick={() => {
+                      const newVariants = formData.sizeVariants.filter((_, i) => i !== index);
+                      setFormData(prev => ({ ...prev, sizeVariants: newVariants }));
+                    }}
+                  >
+                    <FaTimes size={16} />
+                  </Button>
+                )}
 
-                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-10 gap-4 items-end">
-                        <div className="sm:col-span-2 lg:col-span-3">
-                          <Label className="text-[10px] uppercase font-black text-gray-400 mb-1.5 block tracking-widest">Size Name</Label>
-                          <Input
-                            value={variant.name}
-                            onChange={(e) => {
-                              const newVariants = [...formData.sizeVariants];
-                              newVariants[index].name = e.target.value;
-                              setFormData(prev => ({ ...prev, sizeVariants: newVariants }));
-                            }}
-                            placeholder="e.g. Small, Large"
-                            disabled={isViewMode}
-                            className="bg-gray-50/50 border-gray-200 focus:ring-orange-500 h-10 font-bold"
-                          />
-                        </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-10 gap-4 items-end">
+                  <div className="sm:col-span-2 lg:col-span-3">
+                    <Label className="text-[10px] uppercase font-black text-gray-400 mb-1.5 block tracking-widest">Size Name</Label>
+                    <Input
+                      value={variant.name}
+                      onChange={(e) => {
+                        const newVariants = [...formData.sizeVariants];
+                        newVariants[index].name = e.target.value;
+                        setFormData(prev => ({ ...prev, sizeVariants: newVariants }));
+                      }}
+                      placeholder="e.g. Small, Large"
+                      disabled={isViewMode}
+                      className="bg-gray-50/50 border-gray-200 focus:ring-orange-500 h-10 font-bold"
+                    />
+                  </div>
 
-                        <div className="lg:col-span-2">
-                          <Label className="text-[10px] uppercase font-black text-orange-600 mb-1.5 block tracking-widest">Base Price (KES)</Label>
-                          <Input
-                            type="number"
-                            value={variant.basePrice || variant.price}
-                            onChange={(e) => {
-                              const newVariants = [...formData.sizeVariants];
-                              const val = e.target.value;
-                              newVariants[index].basePrice = val;
-                              newVariants[index].price = val;
-                              if (isSellerContext) {
-                                const disc = parseFloat(newVariants[index].discountPercentage || 0);
-                                newVariants[index].discountPrice = (parseFloat(val || 0) * (1 - disc / 100)).toFixed(2);
-                              }
-                              setFormData(prev => ({ ...prev, sizeVariants: newVariants }));
-                            }}
-                            placeholder="0.00"
-                            min="0"
-                            step="0.01"
-                            disabled={isViewMode}
-                            className="bg-orange-50/30 border-orange-100 focus:ring-orange-500 h-10 font-bold"
-                          />
-                        </div>
+                  <div className="lg:col-span-2">
+                    <Label className="text-[10px] uppercase font-black text-orange-600 mb-1.5 block tracking-widest">Base Price (KES)</Label>
+                    <Input
+                      type="number"
+                      value={variant.basePrice || variant.price}
+                      onChange={(e) => {
+                        const newVariants = [...formData.sizeVariants];
+                        const val = e.target.value;
+                        newVariants[index].basePrice = val;
+                        newVariants[index].price = val;
+                        if (isSellerContext) {
+                          const disc = parseFloat(newVariants[index].discountPercentage || 0);
+                          newVariants[index].discountPrice = (parseFloat(val || 0) * (1 - disc / 100)).toFixed(2);
+                        }
+                        setFormData(prev => ({ ...prev, sizeVariants: newVariants }));
+                      }}
+                      placeholder="0.00"
+                      min="0"
+                      step="0.01"
+                      disabled={isViewMode}
+                      className="bg-orange-50/30 border-orange-100 focus:ring-orange-500 h-10 font-bold"
+                    />
+                  </div>
 
-                        {!isSellerContext ? (
-                          <>
-                            <div className="lg:col-span-2">
-                              <Label className="text-[10px] uppercase font-black text-blue-600 mb-1.5 block tracking-widest">Display Price</Label>
-                              <Input
-                                type="number"
-                                value={variant.displayPrice}
-                                onChange={(e) => {
-                                  const newVariants = [...formData.sizeVariants];
-                                  const val = e.target.value;
-                                  newVariants[index].displayPrice = val;
-                                  const disc = parseFloat(newVariants[index].discountPercentage || 0);
-                                  newVariants[index].discountPrice = (parseFloat(val || 0) * (1 - disc / 100)).toFixed(2);
-                                  setFormData(prev => ({ ...prev, sizeVariants: newVariants }));
-                                }}
-                                placeholder="0.00"
-                                disabled={isViewMode}
-                                className="bg-blue-50/30 border-blue-100 focus:ring-blue-500 h-10 font-bold"
-                              />
-                            </div>
-                            <div className="lg:col-span-1">
-                              <Label className="text-[10px] uppercase font-black text-gray-400 mb-1.5 block tracking-widest">Discount %</Label>
-                              <Input
-                                type="number"
-                                value={variant.discountPercentage}
-                                onChange={(e) => {
-                                  const newVariants = [...formData.sizeVariants];
-                                  const val = e.target.value;
-                                  newVariants[index].discountPercentage = val;
-                                  const disp = parseFloat(newVariants[index].displayPrice || 0);
-                                  newVariants[index].discountPrice = (disp * (1 - parseFloat(val || 0) / 100)).toFixed(2);
-                                  setFormData(prev => ({ ...prev, sizeVariants: newVariants }));
-                                }}
-                                min="0"
-                                max="100"
-                                disabled={isViewMode}
-                                className="bg-gray-50/50 border-gray-200 h-10 font-bold px-2"
-                              />
-                            </div>
-                            <div className="lg:col-span-2">
-                              <Label className="text-[10px] uppercase font-black text-gray-400 mb-1.5 block tracking-widest">Final Price</Label>
-                              <div className="h-10 flex items-center px-3 bg-gray-100 rounded-lg text-blue-800 font-black border border-gray-200 text-xs sm:text-sm">
-                                KES {variant.discountPrice || prices.final}
-                              </div>
-                            </div>
-                          </>
-                        ) : (
-                          <div className="lg:col-span-2">
-                            <Label className="text-[10px] uppercase font-black text-gray-400 mb-1.5 block tracking-widest">Discount %</Label>
-                            <Input
-                              type="number"
-                              value={variant.discountPercentage}
-                              onChange={(e) => {
-                                const newVariants = [...formData.sizeVariants];
-                                const val = e.target.value;
-                                newVariants[index].discountPercentage = val;
-                                const base = parseFloat(newVariants[index].basePrice || newVariants[index].price || 0);
-                                newVariants[index].discountPrice = (base * (1 - parseFloat(val || 0) / 100)).toFixed(2);
-                                setFormData(prev => ({ ...prev, sizeVariants: newVariants }));
-                              }}
-                              min="0"
-                              max="100"
-                              disabled={isViewMode}
-                              className="bg-gray-50/50 border-gray-200 h-10 font-bold"
-                            />
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            ) : (
-              <div className="text-center py-6 bg-white rounded-lg border border-dashed border-gray-300">
-                <p className="text-sm text-gray-500">No size variants added yet.</p>
-              </div>
-            )}
-            {!isViewMode && (
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => {
-                  const newVariant = {
-                    name: '',
-                    basePrice: '',
-                    displayPrice: '',
-                    discountPercentage: 0,
-                    discountPrice: '',
-                    price: '',
-                    description: '',
-                    isAvailable: true
-                  };
-                  setFormData(prev => ({
-                    ...prev,
-                    sizeVariants: [...prev.sizeVariants, newVariant]
-                  }));
-                }}
-              >
-                + Add Size Variant
-              </Button>
-            )}
-          </div>
-        </div>
-
-        {/* Combo Options */}
-        <div className="bg-purple-50 rounded-lg p-6">
-          <div className="flex items-center justify-between mb-4">
-            <h3 className="text-lg font-semibold text-gray-900 flex items-center">
-              <span className="mr-2">🍽️</span>
-              Combo Options
-            </h3>
-            <div className="flex items-center space-x-2">
-              <input
-                type="checkbox"
-                id="isComboOption"
-                name="isComboOption"
-                checked={formData.isComboOption}
-                onChange={handleInputChange}
-                className="h-4 w-4 text-blue-600 focus:ring-blue-500 border-gray-300 rounded"
-                disabled={isViewMode}
-              />
-              <Label htmlFor="isComboOption" className="font-medium">
-                This is a Combo Item
-              </Label>
-            </div>
-          </div>
-          <p className="text-sm text-gray-600 mb-4">
-            Create combo meals with multiple items and special pricing
-          </p>
-          {formData.isComboOption && (
-            <div className="space-y-3">
-              {formData.comboOptions.map((combo, index) => (
-                <div key={index} className="bg-white rounded-lg p-4 border">
-                  <div className="grid grid-cols-1 md:grid-cols-6 gap-4">
-                    <div className="md:col-span-2">
-                      <Label>Combo Name</Label>
-                      <Input
-                        value={combo.name}
-                        onChange={(e) => {
-                          const newCombos = [...formData.comboOptions];
-                          newCombos[index].name = e.target.value;
-                          setFormData(prev => ({ ...prev, comboOptions: newCombos }));
-                        }}
-                        placeholder="e.g., Family Pack"
-                        disabled={isViewMode}
-                      />
-                    </div>
-                    <div className="md:col-span-2">
-                      <Label>Items (comma-separated)</Label>
-                      <Input
-                        value={Array.isArray(combo.items) ? combo.items.join(', ') : (combo.items || '')}
-                        onChange={(e) => {
-                          const newCombos = [...formData.comboOptions];
-                          newCombos[index].items = e.target.value;
-                          setFormData(prev => ({ ...prev, comboOptions: newCombos }));
-                        }}
-                        onBlur={(e) => {
-                          const newCombos = [...formData.comboOptions];
-                          const itemsArray = e.target.value.split(',').map(item => item.trim()).filter(Boolean);
-                          newCombos[index].items = itemsArray;
-                          setFormData(prev => ({ ...prev, comboOptions: newCombos }));
-                        }}
-                        placeholder="Pizza, Salad, Drink"
-                        disabled={isViewMode}
-                      />
-                    </div>
-                    <div>
-                      <Label>Base Price (KES)</Label>
-                      <Input
-                        type="number"
-                        value={combo.basePrice || combo.price}
-                        onChange={(e) => {
-                          const newCombos = [...formData.comboOptions];
-                          const val = e.target.value;
-                          newCombos[index].basePrice = val;
-                          newCombos[index].price = val; // Backward compatibility
-
-                          if (isSellerContext) {
-                            const disc = parseFloat(newCombos[index].discountPercentage || 0);
-                            // Note: We don't touch displayPrice here anymore
-                            newCombos[index].discountPrice = (parseFloat(val || 0) * (1 - disc / 100)).toFixed(2);
-                          }
-                          setFormData(prev => ({ ...prev, comboOptions: newCombos }));
-                        }}
-                        placeholder="0.00"
-                        min="0"
-                        step="0.01"
-                        disabled={isViewMode}
-                      />
-                    </div>
-                    {!isSellerContext && (
-                      <>
-                        <div>
-                          <Label className="text-blue-600">Display Price (KES)</Label>
-                          <Input
-                            type="number"
-                            value={combo.displayPrice}
-                            onChange={(e) => {
-                              const newCombos = [...formData.comboOptions];
-                              const val = e.target.value;
-                              newCombos[index].displayPrice = val;
-                              const disc = parseFloat(newCombos[index].discountPercentage || 0);
-                              newCombos[index].discountPrice = (parseFloat(val || 0) * (1 - disc / 100)).toFixed(2);
-                              setFormData(prev => ({ ...prev, comboOptions: newCombos }));
-                            }}
-                            placeholder="0.00"
-                            min="0"
-                            step="0.01"
-                            disabled={isViewMode}
-                            className="border-blue-200"
-                          />
-                        </div>
-                        <div>
-                          <Label>Discount (%)</Label>
-                          <Input
-                            type="number"
-                            value={combo.discountPercentage}
-                            onChange={(e) => {
-                              const newCombos = [...formData.comboOptions];
-                              const val = e.target.value;
-                              newCombos[index].discountPercentage = val;
-                              const disp = parseFloat(newCombos[index].displayPrice || 0);
-                              newCombos[index].discountPrice = (disp * (1 - parseFloat(val || 0) / 100)).toFixed(2);
-                              setFormData(prev => ({ ...prev, comboOptions: newCombos }));
-                            }}
-                            placeholder="0"
-                            min="0"
-                            max="100"
-                            disabled={isViewMode}
-                          />
-                        </div>
-                        <div>
-                          <Label className="text-blue-800 font-bold">Discount Price</Label>
-                          <Input
-                            value={combo.discountPrice || (parseFloat(combo.displayPrice || 0) * (1 - parseFloat(combo.discountPercentage || 0) / 100)).toFixed(2)}
-                            readOnly
-                            disabled
-                            className="bg-blue-50 font-bold text-blue-900"
-                          />
-                        </div>
-                      </>
-                    )}
-                    {isSellerContext && (
-                      <div>
-                        <Label>Discount (%)</Label>
+                  {!isSellerContext ? (
+                    <>
+                      <div className="lg:col-span-2">
+                        <Label className="text-[10px] uppercase font-black text-blue-600 mb-1.5 block tracking-widest">Display Price</Label>
                         <Input
                           type="number"
-                          value={combo.discountPercentage}
+                          value={variant.displayPrice}
                           onChange={(e) => {
-                            const newCombos = [...formData.comboOptions];
+                            const newVariants = [...formData.sizeVariants];
                             const val = e.target.value;
-                            newCombos[index].discountPercentage = val;
-                            const base = parseFloat(newCombos[index].basePrice || newCombos[index].price || 0);
-                            newCombos[index].discountPrice = (base * (1 - parseFloat(val || 0) / 100)).toFixed(2);
-                            setFormData(prev => ({ ...prev, comboOptions: newCombos }));
+                            newVariants[index].displayPrice = val;
+                            const disc = parseFloat(newVariants[index].discountPercentage || 0);
+                            newVariants[index].discountPrice = (parseFloat(val || 0) * (1 - disc / 100)).toFixed(2);
+                            setFormData(prev => ({ ...prev, sizeVariants: newVariants }));
                           }}
-                          placeholder="0"
+                          placeholder="0.00"
+                          disabled={isViewMode}
+                          className="bg-blue-50/30 border-blue-100 focus:ring-blue-500 h-10 font-bold"
+                        />
+                      </div>
+                      <div className="lg:col-span-1">
+                        <Label className="text-[10px] uppercase font-black text-gray-400 mb-1.5 block tracking-widest">Discount %</Label>
+                        <Input
+                          type="number"
+                          value={variant.discountPercentage}
+                          onChange={(e) => {
+                            const newVariants = [...formData.sizeVariants];
+                            const val = e.target.value;
+                            newVariants[index].discountPercentage = val;
+                            const disp = parseFloat(newVariants[index].displayPrice || 0);
+                            newVariants[index].discountPrice = (disp * (1 - parseFloat(val || 0) / 100)).toFixed(2);
+                            setFormData(prev => ({ ...prev, sizeVariants: newVariants }));
+                          }}
                           min="0"
                           max="100"
                           disabled={isViewMode}
+                          className="bg-gray-50/50 border-gray-200 h-10 font-bold px-2"
                         />
                       </div>
-                    )}
-                    {!isViewMode && (
-                      <div className="flex items-end">
-                        <Button
-                          type="button"
-                          variant="destructive"
-                          onClick={() => {
-                            const newCombos = formData.comboOptions.filter((_, i) => i !== index);
-                            setFormData(prev => ({ ...prev, comboOptions: newCombos }));
-                          }}
-                          className="w-full"
-                        >
-                          Remove
-                        </Button>
+                      <div className="lg:col-span-2">
+                        <Label className="text-[10px] uppercase font-black text-gray-400 mb-1.5 block tracking-widest">Final Price</Label>
+                        <div className="h-10 flex items-center px-3 bg-gray-100 rounded-lg text-blue-800 font-black border border-gray-200 text-xs sm:text-sm">
+                          KES {variant.discountPrice || prices.final}
+                        </div>
                       </div>
-                    )}
-                  </div>
-                </div>
-              ))}
-              {!isViewMode && (
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => {
-                    const newCombo = {
-                      name: '',
-                      items: [],
-                      basePrice: '',
-                      displayPrice: '',
-                      discountPercentage: 0,
-                      discountPrice: ''
-                    };
-                    setFormData(prev => ({
-                      ...prev,
-                      comboOptions: [...prev.comboOptions, newCombo]
-                    }));
-                  }}
-                >
-                  + Add Combo Option
-                </Button>
-              )}
-            </div>
-          )}
-        </div>
-
-        {/* Kitchen/Vendor Information & Location */}
-        <div className="bg-amber-50 rounded-lg p-6 border border-amber-200">
-          <h3 className="text-lg font-semibold text-gray-900 mb-4 flex items-center">
-            <span className="mr-2">🧑‍🍳</span>
-            Vendor & Smart Location Information
-          </h3>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-            <div className="md:col-span-2">
-              <Label htmlFor="kitchenVendor" className="flex items-center gap-2">
-                Kitchen/Vendor Name *
-                <span className="text-[10px] font-medium text-amber-700 bg-amber-100 px-1.5 py-0.5 rounded-full flex items-center gap-1">
-                  🔒 Auto-filled
-                </span>
-              </Label>
-              <Input
-                id="kitchenVendor"
-                name="kitchenVendor"
-                value={formData.kitchenVendor}
-                readOnly
-                disabled
-                className="bg-amber-50/70 border-amber-200 text-gray-700 cursor-not-allowed"
-                required
-              />
-              <p className="text-xs text-amber-700 mt-1 flex items-center gap-1">
-                <span>🏪</span>
-                Synced from your Business/Store Name. To update, go to{' '}
-                <a href="/seller/profile" className="underline font-medium hover:text-amber-900">
-                  Seller Profile Settings
-                </a>.
-              </p>
-            </div>
-
-            <div className="md:col-span-2">
-              <Label htmlFor="vendorLocation" className="flex items-center gap-2">
-                Vendor Address / Precise Location *
-                <span className="text-[10px] font-medium text-amber-700 bg-amber-100 px-1.5 py-0.5 rounded-full flex items-center gap-1">
-                  🔒 Auto-filled
-                </span>
-              </Label>
-              <Input
-                id="vendorLocation"
-                name="vendorLocation"
-                value={formData.vendorLocation}
-                readOnly
-                disabled
-                className="bg-amber-50/70 border-amber-200 text-gray-700 cursor-not-allowed"
-                required
-              />
-              <p className="text-xs text-amber-700 mt-1 flex items-center gap-1">
-                <span>📍</span>
-                Synced from your Business Address. To update, go to{' '}
-                <a href="/seller/profile" className="underline font-medium hover:text-amber-900">
-                  Seller Profile Settings
-                </a>.
-              </p>
-            </div>
-
-            <div className="flex items-center space-x-3">
-              <input
-                type="checkbox"
-                id="pickupAvailable"
-                name="pickupAvailable"
-                checked={formData.pickupAvailable}
-                onChange={handleInputChange}
-                className="h-4 w-4 text-blue-600 focus:ring-blue-500 border-gray-300 rounded"
-                disabled={isViewMode}
-              />
-              <div>
-                <Label htmlFor="pickupAvailable" className="font-medium">
-                  Pickup Option Available
-                </Label>
-              </div>
-            </div>
-
-            {formData.pickupAvailable && (
-              <div className="md:col-span-2">
-                <Label htmlFor="pickupLocation">Pickup Instructions / Specific Point</Label>
-                <Input
-                  id="pickupLocation"
-                  name="pickupLocation"
-                  value={formData.pickupLocation}
-                  onChange={handleInputChange}
-                  placeholder="e.g., At the counter near the main entrance"
-                  disabled={isViewMode}
-                />
-              </div>
-            )}
-
-            <div className="md:col-span-2">
-              <Label htmlFor="deliveryAreaLimits">Delivery Boundary / Coverage Zones <span className="text-red-500">*</span></Label>
-              <Textarea
-                id="deliveryAreaLimits"
-                name="deliveryAreaLimits"
-                required
-                value={formData.deliveryAreaLimits}
-                onChange={handleInputChange}
-                rows={2}
-                placeholder="e.g., Campus Zone A, Hostel 5, Science Block"
-                disabled={isViewMode}
-              />
-              <p className="text-xs text-gray-500 mt-1">
-                Specific areas where you can deliver. Separate by commas.
-              </p>
-            </div>
-          </div>
-        </div>
-
-        {/* Status - Hidden for Sellers */}
-        {
-          !isSellerContext && (
-            <div className="flex items-center space-x-2">
-              <input
-                type="checkbox"
-                id="isActive"
-                name="isActive"
-                checked={formData.isActive}
-                onChange={handleInputChange}
-                className="h-4 w-4 text-blue-600 focus:ring-blue-500 border-gray-300 rounded"
-                disabled={isViewMode}
-              />
-              <Label htmlFor="isActive" className="font-medium">
-                Item is Active
-              </Label>
-              <p className="text-sm text-gray-500">
-                (Uncheck to hide this item from the menu)
-              </p>
-            </div>
-          )
-        }
-
-        {
-          !isSellerContext && (
-            <div className="bg-gradient-to-br from-purple-50 to-pink-50 rounded-lg p-6 border-2 border-purple-200">
-              <h3 className="text-lg font-bold text-purple-900 mb-4 flex items-center">
-                <span className="mr-2">📈</span>
-                Marketing Configuration
-              </h3>
-
-              <div className="flex items-center space-x-3 mb-6 bg-white/50 p-3 rounded-md border border-purple-100">
-                <input
-                  type="checkbox"
-                  id="marketingEnabled"
-                  name="marketingEnabled"
-                  checked={formData.marketingEnabled || false}
-                  onChange={(e) => setFormData(prev => ({ ...prev, marketingEnabled: e.target.checked }))}
-                  className="h-4 w-4 text-purple-600 focus:ring-purple-500 border-gray-300 rounded"
-                  disabled={isViewMode}
-                />
-                <Label htmlFor="marketingEnabled" className="font-semibold text-purple-800">
-                  Enable Marketing Campaign for this item
-                </Label>
-              </div>
-
-              {formData.marketingEnabled && (
-                <div className="space-y-6 animate-in fade-in slide-in-from-top-2 duration-300">
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                    {/* Marketing Commission Type */}
-                    <div>
-                      <Label htmlFor="marketingCommissionType" className="text-purple-700 font-semibold">Commission Type</Label>
-                      <select
-                        id="marketingCommissionType"
-                        name="marketingCommissionType"
-                        value={formData.marketingCommissionType}
-                        onChange={handleInputChange}
-                        className="w-full px-4 py-3 border-2 border-purple-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-purple-500 bg-white text-gray-900 font-semibold shadow-sm hover:border-purple-300 transition-all appearance-none cursor-pointer"
-                        disabled={isViewMode}
-                      >
-                        <option value="percentage">Percentage (%)</option>
-                        <option value="flat">Fixed Amount (Ksh)</option>
-                      </select>
-                    </div>
-
-                    {/* Marketing Commission */}
-                    <div>
-                      <Label htmlFor="marketingCommission">
-                        Marketing Commission
-                      </Label>
+                    </>
+                  ) : (
+                    <div className="lg:col-span-2">
+                      <Label className="text-[10px] uppercase font-black text-gray-400 mb-1.5 block tracking-widest">Discount %</Label>
                       <Input
-                        id="marketingCommission"
-                        name="marketingCommission"
                         type="number"
-                        value={formData.marketingCommission}
-                        onChange={handleInputChange}
-                        placeholder="0"
+                        value={variant.discountPercentage}
+                        onChange={(e) => {
+                          const newVariants = [...formData.sizeVariants];
+                          const val = e.target.value;
+                          newVariants[index].discountPercentage = val;
+                          const base = parseFloat(newVariants[index].basePrice || newVariants[index].price || 0);
+                          newVariants[index].discountPrice = (base * (1 - parseFloat(val || 0) / 100)).toFixed(2);
+                          setFormData(prev => ({ ...prev, sizeVariants: newVariants }));
+                        }}
                         min="0"
-                        max={formData.marketingCommissionType === 'percentage' ? 100 : undefined}
-                        step="0.01"
-                        className="border-purple-200 focus:ring-purple-500"
+                        max="100"
                         disabled={isViewMode}
+                        className="bg-gray-50/50 border-gray-200 h-10 font-bold"
                       />
                     </div>
-                  </div>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      ) : (
+        <div className="text-center py-6 bg-white rounded-lg border border-dashed border-gray-300">
+          <p className="text-sm text-gray-500">No size variants added yet.</p>
+        </div>
+      )}
+      {!isViewMode && (
+        <Button
+          type="button"
+          variant="outline"
+          onClick={() => {
+            const newVariant = {
+              name: '',
+              basePrice: '',
+              displayPrice: '',
+              discountPercentage: 0,
+              discountPrice: '',
+              price: '',
+              description: '',
+              isAvailable: true
+            };
+            setFormData(prev => ({
+              ...prev,
+              sizeVariants: [...prev.sizeVariants, newVariant]
+            }));
+          }}
+        >
+          + Add Size Variant
+        </Button>
+      )}
+    </div>
+  </div>
 
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                    {/* Marketing Start Date */}
-                    <div>
-                      <Label htmlFor="marketingStartDate">Campaign Start Date</Label>
-                      <Input
-                        id="marketingStartDate"
-                        name="marketingStartDate"
-                        type="date"
-                        value={formData.marketingStartDate || ''}
-                        onChange={handleInputChange}
-                        className="border-purple-200 focus:ring-purple-500"
-                        disabled={isViewMode}
-                      />
-                    </div>
+  {/* Combo Options */ }
+  <div className="bg-purple-50 rounded-lg p-6">
+    <div className="flex items-center justify-between mb-4">
+      <h3 className="text-lg font-semibold text-gray-900 flex items-center">
+        <span className="mr-2">🍽️</span>
+        Combo Options
+      </h3>
+      <div className="flex items-center space-x-2">
+        <input
+          type="checkbox"
+          id="isComboOption"
+          name="isComboOption"
+          checked={formData.isComboOption}
+          onChange={handleInputChange}
+          className="h-4 w-4 text-blue-600 focus:ring-blue-500 border-gray-300 rounded"
+          disabled={isViewMode}
+        />
+        <Label htmlFor="isComboOption" className="font-medium">
+          This is a Combo Item
+        </Label>
+      </div>
+    </div>
+    <p className="text-sm text-gray-600 mb-4">
+      Create combo meals with multiple items and special pricing
+    </p>
+    {formData.isComboOption && (
+      <div className="space-y-3">
+        {formData.comboOptions.map((combo, index) => (
+          <div key={index} className="bg-white rounded-lg p-4 border">
+            <div className="grid grid-cols-1 md:grid-cols-6 gap-4">
+              <div className="md:col-span-2">
+                <Label>Combo Name</Label>
+                <Input
+                  value={combo.name}
+                  onChange={(e) => {
+                    const newCombos = [...formData.comboOptions];
+                    newCombos[index].name = e.target.value;
+                    setFormData(prev => ({ ...prev, comboOptions: newCombos }));
+                  }}
+                  placeholder="e.g., Family Pack"
+                  disabled={isViewMode}
+                />
+              </div>
+              <div className="md:col-span-2">
+                <Label>Items (comma-separated)</Label>
+                <Input
+                  value={Array.isArray(combo.items) ? combo.items.join(', ') : (combo.items || '')}
+                  onChange={(e) => {
+                    const newCombos = [...formData.comboOptions];
+                    newCombos[index].items = e.target.value;
+                    setFormData(prev => ({ ...prev, comboOptions: newCombos }));
+                  }}
+                  onBlur={(e) => {
+                    const newCombos = [...formData.comboOptions];
+                    const itemsArray = e.target.value.split(',').map(item => item.trim()).filter(Boolean);
+                    newCombos[index].items = itemsArray;
+                    setFormData(prev => ({ ...prev, comboOptions: newCombos }));
+                  }}
+                  placeholder="Pizza, Salad, Drink"
+                  disabled={isViewMode}
+                />
+              </div>
+              <div>
+                <Label>Base Price (KES)</Label>
+                <Input
+                  type="number"
+                  value={combo.basePrice || combo.price}
+                  onChange={(e) => {
+                    const newCombos = [...formData.comboOptions];
+                    const val = e.target.value;
+                    newCombos[index].basePrice = val;
+                    newCombos[index].price = val; // Backward compatibility
 
-                    {/* Marketing End Date */}
-                    <div>
-                      <Label htmlFor="marketingEndDate">Campaign End Date</Label>
-                      <Input
-                        id="marketingEndDate"
-                        name="marketingEndDate"
-                        type="date"
-                        value={formData.marketingEndDate || ''}
-                        onChange={handleInputChange}
-                        className="border-purple-200 focus:ring-purple-500"
-                        disabled={isViewMode}
-                      />
-                    </div>
-                  </div>
-
-                  {/* Marketing Duration (Legacy Display/Helper) */}
+                    if (isSellerContext) {
+                      const disc = parseFloat(newCombos[index].discountPercentage || 0);
+                      // Note: We don't touch displayPrice here anymore
+                      newCombos[index].discountPrice = (parseFloat(val || 0) * (1 - disc / 100)).toFixed(2);
+                    }
+                    setFormData(prev => ({ ...prev, comboOptions: newCombos }));
+                  }}
+                  placeholder="0.00"
+                  min="0"
+                  step="0.01"
+                  disabled={isViewMode}
+                />
+              </div>
+              {!isSellerContext && (
+                <>
                   <div>
-                    <Label htmlFor="marketingDuration">Target Duration (days)</Label>
+                    <Label className="text-blue-600">Display Price (KES)</Label>
                     <Input
-                      id="marketingDuration"
-                      name="marketingDuration"
                       type="number"
-                      value={formData.marketingDuration}
-                      onChange={handleInputChange}
-                      placeholder="30"
-                      min="1"
-                      className="border-purple-100 bg-purple-50/50"
+                      value={combo.displayPrice}
+                      onChange={(e) => {
+                        const newCombos = [...formData.comboOptions];
+                        const val = e.target.value;
+                        newCombos[index].displayPrice = val;
+                        const disc = parseFloat(newCombos[index].discountPercentage || 0);
+                        newCombos[index].discountPrice = (parseFloat(val || 0) * (1 - disc / 100)).toFixed(2);
+                        setFormData(prev => ({ ...prev, comboOptions: newCombos }));
+                      }}
+                      placeholder="0.00"
+                      min="0"
+                      step="0.01"
+                      disabled={isViewMode}
+                      className="border-blue-200"
+                    />
+                  </div>
+                  <div>
+                    <Label>Discount (%)</Label>
+                    <Input
+                      type="number"
+                      value={combo.discountPercentage}
+                      onChange={(e) => {
+                        const newCombos = [...formData.comboOptions];
+                        const val = e.target.value;
+                        newCombos[index].discountPercentage = val;
+                        const disp = parseFloat(newCombos[index].displayPrice || 0);
+                        newCombos[index].discountPrice = (disp * (1 - parseFloat(val || 0) / 100)).toFixed(2);
+                        setFormData(prev => ({ ...prev, comboOptions: newCombos }));
+                      }}
+                      placeholder="0"
+                      min="0"
+                      max="100"
                       disabled={isViewMode}
                     />
-                    <p className="text-xs text-purple-600 mt-1">
-                      How many days you intend to keep this campaign active
-                    </p>
                   </div>
+                  <div>
+                    <Label className="text-blue-800 font-bold">Discount Price</Label>
+                    <Input
+                      value={combo.discountPrice || (parseFloat(combo.displayPrice || 0) * (1 - parseFloat(combo.discountPercentage || 0) / 100)).toFixed(2)}
+                      readOnly
+                      disabled
+                      className="bg-blue-50 font-bold text-blue-900"
+                    />
+                  </div>
+                </>
+              )}
+              {isSellerContext && (
+                <div>
+                  <Label>Discount (%)</Label>
+                  <Input
+                    type="number"
+                    value={combo.discountPercentage}
+                    onChange={(e) => {
+                      const newCombos = [...formData.comboOptions];
+                      const val = e.target.value;
+                      newCombos[index].discountPercentage = val;
+                      const base = parseFloat(newCombos[index].basePrice || newCombos[index].price || 0);
+                      newCombos[index].discountPrice = (base * (1 - parseFloat(val || 0) / 100)).toFixed(2);
+                      setFormData(prev => ({ ...prev, comboOptions: newCombos }));
+                    }}
+                    placeholder="0"
+                    min="0"
+                    max="100"
+                    disabled={isViewMode}
+                  />
+                </div>
+              )}
+              {!isViewMode && (
+                <div className="flex items-end">
+                  <Button
+                    type="button"
+                    variant="destructive"
+                    onClick={() => {
+                      const newCombos = formData.comboOptions.filter((_, i) => i !== index);
+                      setFormData(prev => ({ ...prev, comboOptions: newCombos }));
+                    }}
+                    className="w-full"
+                  >
+                    Remove
+                  </Button>
                 </div>
               )}
             </div>
-          )
-        }
-
-        {/* Actions - Integrated Action Bar */}
-        <div className="flex items-center justify-between pt-8 border-t mt-10">
+          </div>
+        ))}
+        {!isViewMode && (
           <Button
             type="button"
-            variant="ghost"
-            className="text-red-500 hover:text-red-700 hover:bg-red-50"
-            onClick={() => setShowClearDialog(true)}
+            variant="outline"
+            onClick={() => {
+              const newCombo = {
+                name: '',
+                items: [],
+                basePrice: '',
+                displayPrice: '',
+                discountPercentage: 0,
+                discountPrice: ''
+              };
+              setFormData(prev => ({
+                ...prev,
+                comboOptions: [...prev.comboOptions, newCombo]
+              }));
+            }}
           >
-            Clear Form
+            + Add Combo Option
           </Button>
+        )}
+      </div>
+    )}
+  </div>
 
-          <div className="flex items-center space-x-4">
-            {!isViewMode && <AutoSaveIndicator lastSaved={lastSaved} />}
+  {/* Kitchen/Vendor Information & Location */ }
+  <div className="bg-amber-50 rounded-lg p-6 border border-amber-200">
+    <h3 className="text-lg font-semibold text-gray-900 mb-4 flex items-center">
+      <span className="mr-2">🧑‍🍳</span>
+      Vendor & Smart Location Information
+    </h3>
+    <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+      <div className="md:col-span-2">
+        <Label htmlFor="kitchenVendor" className="flex items-center gap-2">
+          Kitchen/Vendor Name *
+          <span className="text-[10px] font-medium text-amber-700 bg-amber-100 px-1.5 py-0.5 rounded-full flex items-center gap-1">
+            🔒 Auto-filled
+          </span>
+        </Label>
+        <Input
+          id="kitchenVendor"
+          name="kitchenVendor"
+          value={formData.kitchenVendor}
+          readOnly
+          disabled
+          className="bg-amber-50/70 border-amber-200 text-gray-700 cursor-not-allowed"
+          required
+        />
+        <p className="text-xs text-amber-700 mt-1 flex items-center gap-1">
+          <span>🏪</span>
+          Synced from your Business/Store Name. To update, go to{' '}
+          <a href="/seller/profile" className="underline font-medium hover:text-amber-900">
+            Seller Profile Settings
+          </a>.
+        </p>
+      </div>
 
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => {
-                if (onCancel) onCancel();
-                else if (onSuccess) onSuccess();
-                else navigate('/dashboard/fastfood');
-              }}
-              disabled={loading}
-            >
-              {isViewMode ? 'Back' : 'Cancel'}
-            </Button>
-            {isViewMode ? (
-              <Button
-                type="button"
-                onClick={() => {
-                  console.log('🔘 Edit Item button clicked in FastFoodForm. calling onEdit...');
-                  if (onEdit) onEdit();
-                  else console.warn('⚠️ No onEdit prop provided to FastFoodForm');
-                }}
-                className="bg-blue-600 hover:bg-blue-700"
-              >
-                Edit Item
-              </Button>
-            ) : (
-              <Button
-                type="button"
-                disabled={loading}
-                className="bg-orange-600 hover:bg-orange-700 shadow-md transition-all active:scale-95"
-                onClick={(e) => {
-                  e.preventDefault(); // Safety precaution
-                  console.log('🔘 Submit button clicked (Manual Handler)');
-                  draftSubmissionRef.current = false;
-                  handleSubmit(e); // Trigger the save logic manually
-                }}
-              >
-                {loading ? (
-                  <>
-                    <FaSpinner className="animate-spin mr-2" />
-                    {listMode ? 'Listing...' : 'Saving...'}
-                  </>
-                ) : (
-                  <>
-                    {listMode ? <FaCheck className="mr-2" /> : <FaSave className="mr-2" />}
-                    {listMode ? 'List FastFood' : (isEditMode ? 'Save Changes' : 'Create Item')}
-                  </>
-                )}
-              </Button>
-            )}
-          </div>
+      <div className="md:col-span-2">
+        <Label htmlFor="vendorLocation" className="flex items-center gap-2">
+          Vendor Address / Precise Location *
+          <span className="text-[10px] font-medium text-amber-700 bg-amber-100 px-1.5 py-0.5 rounded-full flex items-center gap-1">
+            🔒 Auto-filled
+          </span>
+        </Label>
+        <Input
+          id="vendorLocation"
+          name="vendorLocation"
+          value={formData.vendorLocation}
+          readOnly
+          disabled
+          className="bg-amber-50/70 border-amber-200 text-gray-700 cursor-not-allowed"
+          required
+        />
+        <p className="text-xs text-amber-700 mt-1 flex items-center gap-1">
+          <span>📍</span>
+          Synced from your Business Address. To update, go to{' '}
+          <a href="/seller/profile" className="underline font-medium hover:text-amber-900">
+            Seller Profile Settings
+          </a>.
+        </p>
+      </div>
+
+      <div className="flex items-center space-x-3">
+        <input
+          type="checkbox"
+          id="pickupAvailable"
+          name="pickupAvailable"
+          checked={formData.pickupAvailable}
+          onChange={handleInputChange}
+          className="h-4 w-4 text-blue-600 focus:ring-blue-500 border-gray-300 rounded"
+          disabled={isViewMode}
+        />
+        <div>
+          <Label htmlFor="pickupAvailable" className="font-medium">
+            Pickup Option Available
+          </Label>
         </div>
+      </div>
+
+      {formData.pickupAvailable && (
+        <div className="md:col-span-2">
+          <Label htmlFor="pickupLocation">Pickup Instructions / Specific Point</Label>
+          <Input
+            id="pickupLocation"
+            name="pickupLocation"
+            value={formData.pickupLocation}
+            onChange={handleInputChange}
+            placeholder="e.g., At the counter near the main entrance"
+            disabled={isViewMode}
+          />
+        </div>
+      )}
+
+      <div className="md:col-span-2">
+        <Label htmlFor="deliveryAreaLimits">Delivery Boundary / Coverage Zones <span className="text-red-500">*</span></Label>
+        <Textarea
+          id="deliveryAreaLimits"
+          name="deliveryAreaLimits"
+          required
+          value={formData.deliveryAreaLimits}
+          onChange={handleInputChange}
+          rows={2}
+          placeholder="e.g., Campus Zone A, Hostel 5, Science Block"
+          disabled={isViewMode}
+        />
+        <p className="text-xs text-gray-500 mt-1">
+          Specific areas where you can deliver. Separate by commas.
+        </p>
+      </div>
+    </div>
+  </div>
+
+  {/* Status - Hidden for Sellers */ }
+  {
+    !isSellerContext && (
+      <div className="flex items-center space-x-2">
+        <input
+          type="checkbox"
+          id="isActive"
+          name="isActive"
+          checked={formData.isActive}
+          onChange={handleInputChange}
+          className="h-4 w-4 text-blue-600 focus:ring-blue-500 border-gray-300 rounded"
+          disabled={isViewMode}
+        />
+        <Label htmlFor="isActive" className="font-medium">
+          Item is Active
+        </Label>
+        <p className="text-sm text-gray-500">
+          (Uncheck to hide this item from the menu)
+        </p>
+      </div>
+    )
+  }
+
+  {
+    !isSellerContext && (
+      <div className="bg-gradient-to-br from-purple-50 to-pink-50 rounded-lg p-6 border-2 border-purple-200">
+        <h3 className="text-lg font-bold text-purple-900 mb-4 flex items-center">
+          <span className="mr-2">📈</span>
+          Marketing Configuration
+        </h3>
+
+        <div className="flex items-center space-x-3 mb-6 bg-white/50 p-3 rounded-md border border-purple-100">
+          <input
+            type="checkbox"
+            id="marketingEnabled"
+            name="marketingEnabled"
+            checked={formData.marketingEnabled || false}
+            onChange={(e) => setFormData(prev => ({ ...prev, marketingEnabled: e.target.checked }))}
+            className="h-4 w-4 text-purple-600 focus:ring-purple-500 border-gray-300 rounded"
+            disabled={isViewMode}
+          />
+          <Label htmlFor="marketingEnabled" className="font-semibold text-purple-800">
+            Enable Marketing Campaign for this item
+          </Label>
+        </div>
+
+        {formData.marketingEnabled && (
+          <div className="space-y-6 animate-in fade-in slide-in-from-top-2 duration-300">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+              {/* Marketing Commission Type */}
+              <div>
+                <Label htmlFor="marketingCommissionType" className="text-purple-700 font-semibold">Commission Type</Label>
+                <select
+                  id="marketingCommissionType"
+                  name="marketingCommissionType"
+                  value={formData.marketingCommissionType}
+                  onChange={handleInputChange}
+                  className="w-full px-4 py-3 border-2 border-purple-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-purple-500 bg-white text-gray-900 font-semibold shadow-sm hover:border-purple-300 transition-all appearance-none cursor-pointer"
+                  disabled={isViewMode}
+                >
+                  <option value="percentage">Percentage (%)</option>
+                  <option value="flat">Fixed Amount (Ksh)</option>
+                </select>
+              </div>
+
+              {/* Marketing Commission */}
+              <div>
+                <Label htmlFor="marketingCommission">
+                  Marketing Commission
+                </Label>
+                <Input
+                  id="marketingCommission"
+                  name="marketingCommission"
+                  type="number"
+                  value={formData.marketingCommission}
+                  onChange={handleInputChange}
+                  placeholder="0"
+                  min="0"
+                  max={formData.marketingCommissionType === 'percentage' ? 100 : undefined}
+                  step="0.01"
+                  className="border-purple-200 focus:ring-purple-500"
+                  disabled={isViewMode}
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+              {/* Marketing Start Date */}
+              <div>
+                <Label htmlFor="marketingStartDate">Campaign Start Date</Label>
+                <Input
+                  id="marketingStartDate"
+                  name="marketingStartDate"
+                  type="date"
+                  value={formData.marketingStartDate || ''}
+                  onChange={handleInputChange}
+                  className="border-purple-200 focus:ring-purple-500"
+                  disabled={isViewMode}
+                />
+              </div>
+
+              {/* Marketing End Date */}
+              <div>
+                <Label htmlFor="marketingEndDate">Campaign End Date</Label>
+                <Input
+                  id="marketingEndDate"
+                  name="marketingEndDate"
+                  type="date"
+                  value={formData.marketingEndDate || ''}
+                  onChange={handleInputChange}
+                  className="border-purple-200 focus:ring-purple-500"
+                  disabled={isViewMode}
+                />
+              </div>
+            </div>
+
+            {/* Marketing Duration (Legacy Display/Helper) */}
+            <div>
+              <Label htmlFor="marketingDuration">Target Duration (days)</Label>
+              <Input
+                id="marketingDuration"
+                name="marketingDuration"
+                type="number"
+                value={formData.marketingDuration}
+                onChange={handleInputChange}
+                placeholder="30"
+                min="1"
+                className="border-purple-100 bg-purple-50/50"
+                disabled={isViewMode}
+              />
+              <p className="text-xs text-purple-600 mt-1">
+                How many days you intend to keep this campaign active
+              </p>
+            </div>
+          </div>
+        )}
+      </div>
+    )
+  }
+
+  {/* Actions - Integrated Action Bar */ }
+  <div className="flex items-center justify-between pt-8 border-t mt-10">
+    <Button
+      type="button"
+      variant="ghost"
+      className="text-red-500 hover:text-red-700 hover:bg-red-50"
+      onClick={() => setShowClearDialog(true)}
+    >
+      Clear Form
+    </Button>
+
+    <div className="flex items-center space-x-4">
+      {!isViewMode && <AutoSaveIndicator lastSaved={lastSaved} />}
+
+      <Button
+        type="button"
+        variant="outline"
+        onClick={() => {
+          if (onCancel) onCancel();
+          else if (onSuccess) onSuccess();
+          else navigate('/dashboard/fastfood');
+        }}
+        disabled={loading}
+      >
+        {isViewMode ? 'Back' : 'Cancel'}
+      </Button>
+      {isViewMode ? (
+        <Button
+          type="button"
+          onClick={() => {
+            console.log('🔘 Edit Item button clicked in FastFoodForm. calling onEdit...');
+            if (onEdit) onEdit();
+            else console.warn('⚠️ No onEdit prop provided to FastFoodForm');
+          }}
+          className="bg-blue-600 hover:bg-blue-700"
+        >
+          Edit Item
+        </Button>
+      ) : (
+        <Button
+          type="button"
+          disabled={loading}
+          className="bg-orange-600 hover:bg-orange-700 shadow-md transition-all active:scale-95"
+          onClick={(e) => {
+            e.preventDefault(); // Safety precaution
+            console.log('🔘 Submit button clicked (Manual Handler)');
+            draftSubmissionRef.current = false;
+            handleSubmit(e); // Trigger the save logic manually
+          }}
+        >
+          {loading ? (
+            <>
+              <FaSpinner className="animate-spin mr-2" />
+              {listMode ? 'Listing...' : 'Saving...'}
+            </>
+          ) : (
+            <>
+              {listMode ? <FaCheck className="mr-2" /> : <FaSave className="mr-2" />}
+              {listMode ? 'List FastFood' : (isEditMode ? 'Save Changes' : 'Create Item')}
+            </>
+          )}
+        </Button>
+      )}
+    </div>
+  </div>
       </form >
 
-      {/* Changes Dialog */}
-      {/* Changes Dialog */}
-      <ChangesDialog
-        open={showChangesDialog}
-        onOpenChange={(isOpen) => {
-          console.log('📋 ChangesDialog onOpenChange:', isOpen);
-          if (!isOpen) {
-            setShowChangesDialog(false);
-            setLoading(false); // Reset loading if dialog is closed without confirming
+  {/* Changes Dialog */ }
+{/* Changes Dialog */ }
+<ChangesDialog
+  open={showChangesDialog}
+  onOpenChange={(isOpen) => {
+    console.log('📋 ChangesDialog onOpenChange:', isOpen);
+    if (!isOpen) {
+      setShowChangesDialog(false);
+      setLoading(false); // Reset loading if dialog is closed without confirming
+    }
+  }}
+  onConfirm={async () => {
+    toast({ title: 'Debug', description: 'Confirm clicked. Starting save...', duration: 2000 });
+    try {
+      setShowChangesDialog(false);
+      await performSave();
+    } catch (error) {
+      console.error('❌ Error in performSave:', error);
+      setLoading(false);
+      toast({
+        title: 'Error',
+        description: 'Save failed: ' + error.message,
+        variant: 'destructive',
+      });
+    }
+  }}
+  changes={changes}
+  itemName={formData.name || 'FastFood Item'}
+  title="Review Changes"
+  description="Please review the changes below before updating the item."
+  actionLabel="Confirm Update"
+/>
+
+{/* Standardized Feedback Modal */ }
+<SystemFeedbackModal
+  open={showModal}
+  onOpenChange={setShowModal}
+  type={modalConfig.type}
+  title={modalConfig.title}
+  description={modalConfig.description}
+  onConfirm={handleDialogClose}
+/>
+
+{/* Clear Confirmation Dialog */ }
+<UIDialog open={showClearDialog} onOpenChange={setShowClearDialog}>
+  <UIDialogContent>
+    <UIDialogHeader>
+      <UIDialogTitle>Clear Form?</UIDialogTitle>
+      <UIDialogDescription>
+        Are you sure you want to clear all data in this form? This action cannot be undone.
+      </UIDialogDescription>
+    </UIDialogHeader>
+    <UIDialogFooter>
+      <Button variant="outline" onClick={() => setShowClearDialog(false)}>
+        Cancel
+      </Button>
+      <Button variant="destructive" onClick={performClear}>
+        Clear Form
+      </Button>
+    </UIDialogFooter>
+  </UIDialogContent>
+</UIDialog>
+
+{/* Validation Error Dialog - shown when listing requirements are not met */ }
+<UIDialog open={!!validationError} onOpenChange={(open) => { if (!open) setValidationError(null); }}>
+  <UIDialogContent>
+    <UIDialogHeader>
+      <UIDialogTitle className="flex items-center gap-2 text-red-600">
+        <span>⚠️</span>
+        <span>{validationError?.title || 'Validation Error'}</span>
+      </UIDialogTitle>
+      <UIDialogDescription className="text-sm text-gray-700 mt-2">
+        {validationError?.description}
+      </UIDialogDescription>
+    </UIDialogHeader>
+    <UIDialogFooter>
+      <Button
+        onClick={() => {
+          const id = validationError?.scrollToId;
+          setValidationError(null);
+          if (id) {
+            setTimeout(() => {
+              const el = document.getElementById(id);
+              if (el) {
+                el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                el.focus();
+                el.classList.add('ring-2', 'ring-red-500', 'ring-offset-2');
+                setTimeout(() => el.classList.remove('ring-2', 'ring-red-500', 'ring-offset-2'), 2500);
+              }
+            }, 100);
           }
         }}
-        onConfirm={async () => {
-          toast({ title: 'Debug', description: 'Confirm clicked. Starting save...', duration: 2000 });
-          try {
-            setShowChangesDialog(false);
-            await performSave();
-          } catch (error) {
-            console.error('❌ Error in performSave:', error);
-            setLoading(false);
-            toast({
-              title: 'Error',
-              description: 'Save failed: ' + error.message,
-              variant: 'destructive',
-            });
-          }
-        }}
-        changes={changes}
-        itemName={formData.name || 'FastFood Item'}
-        title="Review Changes"
-        description="Please review the changes below before updating the item."
-        actionLabel="Confirm Update"
-      />
-
-      {/* Standardized Feedback Modal */}
-      <SystemFeedbackModal
-        open={showModal}
-        onOpenChange={setShowModal}
-        type={modalConfig.type}
-        title={modalConfig.title}
-        description={modalConfig.description}
-        onConfirm={handleDialogClose}
-      />
-
-      {/* Clear Confirmation Dialog */}
-      <UIDialog open={showClearDialog} onOpenChange={setShowClearDialog}>
-        <UIDialogContent>
-          <UIDialogHeader>
-            <UIDialogTitle>Clear Form?</UIDialogTitle>
-            <UIDialogDescription>
-              Are you sure you want to clear all data in this form? This action cannot be undone.
-            </UIDialogDescription>
-          </UIDialogHeader>
-          <UIDialogFooter>
-            <Button variant="outline" onClick={() => setShowClearDialog(false)}>
-              Cancel
-            </Button>
-            <Button variant="destructive" onClick={performClear}>
-              Clear Form
-            </Button>
-          </UIDialogFooter>
-        </UIDialogContent>
-      </UIDialog>
-
-      {/* Validation Error Dialog - shown when listing requirements are not met */}
-      <UIDialog open={!!validationError} onOpenChange={(open) => { if (!open) setValidationError(null); }}>
-        <UIDialogContent>
-          <UIDialogHeader>
-            <UIDialogTitle className="flex items-center gap-2 text-red-600">
-              <span>⚠️</span>
-              <span>{validationError?.title || 'Validation Error'}</span>
-            </UIDialogTitle>
-            <UIDialogDescription className="text-sm text-gray-700 mt-2">
-              {validationError?.description}
-            </UIDialogDescription>
-          </UIDialogHeader>
-          <UIDialogFooter>
-            <Button
-              onClick={() => {
-                const id = validationError?.scrollToId;
-                setValidationError(null);
-                if (id) {
-                  setTimeout(() => {
-                    const el = document.getElementById(id);
-                    if (el) {
-                      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                      el.focus();
-                      el.classList.add('ring-2', 'ring-red-500', 'ring-offset-2');
-                      setTimeout(() => el.classList.remove('ring-2', 'ring-red-500', 'ring-offset-2'), 2500);
-                    }
-                  }, 100);
-                }
-              }}
-            >
-              {validationError?.scrollToId ? 'Go to Field' : 'OK'}
-            </Button>
-          </UIDialogFooter>
-        </UIDialogContent>
-      </UIDialog>
+      >
+        {validationError?.scrollToId ? 'Go to Field' : 'OK'}
+      </Button>
+    </UIDialogFooter>
+  </UIDialogContent>
+</UIDialog>
     </div >
   );
 };

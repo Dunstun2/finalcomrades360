@@ -1,16 +1,16 @@
 /**
  * Checks if a seller's business profile is complete.
- * All business fields and at least one selling preference are required.
- * 
+ * All business location fields and at least one selling preference are required.
+ * Each enabled selling category must have its corresponding business name in businessNames.
+ *
  * @param {Object} user The user object from AuthContext
- * @returns {Boolean} True if all required business fields and at least one selling preference are set
+ * @returns {Boolean} True if profile is fully complete
  */
 export const isSellerProfileComplete = (user) => {
     if (!user) return false;
 
     // Required business location fields
-    const requiredFields = [
-        'businessName',
+    const requiredLocationFields = [
         'businessAddress',
         'businessCounty',
         'businessTown',
@@ -20,17 +20,28 @@ export const isSellerProfileComplete = (user) => {
         'businessLng'
     ];
 
-    // Check all business fields are complete
-    const businessComplete = requiredFields.every(field => {
+    // All location fields must be present and non-empty
+    const locationComplete = requiredLocationFields.every(field => {
         const val = user[field];
         if (val === undefined || val === null) return false;
         if (typeof val === 'string') return val.trim().length > 0;
-        // Coordinates (number) are already checked for null/undefined
-        return true;
+        return true; // Numbers (Lat/Lng) are already checked for null/undefined
     });
 
-    // Check at least one selling preference is enabled
-    const hasSellingPreference = user.sellsProducts || user.sellsFastFood || user.offersServices;
+    if (!locationComplete) return false;
 
-    return businessComplete && hasSellingPreference;
+    // At least one selling preference must be enabled
+    const hasSellingPreference = user.sellsProducts || user.sellsFastFood || user.offersServices;
+    if (!hasSellingPreference) return false;
+
+    // Each enabled category must have its business name in businessNames
+    const names = (user.businessNames && typeof user.businessNames === 'object')
+        ? user.businessNames
+        : {};
+
+    if (user.sellsFastFood && (!names.kitchen || !String(names.kitchen).trim())) return false;
+    if (user.sellsProducts && (!names.store || !String(names.store).trim())) return false;
+    if (user.offersServices && (!names.service || !String(names.service).trim())) return false;
+
+    return true;
 };

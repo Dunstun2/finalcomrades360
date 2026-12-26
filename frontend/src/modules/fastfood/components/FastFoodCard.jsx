@@ -75,7 +75,7 @@ export default function FastFoodCard({
     if (!cartItems.length) return { ok: true };
 
     const vendorId = String(item?.vendor || item?.vendorId || item?.sellerId || '');
-    const currentVendorName = item?.vendorDetail?.name || item?.seller?.name || item?.kitchenVendor || 'this vendor';
+    const currentVendorName = item?.vendorDetail?.businessNames?.kitchen || item?.kitchenVendor || item?.vendorDetail?.businessName || item?.vendorDetail?.name || 'this vendor';
 
     const fastFoodItems = cartItems.filter((cartItem) => cartItem.itemType === 'fastfood' || cartItem.fastFoodId);
     if (!fastFoodItems.length) return { ok: true };

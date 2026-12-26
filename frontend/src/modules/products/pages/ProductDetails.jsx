@@ -11,10 +11,10 @@ import { useImageVersion } from '@/hooks/useImageVersion';
 import { Share2, Heart, Shield, Truck, RotateCcw, Package, X, Star, Info, PlayCircle, ArrowLeft, MapPin, ShoppingBag, List, Settings } from 'lucide-react';
 import { toast } from '@/shared/components/use-toast';
 import { formatPrice } from '@/utils/currency';
-import { 
-  normalizeVariants as unifyVariants, 
-  getVariantId as unifiedGetVariantId, 
-  getDefaultVariant as unifiedGetDefaultVariant 
+import {
+  normalizeVariants as unifyVariants,
+  getVariantId as unifiedGetVariantId,
+  getDefaultVariant as unifiedGetDefaultVariant
 } from '@/utils/variantUtils';
 import { FaHeart } from 'react-icons/fa';
 import { usePersistentFetch } from '@/hooks/usePersistentFetch';
@@ -346,9 +346,9 @@ export default function ProductDetails() {
 
   const getVariantId = (row) => {
     const finalId = unifiedGetVariantId(row);
-    console.log('[ProductDetails] getVariantId debug:', { 
-      input: row, 
-      final: finalId 
+    console.log('[ProductDetails] getVariantId debug:', {
+      input: row,
+      final: finalId
     });
     return finalId;
   };
@@ -375,10 +375,10 @@ export default function ProductDetails() {
     // Check if the base product ID matches
     const idMatch = String(item.productId) === String(id) || String(item.product?.id) === String(id);
     if (!idMatch) return false;
-    
+
     // If we're looking for the specific DEFAULT variant (old logic), we'd check item.variantId === defaultVariantId.
     // But for the main header button, we want to know if ANY variant of this product is in the cart.
-    return true; 
+    return true;
   });
 
   const cartItemCount = cart?.items?.reduce((acc, item) => {
@@ -451,7 +451,7 @@ export default function ProductDetails() {
     navigate('/products');
   };
 
-   const [primaryButtonBusy, setPrimaryButtonBusy] = useState(false);
+  const [primaryButtonBusy, setPrimaryButtonBusy] = useState(false);
 
   const logAction = async (actionType) => {
     try {
@@ -473,7 +473,7 @@ export default function ProductDetails() {
     try {
       if (isItemInCart) {
         // Find all cart items for this product and remove them
-        const productItems = cart?.items?.filter(item => 
+        const productItems = cart?.items?.filter(item =>
           String(item.productId) === String(id) || String(item.product?.id) === String(id)
         );
 
@@ -680,7 +680,7 @@ export default function ProductDetails() {
                   {hasDiscount && (
                     <span className="text-base md:text-xl font-black text-emerald-400">{discountPercentage}% OFF</span>
                   )}
-                   <button
+                  <button
                     onClick={addToCartHandler}
                     disabled={(hasStockData ? product.stock <= 0 : false) || primaryButtonBusy}
                     className={`ml-auto h-12 px-4 text-base font-bold shadow-lg flex items-center justify-center gap-2 rounded-xl transition-all ${(hasStockData && product.stock <= 0) ? 'bg-gray-200 text-gray-500 cursor-not-allowed shadow-none border-0' : isItemInCart ? 'bg-red-50 hover:bg-red-100 text-red-600 border border-red-200 shadow-red-100' : 'bg-orange-600 hover:bg-orange-700 text-white shadow-orange-200'}`}
@@ -810,7 +810,7 @@ export default function ProductDetails() {
                       <MapPin className="h-5 w-5 text-blue-600" />
                       <div>
                         <p className="text-xs text-gray-500 uppercase font-bold tracking-wider">Vendor</p>
-                        <p className="text-sm font-semibold text-gray-900 truncate">{product.seller.name}</p>
+                        <p className="text-sm font-semibold text-gray-900 truncate">{product.seller?.businessNames?.store || product.seller?.businessName || product.seller?.name}</p>
                       </div>
                     </div>
                   )}

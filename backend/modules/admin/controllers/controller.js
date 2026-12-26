@@ -239,7 +239,7 @@ const getInventoryItems = async (req, res) => {
         offset: itemType === 'all' ? undefined : offset
       });
       const normalizedFastFoods = rows.map(normalizeInventoryFastFoodItem);
-      
+
       if (itemType === 'all') {
         items = [...items, ...normalizedFastFoods].sort((left, right) => {
           if (sortBy === 'stock') {
@@ -338,7 +338,7 @@ const updateStockLevels = async (req, res) => {
         product.variants = updatedVariants;
         // Mark variants as changed for Sequelize if it's a JSON field
         product.changed('variants', true);
-        
+
         // Recalculate total stock as sum of variants
         // We take the sum from the variant group that was just updated
         const targetVariant = updatedVariants.find(v => v.name === variantName);
@@ -686,7 +686,7 @@ const getItemPerformanceAnalytics = async (req, res) => {
           ? fastFoodById.get(entry.itemId)?.name || `FastFood #${entry.itemId}`
           : serviceById.get(entry.itemId)?.name || `Service #${entry.itemId}`;
 
-      const totalVisits = entry.siteViews; 
+      const totalVisits = entry.siteViews;
       const conversionRate = totalVisits ? (entry.orderCount / totalVisits) * 100 : 0;
       const marketerConversionRate = entry.clicks ? (entry.conversions / entry.clicks) * 100 : 0;
 
@@ -934,7 +934,7 @@ const getOrderAnalytics = async (req, res) => {
     const cohortMonths = 4;
     const cohortData = [];
     for (let i = cohortMonths - 1; i >= 0; i--) {
-      const mStart = new Date(now); mStart.setMonth(mStart.getMonth() - i); mStart.setDate(1); mStart.setHours(0,0,0,0);
+      const mStart = new Date(now); mStart.setMonth(mStart.getMonth() - i); mStart.setDate(1); mStart.setHours(0, 0, 0, 0);
       const mEnd = new Date(mStart); mEnd.setMonth(mEnd.getMonth() + 1);
       const monthLabel = mStart.toLocaleString('default', { month: 'short' });
 
@@ -1377,7 +1377,7 @@ const getAllUsers = async (req, res) => {
     // Safely fetch additional statistics for each user in parallel
     const users = await Promise.all(userRows.map(async (userRow) => {
       const user = userRow.get({ plain: true });
-      
+
       // Initialize stats
       user.referralCount = 0;
       user.totalCommission = 0;
@@ -1391,19 +1391,19 @@ const getAllUsers = async (req, res) => {
             Order.count({ distinct: true, col: 'userId', where: { marketerId: user.id, userId: { [Op.ne]: null } } }),
             Order.count({ distinct: true, col: 'customerEmail', where: { marketerId: user.id, userId: null, customerEmail: { [Op.ne]: null } } })
           ]);
-          
+
           user.referralCount = directRefs + orderUserRefs + orderGuestRefs;
 
           // 2. Calculate Commissions
-          const commSum = await Commission.sum('commissionAmount', { 
-            where: { marketerId: user.id, status: { [Op.ne]: 'cancelled' } } 
+          const commSum = await Commission.sum('commissionAmount', {
+            where: { marketerId: user.id, status: { [Op.ne]: 'cancelled' } }
           });
           user.totalCommission = parseFloat(commSum || 0);
         } catch (statError) {
           console.error(`[getAllUsers] Error fetching stats for user ${user.id}:`, statError.message);
         }
       }
-      
+
       return user;
     }));
 
@@ -1473,21 +1473,15 @@ const updateUser = async (req, res) => {
 
     // Sanitize data: Convert empty strings to null for nullable fields
     // This prevents CHECK constraint failures for ENUM fields like gender
-    const nullableFields = ['gender', 'campus', 'bio', 'dateOfBirth', 'fastFoodDeliveryFee'];
+    const nullableFields = ['gender', 'campus', 'bio', 'dateOfBirth'];
     nullableFields.forEach(field => {
       if (updateData[field] === '') {
         updateData[field] = null;
       }
     });
 
-    const hasFastFoodFeeUpdate = Object.prototype.hasOwnProperty.call(updateData, 'fastFoodDeliveryFee');
-    if (hasFastFoodFeeUpdate && updateData.fastFoodDeliveryFee !== null && updateData.fastFoodDeliveryFee !== undefined) {
-      const parsedFee = parseFloat(updateData.fastFoodDeliveryFee);
-      if (Number.isNaN(parsedFee) || parsedFee < 0) {
-        return res.status(400).json({ message: 'Fast food delivery fee must be a valid non-negative number.' });
-      }
-      updateData.fastFoodDeliveryFee = Number(parsedFee.toFixed(2));
-    }
+    // Block any attempt to set the deprecated blanket fastFoodDeliveryFee via this endpoint
+    delete updateData.fastFoodDeliveryFee;
 
     // Normalize and validate phone if provided
     if (updateData.phone) {
@@ -1556,52 +1550,11 @@ const updateUser = async (req, res) => {
     }
 
     console.log('[adminController] Applying update to user model...');
-    // Capture previous status for notifications and fee sync
+    // Capture previous status for notifications
     const previousIdStatus = user.nationalIdStatus;
-    const previousFastFoodFee = user.fastFoodDeliveryFee !== null && user.fastFoodDeliveryFee !== undefined
-      ? Number(user.fastFoodDeliveryFee)
-      : null;
 
     await user.update(updateData);
     console.log('[adminController] User updated successfully');
-
-    if (hasFastFoodFeeUpdate) {
-      const newFastFoodFee = user.fastFoodDeliveryFee !== null && user.fastFoodDeliveryFee !== undefined
-        ? Number(user.fastFoodDeliveryFee)
-        : null;
-      if (newFastFoodFee !== previousFastFoodFee) {
-        try {
-          if (newFastFoodFee !== null) {
-            await FastFood.update(
-              {
-                deliveryFee: newFastFoodFee,
-                deliveryFeeType: newFastFoodFee === 0 ? 'free' : 'flat'
-              },
-              { where: { vendor: user.id } }
-            );
-            const vendorItems = await FastFood.findAll({
-              where: { vendor: user.id },
-              attributes: ['id']
-            });
-            const vendorItemIds = vendorItems.map((i) => i.id);
-            if (vendorItemIds.length > 0 && Cart) {
-              await Cart.update(
-                { deliveryFee: newFastFoodFee },
-                { where: { itemType: 'fastfood', fastFoodId: { [Op.in]: vendorItemIds } } }
-              );
-            }
-          }
-          await cacheService.delPattern('homepage:*');
-          emitRealtimeUpdate('fastfood', {
-            action: 'vendor_delivery_fee_updated',
-            vendorId: user.id,
-            fastFoodDeliveryFee: newFastFoodFee
-          });
-        } catch (syncErr) {
-          console.warn('[adminController] Failed syncing seller fastFoodDeliveryFee:', syncErr.message);
-        }
-      }
-    }
 
     // Recalculate isVerified based on standard criteria
     await user.recalculateIsVerified();
@@ -1674,7 +1627,7 @@ const deleteUser = async (req, res) => {
     // Safety check: Prevent deleting self or other superadmins if not a superadmin
     const isSuperAdmin = req.user?.role === 'super_admin' || req.user?.roles?.includes('super_admin');
     const targetIsSuperAdmin = user.role === 'super_admin' || user.roles?.includes('super_admin');
-    
+
     if (targetIsSuperAdmin && !isSuperAdmin) {
       return res.status(403).json({ message: 'Only a super admin can delete another super admin' });
     }
@@ -1697,7 +1650,7 @@ const restoreUser = async (req, res) => {
     const { userId } = req.params;
     // We must use paranoid: false to find the deleted user
     const user = await User.findByPk(userId, { paranoid: false });
-    
+
     if (!user) return res.status(404).json({ message: 'User not found' });
     if (!user.deletedAt) return res.status(400).json({ message: 'User is not archived' });
 
@@ -1730,10 +1683,10 @@ const getUserAnalytics = async (req, res) => {
       }
     }
 
-    try { 
-      pendingApplications = await RoleApplication.count({ where: { status: 'pending' } }); 
-    } catch (e) { 
-      console.error('[getUserAnalytics] Error counting pending applications:', e.message); 
+    try {
+      pendingApplications = await RoleApplication.count({ where: { status: 'pending' } });
+    } catch (e) {
+      console.error('[getUserAnalytics] Error counting pending applications:', e.message);
     }
 
     res.json({
@@ -1842,21 +1795,21 @@ const bulkPayCommissions = async (req, res) => {
       // 1. Move from Pending to Success Balance (if not already done by delivery logic)
       // Note: moveToSuccess is idempotent and uses atomic increments
       await moveToSuccess(
-        comm.marketerId, 
-        comm.commissionAmount, 
-        comm.Order?.orderNumber || 'MANUAL', 
-        'Commission Earning (Manual Payout)', 
-        comm.orderId, 
-        t, 
+        comm.marketerId,
+        comm.commissionAmount,
+        comm.Order?.orderNumber || 'MANUAL',
+        'Commission Earning (Manual Payout)',
+        comm.orderId,
+        t,
         'marketer'
       );
 
       // 2. Update status to paid
-      await comm.update({ 
-        status: 'paid', 
-        paidAt: new Date() 
+      await comm.update({
+        status: 'paid',
+        paidAt: new Date()
       }, { transaction: t });
-      
+
       updatedCount++;
     }
 
@@ -1931,7 +1884,7 @@ const listMarketers = async (_req, res) => {
 
     const marketers = await Promise.all(marketersRows.map(async (userRow) => {
       const user = userRow.get({ plain: true });
-      
+
       user.referralCount = 0;
       user.totalCommission = 0;
       user.totalRevenue = 0;
@@ -1951,14 +1904,14 @@ const listMarketers = async (_req, res) => {
             Commission.sum('commissionAmount', { where: { marketerId: user.id, status: { [Op.ne]: 'cancelled' } } }),
             Order.sum('total', { where: { marketerId: user.id, status: { [Op.notIn]: ['cancelled', 'failed'] } } })
           ]);
-          
+
           user.totalCommission = parseFloat(commSum || 0);
           user.totalRevenue = parseFloat(revSum || 0);
         } catch (statError) {
           console.error(`[listMarketers] Error fetching stats for user ${user.id}:`, statError.message);
         }
       }
-      
+
       return user;
     }));
 
@@ -1974,7 +1927,7 @@ const _applyRoleSuspension = async (userId, role, suspend = true) => {
   if (!user) throw new Error('User not found');
 
   let suspendedRoles = Array.isArray(user.suspendedRoles) ? [...user.suspendedRoles] : [];
-  
+
   if (suspend) {
     if (!suspendedRoles.includes(role)) {
       suspendedRoles.push(role);
@@ -1992,7 +1945,7 @@ const _applyRoleSuspension = async (userId, role, suspend = true) => {
     if (role === 'seller') user.isSellerSuspended = false;
     if (role === 'delivery_agent') user.isDeliverySuspended = false;
   }
-  
+
   await user.save();
   return user;
 };
@@ -2506,6 +2459,64 @@ const editAndApproveProduct = async (req, res) => {
 };
 
 // Update a user's role
+// PATCH /api/admin/users/:userId/fastfood-fees
+// Sets prepareOnOrderDeliveryFee and readyToOrderDeliveryFee on ALL FastFood items for this vendor.
+const updateVendorFastFoodFees = async (req, res) => {
+  const { userId } = req.params;
+  const { prepareOnOrderDeliveryFee, readyToOrderDeliveryFee } = req.body;
+
+  const parseOptionalFee = (val) => {
+    if (val === undefined || val === null || val === '') return undefined; // not provided — skip
+    const n = parseFloat(val);
+    if (Number.isNaN(n) || n < 0) return 'invalid';
+    return Number(n.toFixed(2));
+  };
+
+  const mto = parseOptionalFee(prepareOnOrderDeliveryFee);
+  const rto = parseOptionalFee(readyToOrderDeliveryFee);
+
+  if (mto === 'invalid') return res.status(400).json({ message: 'prepareOnOrderDeliveryFee must be a non-negative number or null.' });
+  if (rto === 'invalid') return res.status(400).json({ message: 'readyToOrderDeliveryFee must be a non-negative number or null.' });
+  if (mto === undefined && rto === undefined) return res.status(400).json({ message: 'Provide at least one fee field.' });
+
+  try {
+    const user = await User.findByPk(userId);
+    if (!user) return res.status(404).json({ message: 'User not found.' });
+    if (!user.sellsFastFood) return res.status(400).json({ message: 'This seller does not have Fast Food enabled.' });
+
+    const updateFields = {};
+    if (mto !== undefined) updateFields.prepareOnOrderDeliveryFee = mto;
+    if (rto !== undefined) updateFields.readyToOrderDeliveryFee = rto;
+
+    const [affectedCount] = await FastFood.update(updateFields, { where: { vendor: userId } });
+
+    // Sync cart items for affected fastfood items so live carts reflect the new fees
+    if (Cart && affectedCount > 0) {
+      const vendorItems = await FastFood.findAll({ where: { vendor: userId }, attributes: ['id', 'preparationType', 'prepareOnOrderDeliveryFee', 'readyToOrderDeliveryFee'] });
+      for (const item of vendorItems) {
+        const isMto = !['ready', 'ready_to_order', 'ready_food'].includes(String(item.preparationType || '').toLowerCase());
+        const applicableFee = isMto ? item.prepareOnOrderDeliveryFee : item.readyToOrderDeliveryFee;
+        if (applicableFee !== null && applicableFee !== undefined) {
+          await Cart.update({ deliveryFee: applicableFee }, { where: { itemType: 'fastfood', fastFoodId: item.id } });
+        }
+      }
+    }
+
+    try { await cacheService.delPattern('homepage:*'); } catch (_) { }
+    emitRealtimeUpdate('fastfood', { action: 'vendor_delivery_fee_updated', vendorId: userId });
+
+    res.json({
+      message: `Fast Food delivery fees updated for ${affectedCount} item(s).`,
+      affectedCount,
+      prepareOnOrderDeliveryFee: mto ?? null,
+      readyToOrderDeliveryFee: rto ?? null,
+    });
+  } catch (err) {
+    console.error('[updateVendorFastFoodFees]', err);
+    res.status(500).json({ message: 'Server error updating vendor fast food fees.', error: err.message });
+  }
+};
+
 const updateUserRole = async (req, res) => {
   const { userId } = req.params;
   const { role: roleId } = req.body;
@@ -2646,7 +2657,7 @@ const getRevenueAnalytics = async (req, res) => {
     const totalWithdrawalFees = withdrawalTxRows.reduce((sum, t) => sum + parseFloat(t.fee || 0), 0);
     const withdrawalTransactions = withdrawalTxRows.map(t => {
       let meta = {};
-      try { meta = t.metadata ? (typeof t.metadata === 'string' ? JSON.parse(t.metadata) : t.metadata) : {}; } catch {}
+      try { meta = t.metadata ? (typeof t.metadata === 'string' ? JSON.parse(t.metadata) : t.metadata) : {}; } catch { }
       return {
         id: t.id,
         userName: t.user?.name || 'Unknown',
@@ -2729,7 +2740,7 @@ const getRevenueAnalytics = async (req, res) => {
 const getPlatformWalletDetails = async (req, res) => {
   try {
     const { PlatformWallet, PlatformTransaction } = require('../../../database/models.registry');
-    
+
     // Find or create the main platform wallet
     const [wallet, created] = await PlatformWallet.findOrCreate({
       where: { id: 1 },
@@ -2760,7 +2771,7 @@ const withdrawPlatformFunds = async (req, res) => {
     }
 
     const { amount, destination, reference, notes } = req.body;
-    
+
     if (!amount || isNaN(amount) || amount <= 0) {
       return res.status(400).json({ message: 'Valid amount is required' });
     }
@@ -2769,7 +2780,7 @@ const withdrawPlatformFunds = async (req, res) => {
     }
 
     const { PlatformWallet, PlatformTransaction, sequelize } = require('../../../database/models.registry');
-    
+
     const result = await sequelize.transaction(async (t) => {
       const wallet = await PlatformWallet.findByPk(1, { transaction: t, lock: true });
       if (!wallet) {
@@ -2929,6 +2940,7 @@ module.exports = {
   getUserAnalytics,
   createUser,
   updateUser,
+  updateVendorFastFoodFees,
   deleteUser,
   restoreUser,
   getSearchAnalytics,

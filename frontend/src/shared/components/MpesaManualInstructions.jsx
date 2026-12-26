@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import api from '@/shared/services/api';
 import { FaCopy, FaCheck } from 'react-icons/fa';
+import { compressImage } from '@/utils/compression';
 
 const MpesaManualInstructions = ({
   amount,
@@ -30,7 +31,7 @@ const MpesaManualInstructions = ({
   const displayAccountName = accountName || config.accountName || 'COMRADES360';
 
   useEffect(() => {
-    if (tillNumber || paybillNumber) return; // Prop overrides API fetch
+    if (tillNumber || paybillNumber || accountNumber || instructions) return; // Prop overrides API fetch
     const fetchConfig = async () => {
       try {
         setLoading(true);
@@ -48,7 +49,7 @@ const MpesaManualInstructions = ({
       }
     };
     fetchConfig();
-  }, [tillNumber, paybillNumber]);
+  }, [tillNumber, paybillNumber, accountNumber, instructions]);
 
   const handleCopy = (text, field) => {
     navigator.clipboard.writeText(text);
@@ -62,10 +63,29 @@ const MpesaManualInstructions = ({
 
     setUploading(true);
     try {
+      let fileToUpload = file;
+      let skipServerCompress = false;
+
+      if (file.type?.startsWith('image/') && !file.type.includes('gif')) {
+        try {
+          fileToUpload = await compressImage(file, {
+            maxSizeMB: 0.25,
+            maxWidthOrHeight: 1400,
+            quality: 0.8,
+            preferWebP: false
+          });
+          skipServerCompress = fileToUpload.size <= 400 * 1024;
+        } catch {
+          fileToUpload = file;
+        }
+      }
+
       const formData = new FormData();
-      formData.append('file', file);
-      const res = await api.post('/upload', formData, {
-        headers: { 'Content-Type': 'multipart/form-data' }
+      formData.append('file', fileToUpload);
+      const query = skipServerCompress ? '?skipCompress=1' : '';
+      const res = await api.post(`/upload${query}`, formData, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+        timeout: 25000
       });
       if (res.data?.url) {
         setUploadedUrl(res.data.url);

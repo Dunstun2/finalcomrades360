@@ -103,8 +103,25 @@ function Checkout() {
   const [pollingPayment, setPollingPayment] = useState(false);
   const [isSuccessDialogOpen, setIsSuccessDialogOpen] = useState(false);
   const [createdOrder, setCreatedOrder] = useState(null);
-  const [availablePaymentMethods, setAvailablePaymentMethods] = useState([]);
-  const [loadingPaymentMethods, setLoadingPaymentMethods] = useState(true);
+  const [rawPaymentMethods, setRawPaymentMethods] = useState(() => {
+    try {
+      const scopeKey = new URLSearchParams(window.location.search).get('scope') === 'fastfood' ? 'fastfood' : 'marketplace';
+      const cached = sessionStorage.getItem(`pm_cache_${scopeKey}`);
+      return cached ? JSON.parse(cached) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [loadingPaymentMethods, setLoadingPaymentMethods] = useState(() => {
+    try {
+      const scopeKey = new URLSearchParams(window.location.search).get('scope') === 'fastfood' ? 'fastfood' : 'marketplace';
+      const cached = sessionStorage.getItem(`pm_cache_${scopeKey}`);
+      const parsed = cached ? JSON.parse(cached) : [];
+      return !Array.isArray(parsed) || parsed.length === 0;
+    } catch {
+      return true;
+    }
+  });
   const [loyaltyConfig, setLoyaltyConfig] = useState({ pointsAmount: 10, kesAmount: 1 }); // Default: 10 points = 1 KES
 
   const [formData, setFormData] = useState({
@@ -358,40 +375,41 @@ function Checkout() {
   const finalPayableTotal = Math.max(0, Number((scopedSummary.total - voucherCoverageAmount).toFixed(2)));
   const isOrderFullyCoveredByVoucher = Boolean(appliedVoucher && finalPayableTotal === 0 && scopedSummary.total > 0);
 
-  // Dynamic Payment Methods loaded from Admin Configuration
+  // Dynamic Payment Methods loaded once per scope/user from Admin Configuration
+  // and filtered instantaneously client-side when finalPayableTotal updates.
+  const paymentMethodScope = isFastFoodScope ? 'fastfood' : 'marketplace';
+  const authRoleKey = user?.id ? `${user.id}:${user.role || 'customer'}` : 'guest';
+
   useEffect(() => {
     let isMounted = true;
-    setLoadingPaymentMethods(true);
+    const cacheKey = `pm_cache_${paymentMethodScope}`;
+    let hasCached = false;
+
+    try {
+      const cached = sessionStorage.getItem(cacheKey);
+      const parsed = cached ? JSON.parse(cached) : null;
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        hasCached = true;
+        setRawPaymentMethods(parsed);
+        setLoadingPaymentMethods(false);
+      }
+    } catch (_) { }
+
+    if (!hasCached) {
+      setLoadingPaymentMethods(true);
+    }
+
     paymentMethodApi.getAvailable({
-      scope: isFastFoodScope ? 'fastfood' : 'marketplace',
-      amount: finalPayableTotal
+      scope: paymentMethodScope,
+      amount: 0
     })
       .then(res => {
-        if (isMounted && res.data?.success && res.data.data) {
+        if (isMounted && res.data?.success && Array.isArray(res.data.data)) {
           const fetched = res.data.data;
-          setAvailablePaymentMethods(fetched);
-          if (fetched.length > 0) {
-            const preferredVoucher = sessionStorage.getItem('preferredPaymentMethod') === 'voucher';
-            const voucherOption = preferredVoucher ? fetched.find(m => m.code === 'voucher') : null;
-            setFormData(prev => {
-              if (voucherOption) {
-                return {
-                  ...prev,
-                  paymentMethod: 'voucher',
-                  paymentSubMethod: 'voucher'
-                };
-              }
-              const currentValid = prev.paymentMethod && fetched.some(m => m.code === prev.paymentMethod);
-              if (prev.paymentMethod && !currentValid) {
-                return {
-                  ...prev,
-                  paymentMethod: '',
-                  paymentSubMethod: ''
-                };
-              }
-              return prev;
-            });
-          }
+          setRawPaymentMethods(fetched);
+          try {
+            sessionStorage.setItem(cacheKey, JSON.stringify(fetched));
+          } catch (_) { }
         }
       })
       .catch(err => {
@@ -401,7 +419,40 @@ function Checkout() {
         if (isMounted) setLoadingPaymentMethods(false);
       });
     return () => { isMounted = false; };
-  }, [isFastFoodScope, finalPayableTotal]);
+  }, [paymentMethodScope, authRoleKey]);
+
+  const availablePaymentMethods = useMemo(() => {
+    const amt = Number(finalPayableTotal) || 0;
+    return rawPaymentMethods.filter(m => {
+      if (amt > 0 && m.minOrderAmount && amt < Number(m.minOrderAmount)) return false;
+      if (amt > 0 && m.maxOrderAmount !== null && m.maxOrderAmount !== undefined && amt > Number(m.maxOrderAmount)) return false;
+      return true;
+    });
+  }, [rawPaymentMethods, finalPayableTotal]);
+
+  useEffect(() => {
+    if (availablePaymentMethods.length === 0) return;
+    const preferredVoucher = sessionStorage.getItem('preferredPaymentMethod') === 'voucher';
+    const voucherOption = preferredVoucher ? availablePaymentMethods.find(m => m.code === 'voucher') : null;
+    setFormData(prev => {
+      if (voucherOption && prev.paymentMethod !== 'voucher') {
+        return {
+          ...prev,
+          paymentMethod: 'voucher',
+          paymentSubMethod: 'voucher'
+        };
+      }
+      const currentValid = prev.paymentMethod && availablePaymentMethods.some(m => m.code === prev.paymentMethod);
+      if (prev.paymentMethod && !currentValid) {
+        return {
+          ...prev,
+          paymentMethod: '',
+          paymentSubMethod: ''
+        };
+      }
+      return prev;
+    });
+  }, [availablePaymentMethods]);
 
   // Load Loyalty Points Configuration
   useEffect(() => {
@@ -1446,29 +1497,12 @@ function Checkout() {
             voucherAmount: fallbackVoucherAmount
           });
           setIsSuccessDialogOpen(true);
+          // Show confirmation modal immediately instead of waiting on cart clear & profile refreshes
+          setLoading(false);
 
-          // Refresh user data to update loyalty points, wallet balance, etc.
-          if (user) {
-            try {
-              const response = await api.get('/auth/me');
-              const updatedUser = response.data;
-              localStorage.setItem('user', JSON.stringify(updatedUser));
-              console.log('✅ User data refreshed after order placement');
-            } catch (err) {
-              console.warn('⚠️ Failed to refresh user data after order:', err.message);
-            }
-            // Re-fetch wallet balance so it reflects the deduction immediately
-            try {
-              const walletRes = await api.get('/wallet');
-              const newBal = walletRes.data?.balance ?? 0;
-              setInternalWalletBalance(Number(newBal) || 0);
-            } catch (err) {
-              console.warn('⚠️ Failed to refresh wallet balance after order:', err.message);
-            }
-          }
-
-          // Step 6: Clear cart (handles both backend and local storage)
-          await clearCart();
+          setPaymentCompleted(false);
+          setPaymentId(null);
+          setPollingPayment(false);
 
           // Clear persisted voucher flow state now that the order succeeded
           sessionStorage.removeItem('verifiedAppliedVoucher');
@@ -1477,10 +1511,26 @@ function Checkout() {
           sessionStorage.removeItem('preferredPaymentMethod');
           sessionStorage.removeItem('voucherInfo');
 
-          // Reset payment states
-          setPaymentCompleted(false);
-          setPaymentId(null);
-          setPollingPayment(false);
+          const postOrderTasks = [
+            clearCart().catch(err => console.warn('⚠️ Background clearCart failed:', err.message))
+          ];
+          if (user) {
+            postOrderTasks.push(
+              api.get('/auth/me')
+                .then(meRes => {
+                  localStorage.setItem('user', JSON.stringify(meRes.data));
+                  console.log('✅ User data refreshed after order placement');
+                })
+                .catch(err => console.warn('⚠️ Failed to refresh user data after order:', err.message)),
+              api.get('/wallet')
+                .then(walletRes => {
+                  const newBal = walletRes.data?.balance ?? 0;
+                  setInternalWalletBalance(Number(newBal) || 0);
+                })
+                .catch(err => console.warn('⚠️ Failed to refresh wallet balance after order:', err.message))
+            );
+          }
+          Promise.allSettled(postOrderTasks);
 
         } else {
           console.error('❌ Order creation failed:', data?.message);

@@ -198,7 +198,13 @@ module.exports = (sequelize, DataTypes) => {
     businessName: {
       type: DataTypes.STRING,
       allowNull: true,
-      comment: 'Business identity: Kitchen Name (fastfood), Store/Business Name (products), Service Provider Name (services)'
+      comment: 'Legacy single business name — kept for backward compatibility. Prefer businessNames JSON.'
+    },
+    businessNames: {
+      type: DataTypes.JSON,
+      allowNull: true,
+      defaultValue: {},
+      comment: 'Per-category business names: { kitchen: "...", store: "...", service: "..." }'
     },
     businessAddress: {
       type: DataTypes.TEXT,

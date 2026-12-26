@@ -84,7 +84,7 @@ const createProduct = async (req, res, next) => {
     discountPrice
   } = req.body;
   const isDraft = ['1', 'true', true].includes((req.body.draft ?? '').toString().toLowerCase());
-  
+
   // For drafts, allow a placeholder name if none provided
   if (isDraft && (!name || !String(name).trim())) {
     name = `Untitled Draft - ${new Date().toLocaleString()}`;
@@ -161,17 +161,17 @@ const createProduct = async (req, res, next) => {
 
   if (!isDraft) {
     if (!normalizedName || !normalizedName.trim()) missing.push('name');
-    
+
     const parsedBasePrice = parseFloat(basePrice);
     if (!basePrice || isNaN(parsedBasePrice)) missing.push('basePrice');
-    
+
     const parsedStock = parseInt(stock, 10);
     if (!stock || isNaN(parsedStock)) missing.push('stock');
-    
+
     // Require at least one of categoryId or subcategoryId
     const categoryIdProvided = categoryId ? parseInt(categoryId, 10) : null;
     const subcategoryIdProvided = subcategoryId ? parseInt(subcategoryId, 10) : null;
-    
+
     const hasCategoryContext = (
       (categoryIdProvided && !isNaN(categoryIdProvided)) ||
       (subcategoryIdProvided && !isNaN(subcategoryIdProvided))
@@ -235,7 +235,7 @@ const createProduct = async (req, res, next) => {
     // Determine categoryId from either provided categoryId or subcategoryId
     let categoryId = null;
     let resolvedSubcategoryId = null;
-    
+
     const categoryIdProvidedRaw = req.body.categoryId;
     const categoryIdProvided = categoryIdProvidedRaw ? parseInt(categoryIdProvidedRaw, 10) : null;
 
@@ -645,7 +645,7 @@ const getHomepageProducts = async (req, res) => {
         {
           model: User,
           as: 'seller',
-          attributes: ['id', 'name', 'role', 'businessName'],
+          attributes: ['id', 'name', 'role', 'businessName', 'businessNames'],
           required: false
         }
       ],
@@ -963,7 +963,7 @@ const getRecentlyApprovedProducts = async (req, res) => {
         updatedAt: { [Op.gte]: thirtyDaysAgo }
       },
       include: [
-        { model: User, as: 'seller', attributes: ['id', 'name', 'email', 'role', 'businessName'], required: false },
+        { model: User, as: 'seller', attributes: ['id', 'name', 'email', 'role', 'businessName', 'businessNames'], required: false },
         { model: Category, as: 'category', attributes: ['id', 'name'], required: false },
         { model: Subcategory, as: 'subcategory', attributes: ['id', 'name'], required: false }
       ],
@@ -1017,7 +1017,7 @@ const getSuperAdminProducts = async (req, res) => {
           {
             model: User,
             as: 'seller',
-            attributes: ['id', 'name', 'email', 'phone', 'role', 'businessName'],
+            attributes: ['id', 'name', 'email', 'phone', 'role', 'businessName', 'businessNames'],
             where: {
               role: { [Op.in]: ['superadmin', 'super_admin', 'super-admin', 'admin'] }
             },
@@ -1064,7 +1064,7 @@ const getSuperAdminProducts = async (req, res) => {
           {
             model: User,
             as: 'seller',
-            attributes: ['id', 'name', 'email', 'phone', 'role', 'businessName'],
+            attributes: ['id', 'name', 'email', 'phone', 'role', 'businessName', 'businessNames'],
             where: {
               role: { [Op.in]: ['superadmin', 'super_admin', 'super-admin', 'admin'] }
             },
@@ -1114,7 +1114,7 @@ const getPendingProducts = async (req, res) => {
         reviewStatus: 'pending'
       },
       include: [
-        { model: User, as: 'seller', attributes: ['id', 'name', 'email', 'phone', 'role', 'businessName'], required: true },
+        { model: User, as: 'seller', attributes: ['id', 'name', 'email', 'phone', 'role', 'businessName', 'businessNames'], required: true },
         { model: Category, as: 'category', attributes: ['id', 'name'], required: false },
         { model: Subcategory, as: 'subcategory', attributes: ['id', 'name'], required: false }
       ],
@@ -1268,7 +1268,7 @@ const getProductById = async (req, res) => {
           {
             model: User,
             as: 'seller',
-            attributes: ['id', 'name', 'email', 'phone', 'businessName'],
+            attributes: ['id', 'name', 'email', 'phone', 'businessName', 'businessNames'],
             required: false
           },
           {
@@ -1554,10 +1554,10 @@ const updateProduct = async (req, res, next) => {
 
   try {
     console.log(`[updateProduct] Starting update for product ID: ${productId} by user: ${sellerId}`);
-    
+
     // Prepare update data early to avoid TDZ (Temporal Dead Zone) in production
     const updateData = {};
-    
+
     // Find the product
     const product = await Product.findByPk(productId);
 
@@ -1710,7 +1710,7 @@ const updateProduct = async (req, res, next) => {
 
     // Handle gallery images
     let existingGalleryUrls = [];
-    
+
     // FIX: Explicitly check if existingGalleryImages was provided in the request body
     // Even an empty array should be respected, not fall back to previous state.
     if (req.body.existingGalleryImages !== undefined) {
@@ -1723,11 +1723,11 @@ const updateProduct = async (req, res, next) => {
     if (req.body.removedGalleryIndices) {
       let removedIndices = [];
       try {
-        removedIndices = typeof req.body.removedGalleryIndices === 'string' 
-          ? JSON.parse(req.body.removedGalleryIndices) 
+        removedIndices = typeof req.body.removedGalleryIndices === 'string'
+          ? JSON.parse(req.body.removedGalleryIndices)
           : req.body.removedGalleryIndices;
       } catch (e) { console.warn('Error parsing removedGalleryIndices:', e); }
-      
+
       existingGalleryUrls = existingGalleryUrls.filter((_, idx) => !removedIndices.includes(idx));
     }
 
@@ -2349,7 +2349,7 @@ const suspendProduct = async (req, res) => {
       include: [{
         model: User,
         as: 'seller',
-        attributes: ['id', 'name', 'email', 'businessName'],
+        attributes: ['id', 'name', 'email', 'businessName', 'businessNames'],
         required: true
       }]
     });
@@ -2551,7 +2551,7 @@ const getDeletedProducts = async (req, res) => {
       include: [{
         model: User,
         as: 'seller',
-        attributes: ['id', 'name', 'email', 'businessName'],
+        attributes: ['id', 'name', 'email', 'businessName', 'businessNames'],
         required: false
       }],
       order: [['deletedAt', 'DESC']]

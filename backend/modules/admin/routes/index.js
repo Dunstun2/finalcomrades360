@@ -58,6 +58,7 @@ const {
   getUserAnalytics,
   createUser,
   updateUser,
+  updateVendorFastFoodFees,
   deleteUser,
   restoreUser,
   getSearchAnalytics,
@@ -143,6 +144,7 @@ router.post('/marketers/:userId/referral/assign', adminOnly, assignReferralCode)
 // Seller management
 router.post('/sellers/:userId/suspend', adminOnly, suspendSeller);
 router.post('/sellers/:userId/reactivate', adminOnly, reactivateSeller);
+router.patch('/sellers/:userId/fastfood-fees', adminOnly, updateVendorFastFoodFees);
 
 // Delivery agents management
 router.get('/delivery/agents', adminOrLogistics, adminListDeliveryAgents);

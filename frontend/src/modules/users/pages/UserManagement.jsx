@@ -475,7 +475,6 @@ const EditUserModal = ({ isOpen, onClose, user, onUserUpdated }) => {
     phone: '',
     gender: '',
     campus: '',
-    fastFoodDeliveryFee: '',
     role: 'customer',
     roles: ['customer'],
     status: 'active',
@@ -502,10 +501,6 @@ const EditUserModal = ({ isOpen, onClose, user, onUserUpdated }) => {
         phone: user.phone || '',
         gender: user.gender || '',
         campus: user.campus || '',
-        fastFoodDeliveryFee:
-          user.fastFoodDeliveryFee !== null && user.fastFoodDeliveryFee !== undefined
-            ? String(user.fastFoodDeliveryFee)
-            : '',
         role: user.role || 'customer',
         roles: Array.isArray(user.roles) ? user.roles : [user.role || 'customer'],
         status: user.isFrozen ? 'frozen' : 'active',
@@ -592,29 +587,12 @@ const EditUserModal = ({ isOpen, onClose, user, onUserUpdated }) => {
 
     try {
       // Prepare data for different API endpoints
-      const isSellerUser =
-        formData.roles?.includes('seller') ||
-        formData.role === 'seller' ||
-        user?.sellsFastFood;
-
-      const parsedFastFoodFee =
-        formData.fastFoodDeliveryFee === '' || formData.fastFoodDeliveryFee === null || formData.fastFoodDeliveryFee === undefined
-          ? null
-          : Number(formData.fastFoodDeliveryFee);
-
-      if (isSellerUser && parsedFastFoodFee !== null && (Number.isNaN(parsedFastFoodFee) || parsedFastFoodFee < 0)) {
-        setError('Fast food delivery fee must be a valid non-negative number.');
-        setLoading(false);
-        return;
-      }
-
       const basicInfoData = {
         name: formData.name,
         email: formData.email,
         phone: formData.phone,
         gender: formData.gender,
         campus: formData.campus,
-        ...(isSellerUser ? { fastFoodDeliveryFee: parsedFastFoodFee } : {})
       };
 
       const statusData = {
@@ -798,305 +776,283 @@ const EditUserModal = ({ isOpen, onClose, user, onUserUpdated }) => {
                     placeholder="University or campus name"
                   />
                 </div>
-
-                {(formData.roles?.includes('seller') || formData.role === 'seller' || user?.sellsFastFood) && (
-                  <div className="md:col-span-2 bg-orange-50/80 border border-orange-200 rounded-lg p-3">
-                    <label htmlFor="fastFoodDeliveryFee" className="block text-sm font-medium text-gray-800 mb-1">
-                      Fast Food Home Delivery Fee (KES) — Admin Only
-                    </label>
-                    <input
-                      type="number"
-                      id="fastFoodDeliveryFee"
-                      name="fastFoodDeliveryFee"
-                      min="0"
-                      step="1"
-                      value={formData.fastFoodDeliveryFee}
-                      onChange={handleInputChange}
-                      className="w-full px-3 py-2 border border-orange-300 rounded-lg bg-white focus:ring-2 focus:ring-orange-500 focus:border-orange-500"
-                      placeholder="Leave blank for default, or enter 0 for Free Delivery (e.g. 50)"
-                    />
-                    <p className="text-xs text-gray-600 mt-1">
-                      Set once per vendor by Admin. Automatically applies across all Fast Food items belonging to this seller. Sellers cannot change this value.
-                    </p>
-                  </div>
-                )}
               </div>
             )}
 
-            {/* Role & Permissions Tab */}
-            {activeTab === 'role' && (
-              <div>
-                <div className="mb-6">
-                  <label className="block text-sm font-bold text-gray-700 mb-3">
-                    Assigned Roles (Multi-select)
-                  </label>
-                  <div className="grid grid-cols-2 md:grid-cols-3 gap-3 bg-white p-4 border border-gray-200 rounded-lg shadow-sm">
-                    {[
-                      { value: 'customer', label: 'Customer', color: 'blue' },
-                      { value: 'marketer', label: 'Marketer', color: 'purple' },
-                      { value: 'seller', label: 'Seller', color: 'green' },
-                      { value: 'delivery_agent', label: 'Delivery Agent', color: 'orange' },
-                      { value: 'service_provider', label: 'Service Provider', color: 'indigo' },
-                      { value: 'ops_manager', label: 'Ops Manager', color: 'red' },
-                      { value: 'logistics_manager', label: 'Logistics Manager', color: 'yellow' },
-                      { value: 'finance_manager', label: 'Finance Manager', color: 'emerald' },
-                      { value: 'admin', label: 'Admin', color: 'gray' },
-                      { value: 'super_admin', label: 'Super Admin', color: 'black' }
-                    ].map((roleOption) => (
-                      <label
-                        key={roleOption.value}
-                        className={`flex items-center p-2 rounded-md border cursor-pointer transition-all ${formData.roles.includes(roleOption.value)
-                          ? `border-${roleOption.color}-500 bg-${roleOption.color}-50 ring-1 ring-${roleOption.color}-500`
-                          : 'border-gray-200 hover:bg-gray-50'
-                          }`}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={formData.roles.includes(roleOption.value) || roleOption.value === 'customer'}
-                          onChange={() => roleOption.value !== 'customer' && handleRoleCheckboxChange(roleOption.value)}
-                          disabled={roleOption.value === 'customer'}
-                          className={`rounded border-gray-300 text-${roleOption.color}-600 focus:ring-${roleOption.color}-500 mr-3 h-4 w-4 ${roleOption.value === 'customer' ? 'opacity-50 cursor-not-allowed' : ''}`}
-                        />
-                        <span className={`text-sm font-medium ${formData.roles.includes(roleOption.value) || roleOption.value === 'customer' ? `text-${roleOption.color}-700` : 'text-gray-700'}`}>
-                          {roleOption.label} {roleOption.value === 'customer' && <span className="text-[10px] font-normal text-gray-400">(Mandatory)</span>}
-                        </span>
+                {/* Role & Permissions Tab */}
+                {activeTab === 'role' && (
+                  <div>
+                    <div className="mb-6">
+                      <label className="block text-sm font-bold text-gray-700 mb-3">
+                        Assigned Roles (Multi-select)
                       </label>
-                    ))}
-                  </div>
-                  <p className="mt-2 text-xs text-gray-500 italic">
-                    The user will have access to dashboards for all selected roles simultaneously.
-                  </p>
-                </div>
+                      <div className="grid grid-cols-2 md:grid-cols-3 gap-3 bg-white p-4 border border-gray-200 rounded-lg shadow-sm">
+                        {[
+                          { value: 'customer', label: 'Customer', color: 'blue' },
+                          { value: 'marketer', label: 'Marketer', color: 'purple' },
+                          { value: 'seller', label: 'Seller', color: 'green' },
+                          { value: 'delivery_agent', label: 'Delivery Agent', color: 'orange' },
+                          { value: 'service_provider', label: 'Service Provider', color: 'indigo' },
+                          { value: 'ops_manager', label: 'Ops Manager', color: 'red' },
+                          { value: 'logistics_manager', label: 'Logistics Manager', color: 'yellow' },
+                          { value: 'finance_manager', label: 'Finance Manager', color: 'emerald' },
+                          { value: 'admin', label: 'Admin', color: 'gray' },
+                          { value: 'super_admin', label: 'Super Admin', color: 'black' }
+                        ].map((roleOption) => (
+                          <label
+                            key={roleOption.value}
+                            className={`flex items-center p-2 rounded-md border cursor-pointer transition-all ${formData.roles.includes(roleOption.value)
+                              ? `border-${roleOption.color}-500 bg-${roleOption.color}-50 ring-1 ring-${roleOption.color}-500`
+                              : 'border-gray-200 hover:bg-gray-50'
+                              }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={formData.roles.includes(roleOption.value) || roleOption.value === 'customer'}
+                              onChange={() => roleOption.value !== 'customer' && handleRoleCheckboxChange(roleOption.value)}
+                              disabled={roleOption.value === 'customer'}
+                              className={`rounded border-gray-300 text-${roleOption.color}-600 focus:ring-${roleOption.color}-500 mr-3 h-4 w-4 ${roleOption.value === 'customer' ? 'opacity-50 cursor-not-allowed' : ''}`}
+                            />
+                            <span className={`text-sm font-medium ${formData.roles.includes(roleOption.value) || roleOption.value === 'customer' ? `text-${roleOption.color}-700` : 'text-gray-700'}`}>
+                              {roleOption.label} {roleOption.value === 'customer' && <span className="text-[10px] font-normal text-gray-400">(Mandatory)</span>}
+                            </span>
+                          </label>
+                        ))}
+                      </div>
+                      <p className="mt-2 text-xs text-gray-500 italic">
+                        The user will have access to dashboards for all selected roles simultaneously.
+                      </p>
+                    </div>
 
-                <div className="bg-gray-50 p-4 rounded-lg border border-gray-100">
-                  <h4 className="font-semibold text-gray-900 mb-3 flex items-center gap-2">
-                    <FaShieldAlt className="text-blue-500" /> Active Permissions Summary
-                  </h4>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-2 text-sm text-gray-600">
-                    {formData.roles.includes('customer') && (
-                      <div className="flex gap-2"><span>•</span> <span>Browse products, wishlist & profile</span></div>
-                    )}
-                    {formData.roles.includes('service_provider') && (
-                      <div className="flex gap-2"><span>•</span> <span>Manage service listings & bookings</span></div>
-                    )}
-                    {formData.roles.includes('seller') && (
-                      <div className="flex gap-2"><span>•</span> <span>Create products, manage inventory & sales</span></div>
-                    )}
-                    {formData.roles.includes('marketer') && (
-                      <div className="flex gap-2"><span>•</span> <span>Share products & track affiliate commissions</span></div>
-                    )}
-                    {formData.roles.includes('delivery_agent') && (
-                      <div className="flex gap-2"><span>•</span> <span>Accept assignments & update delivery status</span></div>
-                    )}
-                    {formData.roles.includes('admin') && (
-                      <div className="flex gap-2"><span>•</span> <span>User management & content moderation</span></div>
-                    )}
-                    {formData.roles.includes('ops_manager') && (
-                      <div className="flex gap-2"><span>•</span> <span>Operations oversight & staff management</span></div>
-                    )}
-                    {formData.roles.includes('logistics_manager') && (
-                      <div className="flex gap-2"><span>•</span> <span>Logistics coordination & supply chain</span></div>
-                    )}
-                    {formData.roles.includes('finance_manager') && (
-                      <div className="flex gap-2"><span>•</span> <span>Financial oversight & commission payments</span></div>
-                    )}
-                    {formData.roles.includes('super_admin') && (
-                      <div className="flex gap-2"><span className="text-red-600">★</span> <span className="font-bold">Full system access & root configuration</span></div>
-                    )}
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* Status Tab */}
-            {activeTab === 'status' && (
-              <div>
-                <div className="mb-4">
-                  <label htmlFor="status" className="block text-sm font-medium text-gray-700 mb-1">
-                    Account Status
-                  </label>
-                  <select
-                    id="status"
-                    name="status"
-                    value={formData.status}
-                    onChange={handleInputChange}
-                    className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
-                  >
-                    <option value="active">Active</option>
-                    <option value="frozen">Frozen</option>
-                  </select>
-                </div>
-
-                {formData.status === 'frozen' && (
-                  <div className="p-4 bg-red-50 border border-red-200 rounded-lg">
-                    <p className="text-sm text-red-700">
-                      ⚠️ Setting status to frozen will freeze the user and prevent them from accessing the system.
-                    </p>
+                    <div className="bg-gray-50 p-4 rounded-lg border border-gray-100">
+                      <h4 className="font-semibold text-gray-900 mb-3 flex items-center gap-2">
+                        <FaShieldAlt className="text-blue-500" /> Active Permissions Summary
+                      </h4>
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-2 text-sm text-gray-600">
+                        {formData.roles.includes('customer') && (
+                          <div className="flex gap-2"><span>•</span> <span>Browse products, wishlist & profile</span></div>
+                        )}
+                        {formData.roles.includes('service_provider') && (
+                          <div className="flex gap-2"><span>•</span> <span>Manage service listings & bookings</span></div>
+                        )}
+                        {formData.roles.includes('seller') && (
+                          <div className="flex gap-2"><span>•</span> <span>Create products, manage inventory & sales</span></div>
+                        )}
+                        {formData.roles.includes('marketer') && (
+                          <div className="flex gap-2"><span>•</span> <span>Share products & track affiliate commissions</span></div>
+                        )}
+                        {formData.roles.includes('delivery_agent') && (
+                          <div className="flex gap-2"><span>•</span> <span>Accept assignments & update delivery status</span></div>
+                        )}
+                        {formData.roles.includes('admin') && (
+                          <div className="flex gap-2"><span>•</span> <span>User management & content moderation</span></div>
+                        )}
+                        {formData.roles.includes('ops_manager') && (
+                          <div className="flex gap-2"><span>•</span> <span>Operations oversight & staff management</span></div>
+                        )}
+                        {formData.roles.includes('logistics_manager') && (
+                          <div className="flex gap-2"><span>•</span> <span>Logistics coordination & supply chain</span></div>
+                        )}
+                        {formData.roles.includes('finance_manager') && (
+                          <div className="flex gap-2"><span>•</span> <span>Financial oversight & commission payments</span></div>
+                        )}
+                        {formData.roles.includes('super_admin') && (
+                          <div className="flex gap-2"><span className="text-red-600">★</span> <span className="font-bold">Full system access & root configuration</span></div>
+                        )}
+                      </div>
+                    </div>
                   </div>
                 )}
 
-                <div className="mt-4 p-4 bg-gray-50 rounded-lg">
-                  <h4 className="font-medium text-gray-900 mb-2">Current Status Info</h4>
-                  <div className="text-sm text-gray-600">
-                    <p>Status: <span className={formData.status === 'active' ? 'text-green-600' : 'text-red-600'}>
-                      {formData.status === 'active' ? 'Active' : 'Frozen'}
-                    </span></p>
-                    <p>Last Login: {user.lastLogin ? new Date(user.lastLogin).toLocaleString() : 'Never'}</p>
-                    <p>Account Created: {user.createdAt ? new Date(user.createdAt).toLocaleDateString() : 'Unknown'}</p>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* Verification Tab */}
-            {activeTab === 'verification' && (
-              <div className="space-y-4">
-                <div className="flex items-center justify-between p-4 border border-gray-200 rounded-lg">
+                {/* Status Tab */}
+                {activeTab === 'status' && (
                   <div>
-                    <h4 className="font-medium text-gray-900">Email Verification</h4>
-                    <p className="text-sm text-gray-600">User's email address verification status</p>
-                  </div>
-                  <label className="flex items-center">
-                    <input
-                      type="checkbox"
-                      name="emailVerified"
-                      checked={formData.emailVerified}
-                      onChange={handleInputChange}
-                      className="rounded border-gray-300 text-blue-600 focus:ring-blue-500"
-                    />
-                    <span className="ml-2 text-sm text-gray-700">Verified</span>
-                  </label>
-                </div>
+                    <div className="mb-4">
+                      <label htmlFor="status" className="block text-sm font-medium text-gray-700 mb-1">
+                        Account Status
+                      </label>
+                      <select
+                        id="status"
+                        name="status"
+                        value={formData.status}
+                        onChange={handleInputChange}
+                        className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                      >
+                        <option value="active">Active</option>
+                        <option value="frozen">Frozen</option>
+                      </select>
+                    </div>
 
-                <div className="flex items-center justify-between p-4 border border-gray-200 rounded-lg">
-                  <div>
-                    <h4 className="font-medium text-gray-900">Phone Verification</h4>
-                    <p className="text-sm text-gray-600">User's phone number verification status</p>
-                  </div>
-                  <label className="flex items-center">
-                    <input
-                      type="checkbox"
-                      name="phoneVerified"
-                      checked={formData.phoneVerified}
-                      onChange={handleInputChange}
-                      className="rounded border-gray-300 text-blue-600 focus:ring-blue-500"
-                    />
-                    <span className="ml-2 text-sm text-gray-700">Verified</span>
-                  </label>
-                </div>
-
-                <div className="p-4 bg-blue-50 border border-blue-200 rounded-lg">
-                  <h4 className="font-medium text-blue-900 mb-2">Verification Actions</h4>
-                  <div className="flex gap-2">
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        try {
-                          await adminApi.updateUserVerification(user.id, {
-                            sendVerificationEmail: true
-                          });
-                          setSuccess('Verification email sent successfully!');
-                        } catch (err) {
-                          setError('Failed to send verification email');
-                        }
-                      }}
-                      className="px-3 py-1 bg-blue-600 text-white rounded text-sm hover:bg-blue-700"
-                    >
-                      Send Email Verification
-                    </button>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        try {
-                          await adminApi.updateUserVerification(user.id, {
-                            sendVerificationSms: true
-                          });
-                          setSuccess('Verification SMS sent successfully!');
-                        } catch (err) {
-                          setError('Failed to send verification SMS');
-                        }
-                      }}
-                      className="px-3 py-1 bg-green-600 text-white rounded text-sm hover:bg-green-700"
-                    >
-                      Send SMS Verification
-                    </button>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* Access Control Tab */}
-            {activeTab === 'access' && (
-              <div className="space-y-4">
-                <p className="text-sm text-gray-600 mb-4">
-                  Control user access to different platform features and sections.
-                </p>
-
-                <div className="space-y-3">
-                  {Object.entries({
-                    marketplace: 'Marketplace Access',
-                    sellerPortal: 'Seller Portal',
-                    marketingTools: 'Marketing Tools',
-                    commissionAccess: 'Commission Access',
-                    adminPanel: 'Admin Panel'
-                  }).map(([key, label]) => (
-                    <div key={key} className="flex items-center justify-between p-3 border border-gray-200 rounded-lg">
-                      <div>
-                        <h5 className="font-medium text-gray-900">{label}</h5>
-                        <p className="text-sm text-gray-600">
-                          {key === 'marketplace' && 'Can browse and purchase products'}
-                          {key === 'sellerPortal' && 'Can manage products and sales'}
-                          {key === 'marketingTools' && 'Can share products and use marketing tools'}
-                          {key === 'commissionAccess' && 'Can view earnings and commissions'}
-                          {key === 'adminPanel' && 'Can access administrative features'}
+                    {formData.status === 'frozen' && (
+                      <div className="p-4 bg-red-50 border border-red-200 rounded-lg">
+                        <p className="text-sm text-red-700">
+                          ⚠️ Setting status to frozen will freeze the user and prevent them from accessing the system.
                         </p>
+                      </div>
+                    )}
+
+                    <div className="mt-4 p-4 bg-gray-50 rounded-lg">
+                      <h4 className="font-medium text-gray-900 mb-2">Current Status Info</h4>
+                      <div className="text-sm text-gray-600">
+                        <p>Status: <span className={formData.status === 'active' ? 'text-green-600' : 'text-red-600'}>
+                          {formData.status === 'active' ? 'Active' : 'Frozen'}
+                        </span></p>
+                        <p>Last Login: {user.lastLogin ? new Date(user.lastLogin).toLocaleString() : 'Never'}</p>
+                        <p>Account Created: {user.createdAt ? new Date(user.createdAt).toLocaleDateString() : 'Unknown'}</p>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* Verification Tab */}
+                {activeTab === 'verification' && (
+                  <div className="space-y-4">
+                    <div className="flex items-center justify-between p-4 border border-gray-200 rounded-lg">
+                      <div>
+                        <h4 className="font-medium text-gray-900">Email Verification</h4>
+                        <p className="text-sm text-gray-600">User's email address verification status</p>
                       </div>
                       <label className="flex items-center">
                         <input
                           type="checkbox"
-                          checked={formData.accessRestrictions[key]}
-                          onChange={() => handleAccessRestrictionChange(key)}
+                          name="emailVerified"
+                          checked={formData.emailVerified}
+                          onChange={handleInputChange}
                           className="rounded border-gray-300 text-blue-600 focus:ring-blue-500"
                         />
-                        <span className="ml-2 text-sm text-gray-700">
-                          {formData.accessRestrictions[key] ? 'Allowed' : 'Restricted'}
-                        </span>
+                        <span className="ml-2 text-sm text-gray-700">Verified</span>
                       </label>
                     </div>
-                  ))}
-                </div>
-              </div>
-            )}
 
-            {/* Actions */}
-            <div className="flex justify-end space-x-3 pt-6 border-t border-gray-200">
-              <button
-                type="button"
-                onClick={onClose}
-                className="px-4 py-2 border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-50 transition-colors"
-                disabled={loading}
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={loading}
-                className="px-6 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:opacity-50 flex items-center gap-2 transition-colors"
-              >
-                {loading ? (
-                  <>
-                    <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-white"></div>
-                    Updating...
-                  </>
-                ) : (
-                  <>
-                    <FaSave className="w-4 h-4" />
-                    Update User
-                  </>
+                    <div className="flex items-center justify-between p-4 border border-gray-200 rounded-lg">
+                      <div>
+                        <h4 className="font-medium text-gray-900">Phone Verification</h4>
+                        <p className="text-sm text-gray-600">User's phone number verification status</p>
+                      </div>
+                      <label className="flex items-center">
+                        <input
+                          type="checkbox"
+                          name="phoneVerified"
+                          checked={formData.phoneVerified}
+                          onChange={handleInputChange}
+                          className="rounded border-gray-300 text-blue-600 focus:ring-blue-500"
+                        />
+                        <span className="ml-2 text-sm text-gray-700">Verified</span>
+                      </label>
+                    </div>
+
+                    <div className="p-4 bg-blue-50 border border-blue-200 rounded-lg">
+                      <h4 className="font-medium text-blue-900 mb-2">Verification Actions</h4>
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              await adminApi.updateUserVerification(user.id, {
+                                sendVerificationEmail: true
+                              });
+                              setSuccess('Verification email sent successfully!');
+                            } catch (err) {
+                              setError('Failed to send verification email');
+                            }
+                          }}
+                          className="px-3 py-1 bg-blue-600 text-white rounded text-sm hover:bg-blue-700"
+                        >
+                          Send Email Verification
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              await adminApi.updateUserVerification(user.id, {
+                                sendVerificationSms: true
+                              });
+                              setSuccess('Verification SMS sent successfully!');
+                            } catch (err) {
+                              setError('Failed to send verification SMS');
+                            }
+                          }}
+                          className="px-3 py-1 bg-green-600 text-white rounded text-sm hover:bg-green-700"
+                        >
+                          Send SMS Verification
+                        </button>
+                      </div>
+                    </div>
+                  </div>
                 )}
-              </button>
-            </div>
-          </form>
+
+                {/* Access Control Tab */}
+                {activeTab === 'access' && (
+                  <div className="space-y-4">
+                    <p className="text-sm text-gray-600 mb-4">
+                      Control user access to different platform features and sections.
+                    </p>
+
+                    <div className="space-y-3">
+                      {Object.entries({
+                        marketplace: 'Marketplace Access',
+                        sellerPortal: 'Seller Portal',
+                        marketingTools: 'Marketing Tools',
+                        commissionAccess: 'Commission Access',
+                        adminPanel: 'Admin Panel'
+                      }).map(([key, label]) => (
+                        <div key={key} className="flex items-center justify-between p-3 border border-gray-200 rounded-lg">
+                          <div>
+                            <h5 className="font-medium text-gray-900">{label}</h5>
+                            <p className="text-sm text-gray-600">
+                              {key === 'marketplace' && 'Can browse and purchase products'}
+                              {key === 'sellerPortal' && 'Can manage products and sales'}
+                              {key === 'marketingTools' && 'Can share products and use marketing tools'}
+                              {key === 'commissionAccess' && 'Can view earnings and commissions'}
+                              {key === 'adminPanel' && 'Can access administrative features'}
+                            </p>
+                          </div>
+                          <label className="flex items-center">
+                            <input
+                              type="checkbox"
+                              checked={formData.accessRestrictions[key]}
+                              onChange={() => handleAccessRestrictionChange(key)}
+                              className="rounded border-gray-300 text-blue-600 focus:ring-blue-500"
+                            />
+                            <span className="ml-2 text-sm text-gray-700">
+                              {formData.accessRestrictions[key] ? 'Allowed' : 'Restricted'}
+                            </span>
+                          </label>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Actions */}
+                <div className="flex justify-end space-x-3 pt-6 border-t border-gray-200">
+                  <button
+                    type="button"
+                    onClick={onClose}
+                    className="px-4 py-2 border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-50 transition-colors"
+                    disabled={loading}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={loading}
+                    className="px-6 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:opacity-50 flex items-center gap-2 transition-colors"
+                  >
+                    {loading ? (
+                      <>
+                        <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-white"></div>
+                        Updating...
+                      </>
+                    ) : (
+                      <>
+                        <FaSave className="w-4 h-4" />
+                        Update User
+                      </>
+                    )}
+                  </button>
+                </div>
+              </form>
         </div>
       </div>
     </div>

@@ -397,7 +397,7 @@ const updateProfile = async (req, res, next) => {
   const userId = req.user.id;
   const {
     name, phone, username, county, town, estate, houseNumber, additionalPhone, bio, gender, dateOfBirth, profileVisibility,
-    businessName, businessAddress, businessCounty, businessTown, businessLandmark, businessPhone,
+    businessName, businessNames, businessAddress, businessCounty, businessTown, businessLandmark, businessPhone,
     businessLat, businessLng,
     // Seller preferences
     sellsProducts, sellsFastFood, offersServices
@@ -485,6 +485,16 @@ const updateProfile = async (req, res, next) => {
     // Update business fields
     let businessLocationChanged = false;
     if (businessName !== undefined) user.businessName = (businessName && String(businessName).trim()) || null;
+
+    // Update structured business names (kitchen / store / service)
+    if (businessNames !== undefined && businessNames !== null && typeof businessNames === 'object') {
+      const existing = (user.businessNames && typeof user.businessNames === 'object') ? user.businessNames : {};
+      const merged = { ...existing };
+      if (businessNames.kitchen !== undefined) merged.kitchen = (businessNames.kitchen && String(businessNames.kitchen).trim()) || null;
+      if (businessNames.store !== undefined) merged.store = (businessNames.store && String(businessNames.store).trim()) || null;
+      if (businessNames.service !== undefined) merged.service = (businessNames.service && String(businessNames.service).trim()) || null;
+      user.businessNames = merged;
+    }
     if (businessAddress !== undefined) {
       const newAddress = (businessAddress && String(businessAddress).trim()) || null;
       if (user.businessAddress !== newAddress) {

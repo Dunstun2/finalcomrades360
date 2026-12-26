@@ -995,7 +995,7 @@ const Products = () => {
                       </div>
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
-                      <div className="font-medium text-gray-700">{product.seller?.businessName || product.seller?.name || 'Unknown'}</div>
+                      <div className="font-medium text-gray-700">{product.seller?.businessNames?.store || product.seller?.businessName || product.seller?.name || 'Unknown'}</div>
                       <div className="text-[10px] text-gray-400">{product.seller?.email}</div>
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">

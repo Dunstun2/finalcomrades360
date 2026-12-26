@@ -11,7 +11,7 @@ const API_BASE = import.meta.env.VITE_API_URL || '/api';
 const isAdminUser = () => {
   try {
     const adminRoles = ['admin', 'super_admin', 'superadmin'];
-    
+
     // 1. Check stored user object in localStorage
     const stored = localStorage.getItem('user');
     if (stored) {
@@ -522,7 +522,7 @@ export const adminApi = {
   adminDirectCreateUser: (userData) => api.post('/users/admin/create', userData),
   adminSearchUserForVerify: (data) => api.post('/users/admin/force-verify/search', data),
   adminForceVerify: (data) => api.post('/users/admin/force-verify', data),
-  
+
   // Admin Tools
   adminForceResetPassword: (userId) => api.post(`/admin-tools/users/force-reset-password`, { userId }),
   adminMergeAccounts: (data) => api.post(`/admin-tools/users/merge-accounts`, data),
@@ -566,6 +566,7 @@ export const adminApi = {
   reactivateMarketer: (userId) => api.post(`/admin/users/${userId}/roles/reactivate`, { role: 'marketer' }),
   suspendSeller: (userId, data) => api.post(`/admin/users/${userId}/roles/suspend`, { ...data, role: 'seller' }),
   reactivateSeller: (userId) => api.post(`/admin/users/${userId}/roles/reactivate`, { role: 'seller' }),
+  updateVendorFastFoodFees: (userId, data) => api.patch(`/admin/sellers/${userId}/fastfood-fees`, data),
   suspendDeliveryAgent: (userId, data) => api.post(`/admin/users/${userId}/roles/suspend`, { ...data, role: 'delivery_agent' }),
   reactivateDeliveryAgent: (userId) => api.post(`/admin/users/${userId}/roles/reactivate`, { role: 'delivery_agent' }),
 
@@ -627,7 +628,7 @@ export const adminApi = {
   getRevenueAnalytics: () => api.get('/analytics/revenue'),
   getPlatformWalletDetails: () => api.get('/finance/platform-wallet'),
   withdrawPlatformFunds: (data) => api.post('/finance/platform-wallet/withdraw', data),
-  
+
   // Orders & Products
   getAllOrders: (params = {}) => api.get('/orders', { params }),
   getAllProducts: (params = {}) => api.get('/products/admin/all', { params }),
