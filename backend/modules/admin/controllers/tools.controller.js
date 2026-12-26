@@ -232,6 +232,19 @@ exports.impersonateUser = async (req, res) => {
     const user = await User.findByPk(userId);
     if (!user) return res.status(404).json({ message: 'User not found' });
 
+    // Protect against impersonating a superadmin
+    const userRoles = Array.isArray(user.roles) ? user.roles : [user.role];
+    if (user.role === 'superadmin' || userRoles.includes('superadmin') || userRoles.includes('super_admin')) {
+      return res.status(403).json({ message: 'Superadmin accounts cannot be impersonated.' });
+    }
+
+    // Determine target redirect workspace based on user roles
+    let defaultPath = '/customer';
+    if (userRoles.includes('seller')) defaultPath = '/seller';
+    else if (userRoles.includes('delivery_agent')) defaultPath = '/delivery';
+    else if (userRoles.includes('marketer')) defaultPath = '/marketing';
+    else if (userRoles.includes('service_provider')) defaultPath = '/dashboard/service-provider';
+
     // Generate JWT token for this user
     const jwt = require('jsonwebtoken');
     const secret = process.env.JWT_SECRET || 'your-secret-key';
@@ -240,6 +253,8 @@ exports.impersonateUser = async (req, res) => {
       id: user.id,
       userType: 'regular',
       role: user.role,
+      roles: userRoles,
+      activeRole: user.activeRole || user.role,
       tokenVersion: user.tokenVersion,
       impersonatedBy: req.user.id // Track who is impersonating
     };
@@ -254,7 +269,7 @@ exports.impersonateUser = async (req, res) => {
       targetType: 'User',
       targetId: user.id,
       targetName: user.email || user.phone || user.name,
-      details: { message: `Admin started impersonating user #${user.id}` },
+      details: { message: `Admin started impersonating user #${user.id} (${user.name || user.email})` },
       ip: req.ip,
       userAgent: req.headers['user-agent']
     });
@@ -262,11 +277,15 @@ exports.impersonateUser = async (req, res) => {
     res.json({ 
         message: 'Impersonation started successfully.', 
         token, 
+        defaultPath,
         user: {
             id: user.id,
             name: user.name,
             email: user.email,
-            role: user.role
+            role: user.role,
+            roles: userRoles,
+            activeRole: user.activeRole || user.role,
+            defaultPath
         } 
     });
   } catch (error) {

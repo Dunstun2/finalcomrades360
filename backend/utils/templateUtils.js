@@ -69,4 +69,52 @@ async function getEnabledChannels(templateKey) {
     }
 }
 
-module.exports = { getDynamicMessage, getEnabledChannels };
+/**
+ * Strip WhatsApp-specific markdown (*bold*, _italic_, ~strikethrough~, ```code```)
+ * for non-WhatsApp channels (Email, SMS, In-App) while preserving URLs,
+ * bullet lists ("* Item"), math expressions, and snake_case identifiers.
+ */
+function stripWhatsAppFormatting(text) {
+    if (typeof text !== 'string' || !text) return text;
+
+    // Leave HTML emails untouched
+    if (/^\s*<(?:!doctype|html|div|table|p|span|h[1-6]|body)\b/i.test(text)) {
+        return text;
+    }
+
+    // Protect URLs from formatting transformations
+    const urls = [];
+    let cleaned = text.replace(/https?:\/\/\S+/gi, (match) => {
+        const idx = urls.length;
+        urls.push(match);
+        return `__URL_PLACEHOLDER_${idx}__`;
+    });
+
+    // Strip WhatsApp bold (*text* or **text**), preserving bullet points ("* item")
+    cleaned = cleaned.replace(
+        /(^|[\s(>\[{"'‘“—–\-:,;])\*{1,2}(\S(?:[^\n*]*?\S)?)\*{1,2}(?=$|[\s)<\]}"'’”.,!?;:—–\-])/gm,
+        '$1$2'
+    );
+
+    // Strip WhatsApp italic (_text_), preserving snake_case identifiers
+    cleaned = cleaned.replace(
+        /(^|[\s(>\[{"'‘“—–\-:,;])_(\S(?:[^\n_]*?\S)?)_(?=$|[\s)<\]}"'’”.,!?;:—–\-])/gm,
+        '$1$2'
+    );
+
+    // Strip WhatsApp strikethrough (~text~)
+    cleaned = cleaned.replace(
+        /(^|[\s(>\[{"'‘“—–\-:,;])~(\S(?:[^\n~]*?\S)?)~(?=$|[\s)<\]}"'’”.,!?;:—–\-])/gm,
+        '$1$2'
+    );
+
+    // Strip WhatsApp triple-backtick code blocks (```text```)
+    cleaned = cleaned.replace(/```([\s\S]*?)```/g, '$1');
+
+    // Restore protected URLs
+    cleaned = cleaned.replace(/__URL_PLACEHOLDER_(\d+)__/g, (_, idx) => urls[Number(idx)] || '');
+
+    return cleaned;
+}
+
+module.exports = { getDynamicMessage, getEnabledChannels, stripWhatsAppFormatting };

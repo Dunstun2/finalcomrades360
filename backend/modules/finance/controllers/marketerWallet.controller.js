@@ -1,14 +1,13 @@
 const { Wallet, Transaction } = require('../../../database/models.registry');
+const { getUserRoleBalances } = require('../../../utils/walletHelpers');
 
 const getMarketerWallet = async (req, res) => {
     try {
         const userId = req.user.id;
 
-        // Get or create wallet
-        let wallet = await Wallet.findOne({ where: { userId } });
-        if (!wallet) {
-            wallet = await Wallet.create({ userId, balance: 0, pendingBalance: 0, successBalance: 0 });
-        }
+        // Get isolated role balances to avoid cross-role contamination
+        const roleData = await getUserRoleBalances(userId);
+        const marketerSummary = roleData.roles['marketer'] || { withdrawable: 0, pending: 0, success: 0, credited: 0, debited: 0 };
 
         // Get transactions
         const transactions = await Transaction.findAll({
@@ -28,9 +27,12 @@ const getMarketerWallet = async (req, res) => {
         } catch (e) { /* use default */ }
 
         res.json({
-            balance: wallet.balance || 0,
-            pendingBalance: wallet.pendingBalance || 0,
-            successBalance: wallet.successBalance || 0,
+            balance: marketerSummary.withdrawable,
+            pendingBalance: marketerSummary.pending,
+            successBalance: marketerSummary.success,
+            totalEarned: marketerSummary.credited,
+            totalWithdrawn: marketerSummary.debited,
+            totalAccountBalance: roleData.totalSpendableBalance,
             minPayout,
             transactions: transactions.map(tx => ({
                 id: tx.id,

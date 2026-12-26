@@ -19,13 +19,16 @@ async function checkSchemaDifferences() {
     const [existingTables] = await sequelize.query("SHOW TABLES");
     const existingTableNames = existingTables.map(t => Object.values(t)[0]);
     
-    // Get all models
-    const modelNames = Object.keys(models).filter(key => 
-      models[key] && 
-      typeof models[key] === 'object' && 
-      models[key].tableName &&
-      !['sequelize', 'Sequelize', 'Op'].includes(key)
-    );
+    // Get all models (Sequelize v6 models are ES6 classes -> typeof === 'function')
+    const seenTables = new Set();
+    const modelNames = Object.keys(models).filter(key => {
+      const m = models[key];
+      if (!m || !['function', 'object'].includes(typeof m) || !m.tableName || !m.rawAttributes) return false;
+      if (['sequelize', 'Sequelize', 'Op'].includes(key)) return false;
+      if (seenTables.has(m.tableName)) return false;
+      seenTables.add(m.tableName);
+      return true;
+    });
     
     console.log('='.repeat(80));
     console.log('SCHEMA COMPARISON REPORT');
@@ -56,7 +59,7 @@ async function checkSchemaDifferences() {
         totalDifferences++;
       } else {
         // Compare columns
-        const [dbColumns] = await sequelize.query(`DESCRIBE ${tableName}`);
+        const [dbColumns] = await sequelize.query(`DESCRIBE \`${tableName}\``);
         const dbColumnNames = dbColumns.map(c => c.Field);
         
         // Get model attributes

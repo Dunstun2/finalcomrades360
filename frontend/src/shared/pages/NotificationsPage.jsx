@@ -1,11 +1,11 @@
 import React, { useEffect, useState, useMemo } from 'react';
-import { 
-    FaBell, 
-    FaCheckCircle, 
-    FaInfoCircle, 
-    FaExclamationTriangle, 
-    FaTimesCircle, 
-    FaTrash, 
+import {
+    FaBell,
+    FaCheckCircle,
+    FaInfoCircle,
+    FaExclamationTriangle,
+    FaTimesCircle,
+    FaTrash,
     FaCheckDouble,
     FaClock,
     FaFilter
@@ -18,7 +18,7 @@ const NotificationsPage = () => {
     const [notifications, setNotifications] = useState([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState('');
-    const [filter, setFilter] = useState('all'); // all, unread, read
+    const [filter, setFilter] = useState('all'); // all, unread, read, wallet
     const [processing, setProcessing] = useState(null); // ID of notification being marked as read
 
     const loadNotifications = async () => {
@@ -30,7 +30,7 @@ const NotificationsPage = () => {
         } catch (err) {
             const data = err.response?.data
             let msg = data?.message || data?.error || 'Failed to load notifications. Please try again.'
-            
+
             if (data?.details?.fields) {
                 msg = `Server validation failed: ${data.details.fields.join(', ')}`
             }
@@ -68,7 +68,7 @@ const NotificationsPage = () => {
             // However, sequentially is safer for consistency. 
             // Better: update UI optimistically and fire requests.
             setNotifications(prev => prev.map(n => ({ ...n, read: true })));
-            
+
             await Promise.all(unreadIds.map(id => api.patch(`/notifications/${id}/read`)));
         } catch (err) {
             console.error('[NotificationsPage] Mark all read error:', err);
@@ -82,6 +82,21 @@ const NotificationsPage = () => {
     const filteredNotifications = useMemo(() => {
         if (filter === 'unread') return notifications.filter(n => !n.read);
         if (filter === 'read') return notifications.filter(n => n.read);
+        if (filter === 'wallet') {
+            return notifications.filter(n => {
+                const t = (n.title || '').toLowerCase();
+                return (
+                    t.includes('deposit') ||
+                    t.includes('withdrawal') ||
+                    t.includes('withdraw') ||
+                    t.includes('payout') ||
+                    t.includes('wallet') ||
+                    t.includes('credited') ||
+                    t.includes('top-up') ||
+                    t.includes('topup')
+                );
+            });
+        }
         return notifications;
     }, [notifications, filter]);
 
@@ -100,7 +115,7 @@ const NotificationsPage = () => {
 
     const getTypeStyles = (type, isRead) => {
         if (isRead) return 'bg-white border-gray-100 opacity-75';
-        
+
         switch (type) {
             case 'success': return 'bg-emerald-50/50 border-emerald-100 shadow-sm shadow-emerald-50';
             case 'warning': return 'bg-amber-50/50 border-amber-100 shadow-sm shadow-amber-50';
@@ -155,18 +170,22 @@ const NotificationsPage = () => {
             </div>
 
             {/* Filter Tabs */}
-            <div className="flex gap-2 mb-6 p-1 bg-gray-100 rounded-xl w-fit">
-                {['all', 'unread', 'read'].map((f) => (
+            <div className="flex gap-2 mb-6 p-1 bg-gray-100 rounded-xl w-fit flex-wrap">
+                {[
+                    { key: 'all', label: 'All' },
+                    { key: 'unread', label: 'Unread' },
+                    { key: 'wallet', label: '💰 Wallet' },
+                    { key: 'read', label: 'Read' },
+                ].map(({ key, label }) => (
                     <button
-                        key={f}
-                        onClick={() => setFilter(f)}
-                        className={`px-4 py-1.5 rounded-lg text-xs font-black uppercase tracking-wider transition-all ${
-                            filter === f 
-                                ? 'bg-white text-blue-600 shadow-sm' 
-                                : 'text-gray-500 hover:text-gray-700'
-                        }`}
+                        key={key}
+                        onClick={() => setFilter(key)}
+                        className={`px-4 py-1.5 rounded-lg text-xs font-black uppercase tracking-wider transition-all ${filter === key
+                            ? 'bg-white text-blue-600 shadow-sm'
+                            : 'text-gray-500 hover:text-gray-700'
+                            }`}
                     >
-                        {f}
+                        {label}
                     </button>
                 ))}
             </div>
@@ -213,7 +232,7 @@ const NotificationsPage = () => {
                                     {processing === n.id ? '...' : 'Read'}
                                 </button>
                             )}
-                            
+
                             {n.read && (
                                 <div className="text-emerald-500 opacity-50">
                                     <FaCheckCircle size={14} />
@@ -228,12 +247,14 @@ const NotificationsPage = () => {
                         </div>
                         <h3 className="text-lg font-black text-gray-900 mb-1">All Clear!</h3>
                         <p className="text-sm text-gray-500 font-medium">
-                            {filter === 'unread' 
-                                ? "You've read all your notifications." 
-                                : "No alerts to display at the moment."}
+                            {filter === 'unread'
+                                ? "You've read all your notifications."
+                                : filter === 'wallet'
+                                    ? "No deposit or withdrawal notifications yet."
+                                    : "No alerts to display at the moment."}
                         </p>
                         {filter !== 'all' && (
-                            <button 
+                            <button
                                 onClick={() => setFilter('all')}
                                 className="mt-4 text-blue-600 font-bold text-xs uppercase tracking-widest hover:underline"
                             >

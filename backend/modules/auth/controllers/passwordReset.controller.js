@@ -1,9 +1,9 @@
 const bcrypt = require('bcryptjs');
 const { Op } = require('sequelize');
-const { User, PasswordReset, PlatformConfig } = require('../../../database/models.registry');
+const { User, PasswordReset, PlatformConfig, FastFoodWorker } = require('../../../database/models.registry');
 const { sendEmail } = require('../../../utils/mailer');
 const { sendMessage } = require('../../../utils/messageService');
-const { isValidEmail, normalizeKenyanPhone } = require('../../../middleware/validators');
+const { isValidEmail, normalizeKenyanPhone, getKenyanPhoneVariants } = require('../../../middleware/validators');
 const { getDynamicMessage, getEnabledChannels } = require('../../../utils/templateUtils');
 const { mirrorOtpToSocket } = require('../../../utils/otpUtils');
 
@@ -43,28 +43,41 @@ const requestPasswordReset = async (req, res) => {
     }
 
     const looksLikeEmail = isValidEmail(rawIdentifier);
-    const normalizedPhone = looksLikeEmail ? null : normalizeKenyanPhone(rawIdentifier);
+    let user = null;
 
-    const lookupWhere = looksLikeEmail
-      ? { email: rawIdentifier }
-      : (normalizedPhone ? { phone: normalizedPhone } : { email: rawIdentifier });
-
-    const user = await User.findOne({ where: lookupWhere })
+    if (looksLikeEmail) {
+      const normalizedEmail = rawIdentifier.toLowerCase();
+      user = await User.findOne({ where: { email: normalizedEmail } });
+    } else {
+      const phoneVariants = getKenyanPhoneVariants(rawIdentifier);
+      if (phoneVariants.length > 0) {
+        user = await User.findOne({ where: { phone: { [Op.in]: phoneVariants } } });
+        if (!user) {
+          const worker = await FastFoodWorker.findOne({ where: { phone: { [Op.in]: phoneVariants } } });
+          if (worker && worker.userId) {
+            user = await User.findByPk(worker.userId);
+          }
+        }
+      }
+      if (!user) {
+        user = await User.findOne({ where: { email: rawIdentifier.toLowerCase() } });
+      }
+    }
     // To prevent user enumeration, always respond with success, but only create token if user exists
     // Generate 6-digit numeric code
     const token = Math.floor(100000 + Math.random() * 900000).toString()
     const expiryMinutes = 60;
     const expiresAt = new Date(Date.now() + expiryMinutes * 60 * 1000)
-      if (user) {
-        await PasswordReset.update({ used: true }, { where: { userId: user.id, used: false } })
-        await PasswordReset.create({ userId: user.id, token, expiresAt, used: false })
+    if (user) {
+      await PasswordReset.update({ used: true }, { where: { userId: user.id, used: false } })
+      await PasswordReset.create({ userId: user.id, token, expiresAt, used: false })
 
-        const channels = await getEnabledChannels('passwordReset');
-        const resetMessage = await getDynamicMessage(
-          'passwordReset',
-          `Your Comrades360 password reset code is: ${token}. It expires in ${expiryMinutes} minutes.\n\n@comrades360.shop #${token}`,
-          { otp: token, minutes: expiryMinutes }
-        );
+      const channels = await getEnabledChannels('passwordReset');
+      const resetMessage = await getDynamicMessage(
+        'passwordReset',
+        `Your Comrades360 password reset code is: ${token}. It expires in ${expiryMinutes} minutes.\n\n@comrades360.shop #${token}`,
+        { otp: token, minutes: expiryMinutes }
+      );
 
       if (channels.email !== false && user.email) {
         try {
@@ -91,7 +104,7 @@ const requestPasswordReset = async (req, res) => {
       if (channels.whatsapp === true) {
         await sendToPhoneCandidates(uniqueSmsNumbers, resetMessage, 'whatsapp', user.id);
       }
-      
+
       if (socketId || user.email || user.phone) {
         const { mirrorOtp } = require('../../../utils/otpUtils');
         const contact = user.email || user.phone;

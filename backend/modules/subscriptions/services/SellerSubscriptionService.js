@@ -1,4 +1,4 @@
-const { Product, FastFood, Subscription, Plan, PlanBenefit, Feature, sequelize } = require('../../../database/models.registry');
+const { Product, FastFood, Subscription, Plan, Benefit, Feature, sequelize } = require('../../../database/models.registry');
 const { Op } = require('sequelize');
 const BenefitService = require('./BenefitService');
 const UsageService = require('./UsageService');
@@ -36,7 +36,7 @@ class SellerSubscriptionService {
         model: Plan,
         as: 'plan',
         include: [{
-          model: PlanBenefit,
+          model: Benefit,
           as: 'benefits',
           include: [{ model: Feature, as: 'feature' }]
         }]
@@ -69,7 +69,7 @@ class SellerSubscriptionService {
         model: Plan,
         as: 'plan',
         include: [{
-          model: PlanBenefit,
+          model: Benefit,
           as: 'benefits',
           include: [{ model: Feature, as: 'feature' }]
         }]

@@ -88,11 +88,13 @@ const authLimiter = rateLimit({
   message: { error: 'Too many authentication attempts, please try again in 15 minutes.' },
   validate: { trustProxy: false } // Acknowledge proxy trust to stop validation warnings
 });
-// DIAGNOSTIC LOGGING: Enabled for ALL environments temporarily to debug 404s
-app.use('/api', (req, res, next) => {
-  console.error(`[ROUTE-DIAGNOSTIC] ${req.method} ${req.url} (Path: ${req.path})`);
-  next();
-});
+// DIAGNOSTIC LOGGING: Dev only — remove console.error spam from production
+if (process.env.NODE_ENV !== 'production') {
+  app.use('/api', (req, res, next) => {
+    console.error(`[ROUTE-DIAGNOSTIC] ${req.method} ${req.url} (Path: ${req.path})`);
+    next();
+  });
+}
 
 app.use('/api', globalLimiter); // Apply global rate limit to all API routes
 app.use('/api/auth/login', authLimiter); // Stricter limit on login
@@ -151,6 +153,17 @@ app.use(realtimeSyncMiddleware);
 
 // Import routes
 // Route Initialization Function (Lazy Loaded)
+let routesInitialized = false;
+app.use('/api', (req, res, next) => {
+  if (!routesInitialized) {
+    return res.status(503).json({
+      success: false,
+      message: 'Server is starting up, please retry in a moment.'
+    });
+  }
+  next();
+});
+
 function initializeRoutes(app) {
   console.error('ℹ️ Registering core API routes...');
   app.use('/api/auth', require('./modules/auth/routes'));
@@ -171,6 +184,22 @@ function initializeRoutes(app) {
   app.use('/api/returns', require('./modules/orders/routes/return.routes'));
   app.use('/api/subscriptions', require('./modules/subscriptions/routes'));
   app.use('/api/notifications', require('./modules/platform/routes/notification.routes'));
+  try {
+    const quickActionRoutes = require('./modules/platform/routes/quickAction.routes');
+    app.use('/api/quick-action', quickActionRoutes);
+    console.error('✅ /api/quick-action routes loaded successfully');
+  } catch (err) {
+    console.error('❌ CRITICAL: Failed to load /api/quick-action routes:', err.message);
+  }
+  try {
+    const loyaltyRoutes = require('./modules/loyalty/routes/index');
+    const { adminRouter } = require('./modules/loyalty/routes/index');
+    app.use('/api/loyalty', loyaltyRoutes);
+    app.use('/api/admin/loyalty', adminRouter);
+    console.error('✅ /api/loyalty and /api/admin/loyalty routes loaded successfully');
+  } catch (err) {
+    console.error('❌ CRITICAL: Failed to load loyalty routes:', err.message);
+  }
   app.use('/api/upload', require('./modules/platform/routes/upload.routes'));
   app.use('/api/admin/users', require('./modules/admin/routes/userManagement.routes'));
   app.use('/api/role-applications', require('./modules/users/routes/roleApplications.routes'));
@@ -181,6 +210,7 @@ function initializeRoutes(app) {
   app.use('/api/services', require('./modules/services/routes'));
   app.use('/api/profile', require('./modules/users/routes/profile.routes'));
   app.use('/api/social-media', require('./modules/marketing/routes/socialMedia.routes'));
+  app.use('/api/social-media-accounts', require('./modules/marketing/routes/socialMedia.routes'));
   app.use('/api/contact', require('./modules/platform/routes/contact.routes'));
   app.use('/api/product-inquiries', require('./modules/products/routes/inquiry.routes'));
   app.use('/api/cms', require('./routes/cmsRoutes'));
@@ -199,6 +229,7 @@ function initializeRoutes(app) {
   app.use('/api/search', require('./modules/platform/routes/search.routes'));
   app.use('/api/verification', require('./modules/platform/routes/verification.routes'));
   app.use('/api/wallet', require('./modules/finance/routes/wallet.routes'));
+
   app.use('/api/delivery', require('./modules/delivery/routes'));
   app.use('/api/warehouse', require('./modules/delivery/routes/warehouse.routes'));
   app.use('/api/pickup-station', require('./modules/delivery/routes/pickupStation.routes'));
@@ -208,7 +239,9 @@ function initializeRoutes(app) {
   app.use('/api/finance', require('./modules/finance/routes'));
   app.use('/api/commissions', require('./modules/finance/routes/commission.routes'));
   app.use('/api/promo-codes', require('./modules/finance/routes/promoCode.routes'));
+  app.use('/api/vouchers', require('./modules/vouchers/routes'));
   app.use('/api/payments', require('./modules/finance/routes/payment.routes'));
+  app.use('/api/payment-methods', require('./modules/finance/routes/paymentMethod.routes'));
   app.use('/api/analytics', require('./modules/platform/routes/analytics.routes'));
   app.use('/api/inventory', require('./modules/platform/routes/inventory.routes'));
   app.use('/api/payment-enhancements', require('./modules/finance/routes/paymentEnhancements.routes'));
@@ -224,6 +257,7 @@ function initializeRoutes(app) {
 
   // FINALIZE: Mount catch-all and 404 handlers AFTER all routes are ready
   finalizeMiddleware(app);
+  routesInitialized = true;
 }
 
 // Final Middleware Function (Deferred to stay at end of stack)
@@ -580,6 +614,15 @@ async function startServer() {
             // 2. Initialize Routes (Lazy Loaded to prevent cPanel timeouts)
             initializeRoutes(app);
 
+            // 2.5 Initialize Loyalty Points System
+            try {
+              const loyaltyService = require('./modules/loyalty/services/LoyaltyPointsService');
+              await loyaltyService.initializeConfig();
+              console.error('✅ Loyalty Points System initialized');
+            } catch (loyaltyErr) {
+              console.error('⚠️ Loyalty Points initialization warning:', loyaltyErr.message);
+            }
+
             // 3. Initialize Socket.IO connection handling
             io.on('connection', (socket) => {
               console.log('Client connected:', socket.id);
@@ -660,6 +703,15 @@ async function startServer() {
         const { testConnection } = require('./database/database');
         await testConnection();
         initializeRoutes(app);
+
+        // Initialize Loyalty Points System
+        try {
+          const loyaltyService = require('./modules/loyalty/services/LoyaltyPointsService');
+          await loyaltyService.initializeConfig();
+          console.error('✅ Loyalty Points System initialized (managed)');
+        } catch (loyaltyErr) {
+          console.error('⚠️ Loyalty Points initialization warning:', loyaltyErr.message);
+        }
 
         const cache = require('./scripts/services/cacheService');
         await cache.connect();

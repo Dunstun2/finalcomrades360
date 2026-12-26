@@ -1,9 +1,18 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { useOutletContext } from 'react-router-dom';
 import { FaLink, FaCopy, FaExternalLinkAlt, FaTrash } from 'react-icons/fa';
+import AlertDialog from '@/shared/components/AlertDialog';
 
 export default function SharedLinks() {
   const { sharedLinks = [] } = useOutletContext();
+
+  // AlertDialog state
+  const [alertConfig, setAlertConfig] = useState({
+    isOpen: false,
+    title: '',
+    message: '',
+    type: 'info'
+  });
 
   // Mock data - replace with actual data from your API
   const links = sharedLinks.length > 0 ? sharedLinks : [
@@ -39,9 +48,20 @@ export default function SharedLinks() {
   const copyToClipboard = (text) => {
     navigator.clipboard.writeText(text).then(() => {
       // Show success message
-      alert('Link copied to clipboard!');
+      setAlertConfig({
+        isOpen: true,
+        title: 'Success',
+        message: 'Link copied to clipboard!',
+        type: 'success'
+      });
     }).catch(err => {
       console.error('Failed to copy text: ', err);
+      setAlertConfig({
+        isOpen: true,
+        title: 'Copy Failed',
+        message: 'Failed to copy link. Please try again.',
+        type: 'error'
+      });
     });
   };
 
@@ -61,7 +81,7 @@ export default function SharedLinks() {
         <h3 className="text-lg leading-6 font-medium text-gray-900">My Shared Links</h3>
         <p className="mt-1 max-w-2xl text-sm text-gray-500">Track and manage all your shared product links.</p>
       </div>
-      
+
       <div className="border-t border-gray-200">
         <div className="overflow-x-auto">
           <table className="min-w-full divide-y divide-gray-200">
@@ -146,7 +166,7 @@ export default function SharedLinks() {
           </table>
         </div>
       </div>
-      
+
       {links.length === 0 && (
         <div className="bg-white px-4 py-12 text-center sm:px-6">
           <FaLink className="mx-auto h-12 w-12 text-gray-400" />
@@ -154,6 +174,15 @@ export default function SharedLinks() {
           <p className="mt-1 text-sm text-gray-500">Get started by sharing your first product.</p>
         </div>
       )}
+
+      {/* AlertDialog Component */}
+      <AlertDialog
+        isOpen={alertConfig.isOpen}
+        onClose={() => setAlertConfig(prev => ({ ...prev, isOpen: false }))}
+        title={alertConfig.title}
+        message={alertConfig.message}
+        type={alertConfig.type}
+      />
     </div>
   );
 }

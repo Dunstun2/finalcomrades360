@@ -1,11 +1,13 @@
 const express = require('express');
-const { me, applyRole, verifyRolePhone, adminApproveRole, listPendingRoles, updateProfile, updateAddress, requestAccountDeletion, requestEmailChange, confirmEmailChange, requestPhoneOtp, confirmPhoneOtp, changePassword, adminSetUserRole, getFullProfile, listUsersByRole, getUserById, adminCreateUser, adminSearchUserForVerify, adminForceVerify } = require('../controllers/controller');
+const { me, applyRole, verifyRolePhone, adminApproveRole, listPendingRoles, updateProfile, updateAddress, requestAccountDeletion, requestEmailChange, confirmEmailChange, requestPhoneOtp, confirmPhoneOtp, changePassword, adminSetUserRole, getFullProfile, listUsersByRole, getUserById, adminCreateUser, adminSearchUserForVerify, adminForceVerify, switchRole, searchUsers } = require('../controllers/controller');
 const { getUserWallet } = require('../../finance/controllers/wallet.controller');
-const { auth, adminOnly } = require('../../../middleware/auth');
+const { auth, adminOnly, superAdminOnly } = require('../../../middleware/auth');
 const { uploadProfileImages } = require('../../../config/multer');
 const { compressUploadedImages } = require('../../../utils/imageCompression');
 
 const router = express.Router();
+// NEW: User search endpoint for worker assignment
+router.get('/search', auth, searchUsers);
 router.get('/me', auth, me);
 router.get('/me/full', auth, getFullProfile);
 router.get('/profile', auth, me); // Alias for frontend
@@ -22,6 +24,8 @@ router.post('/me/email-change/confirm', auth, confirmEmailChange);
 router.post('/me/phone-otp/request', auth, requestPhoneOtp);
 router.post('/me/phone-otp/confirm', auth, confirmPhoneOtp);
 router.post('/me/change-password', auth, changePassword);
+// Role switching for superadmins
+router.post('/switch-role', auth, superAdminOnly, switchRole);
 router.post('/roles/apply', applyRole);
 router.post('/roles/verify-phone', verifyRolePhone);
 router.get('/roles/pending', auth, adminOnly, listPendingRoles);

@@ -1,11 +1,13 @@
 const express = require('express');
-const { register, login, stationLogin, me, verifyPassword, sendRegistrationOtp, googleAuth, forceChangePassword } = require('../controllers/controller');
+const { register, login, stationLogin, me, verifyPassword, sendRegistrationOtp, googleAuth, forceChangePassword, verifyCustomerAccount, resendCustomerVerification } = require('../controllers/controller');
 const { auth, optionalAuth } = require('../../../middleware/auth');
 const { validate, schemas } = require('../../../middleware/validation');
 
 const router = express.Router();
 
 router.post('/register', optionalAuth, validate(schemas.register), register);
+router.post('/verify-account', verifyCustomerAccount);
+router.post('/resend-verification', auth, resendCustomerVerification);
 router.post('/login', (req, res, next) => {
     console.log('[authRoutes] Hit /login route');
     next();

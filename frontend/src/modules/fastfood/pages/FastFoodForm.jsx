@@ -278,6 +278,19 @@ const FastFoodForm = ({
   const [galleryPreviews, setGalleryPreviews] = useState([]); // { url, isFile, original }
   const [vendorInfo, setVendorInfo] = useState(null);
 
+  const selectedSellerProfile = isAdmin && formData.vendor
+    ? sellers.find((s) => String(s.id) === String(formData.vendor))
+    : null;
+  const rawSellerProfileFee =
+    selectedSellerProfile?.fastFoodDeliveryFee ??
+    vendorInfo?.fastFoodDeliveryFee ??
+    initialProduct?.vendorDetail?.fastFoodDeliveryFee ??
+    (isSellerContext ? currentUser?.fastFoodDeliveryFee : null);
+  const sellerProfileFee =
+    rawSellerProfileFee !== null && rawSellerProfileFee !== undefined && rawSellerProfileFee !== ''
+      ? Number(rawSellerProfileFee)
+      : null;
+
   // Auto-save integration
   const draftKey = `fastfood_draft_${id || 'new'}`;
 
@@ -291,6 +304,17 @@ const FastFoodForm = ({
 
   const restoreDraft = useCallback((draftData) => {
     if (!draftData) return;
+
+    // Never let an older localStorage draft clobber fresher server data in edit mode
+    if (isEditMode && initialProduct?.updatedAt) {
+      const itemUpdatedMs = new Date(initialProduct.updatedAt).getTime();
+      const draftSavedMs = draftData._lastSaved ? new Date(draftData._lastSaved).getTime() : 0;
+      if (!Number.isNaN(itemUpdatedMs) && draftSavedMs < itemUpdatedMs) {
+        console.log('⏭️ Skipping stale draft older than server record');
+        return;
+      }
+    }
+
     console.log('🍔 Restoring draft data:', draftData);
 
     // Merge draft data with initial structure to ensure new fields act correctly
@@ -309,7 +333,7 @@ const FastFoodForm = ({
       title: "Draft Restored",
       description: "Your previous progress has been restored.",
     });
-  }, [toast]);
+  }, [toast, isEditMode, initialProduct?.updatedAt]);
 
   const { clearDraft, lastSaved } = useAutoSave(
     // Only auto-save if in create mode or edit mode with valid ID, and NOT in view mode
@@ -319,10 +343,12 @@ const FastFoodForm = ({
     { debounceMs: 1000 }
   );
 
-  // Server-side Autosave Effect (Only in Edit Mode)
+  // Server-side Autosave Effect (Only in Edit Mode, and only after hydration + actual user edits)
   // CRITICAL FIX: Use formDataRef.current inside effect, only depend on lastSaved
   useEffect(() => {
     if (!lastSaved || !isEditMode || !id || isViewMode) return;
+    if (!hydratedEditKeyRef.current || !Object.keys(originalData).length) return;
+    if (detectChanges().length === 0) return;
 
     // Check if we have minimum required fields using the ref
     const currentFormData = formDataRef.current;
@@ -335,7 +361,26 @@ const FastFoodForm = ({
 
         // Append all form data using the ref
         Object.keys(currentFormData).forEach(key => {
-          if (key === 'galleryImages' || key === 'newGalleryFiles' || key === 'mainImage') return;
+          if (key === 'galleryImages' || key === 'newGalleryFiles' || key === 'mainImage' || key === '_lastSaved') return;
+          if (key === 'marketingDuration') {
+            const dur = parseInt(currentFormData[key], 10);
+            submitData.append(key, String(dur >= 1 ? dur : 30));
+            return;
+          }
+          if (key === 'readyQuantity') {
+            if (currentFormData.preparationType === 'made_to_order') {
+              submitData.append(key, '');
+            } else if (currentFormData[key] === null || currentFormData[key] === undefined || currentFormData[key] === '') {
+              submitData.append(key, currentFormData.preparationType === 'both' ? '5' : '');
+            } else {
+              submitData.append(key, String(currentFormData[key]));
+            }
+            return;
+          }
+          if (['preparationTimeMinutes'].includes(key) && (!currentFormData[key] || Number(currentFormData[key]) <= 0)) {
+            submitData.append(key, currentFormData.preparationType === 'ready' ? '5' : '20');
+            return;
+          }
           // Handle complex objects
           if (typeof currentFormData[key] === 'object' && currentFormData[key] !== null) {
             if (Array.isArray(currentFormData[key])) {
@@ -589,7 +634,7 @@ const FastFoodForm = ({
           console.log('⚠️ Context has Food category but no subcategories. Fetching via API...');
           try {
             const { default: api } = await import('@/shared/services/api');
-            const res = await api.get(`/categories/${foodCategory.id}/subcategories`);
+            const res = await api.get(`/categories/${mainFoodCategory.id}/subcategories`);
             const subs = Array.isArray(res.data) ? res.data : [];
             console.log('✅ Fetched subcategories via API:', subs.length);
             if (subs.length > 0) {
@@ -642,40 +687,14 @@ const FastFoodForm = ({
     loadFoodSubcategories();
   }, [allCategories, loadFoodSubcategories]);
 
-  // Auto-populate delivery fee when vendor is selected (for Admin listing)
+  // For ready-to-order items, system route fee is used; for made-to-order, admin sets unique fee per item
   useEffect(() => {
-    const fetchSellerDeliveryFee = async () => {
-      const vendorId = formData.vendor || forcedVendorId;
-      if (!vendorId || mode !== 'create') return;
-
-      try {
-        // Fetch fast food items for this vendor to find the delivery fee
-        const response = await api.get(`/fastfood?vendor=${vendorId}&limit=1`);
-        const items = response.data?.data || response.data || [];
-        if (items.length > 0) {
-          const existingItem = items[0];
-          if (existingItem.deliveryFee !== undefined) {
-            setFormData(prev => ({
-              ...prev,
-              deliveryFee: existingItem.deliveryFee,
-              deliveryFeeType: existingItem.deliveryFeeType || 'fixed'
-            }));
-            toast({
-              title: "Delivery Fee Auto-populated",
-              description: `Using the delivery fee of ${existingItem.deliveryFee} set for this seller.`,
-            });
-          }
-        }
-      } catch (error) {
-        console.error('Failed to fetch seller delivery fee:', error);
-      }
-    };
-
-    fetchSellerDeliveryFee();
-  }, [formData.vendor, forcedVendorId, mode, toast]);
+    // Each prepared-on-order fastfood has its unique custom delivery fee
+  }, []);
 
 
   const hasResetNewForm = useRef(false);
+  const hydratedEditKeyRef = useRef(null);
   useEffect(() => {
     console.log('🔄 useEffect [id, isEditMode, isViewMode, foodSubcategories] TRIGGERED:', {
       id, isEditMode, isViewMode,
@@ -683,6 +702,10 @@ const FastFoodForm = ({
       hasInitialProduct: !!initialProduct
     });
     if (isEditMode || isViewMode) {
+      const hydrationKey = `${id || 'none'}:${mode}:${initialProduct?.id || 'none'}`;
+      if (hydratedEditKeyRef.current === hydrationKey) {
+        return;
+      }
       const fetchItem = async () => {
         try {
           // If initialProduct is provided, we still check for vendorDetail
@@ -728,12 +751,22 @@ const FastFoodForm = ({
             name: item.name || '',
             shortDescription: item.shortDescription || '',
             description: item.description || '',
+            vendor: item.vendor || item.vendorId || '',
+            vendorLat: item.vendorLat || '',
+            vendorLng: item.vendorLng || '',
             category: validCategory,
             subcategoryId: validSubcategoryId,
             basePrice: item.basePrice || '',
             discountPercentage: item.discountPercentage || '',
+            discountPrice: item.discountPrice || '',
             isActive: item.isActive,
-            preparationType: item.preparationType || 'made_to_order',
+            preparationType: (() => {
+              const raw = String(item.preparationType || '').toLowerCase().trim();
+              if (raw === 'both' || raw === 'flexible') return 'both';
+              if (raw === 'ready' || raw === 'ready_to_order' || raw === 'ready_food') return 'ready';
+              if (Number(item.readyQuantity || 0) > 0) return 'both';
+              return 'made_to_order';
+            })(),
             readyQuantity: item.readyQuantity !== null && item.readyQuantity !== undefined ? item.readyQuantity : '',
             preparationTimeMinutes: item.preparationTimeMinutes || '',
             availableFrom: item.availableFrom || '',
@@ -807,9 +840,15 @@ const FastFoodForm = ({
             minOrderQty: item.minOrderQty !== undefined && item.minOrderQty !== null ? item.minOrderQty : 1,
             maxOrderQty: item.maxOrderQty || '',
             allergens: ensureArray(item.allergens),
-            // Delivery Configuration
-            deliveryFeeType: item.deliveryFeeType || 'fixed',
-            deliveryFee: item.deliveryFee !== undefined && item.deliveryFee !== null ? item.deliveryFee : '',
+            // Delivery Configuration (prefer admin-set seller profile fee if configured)
+            deliveryFeeType:
+              item.vendorDetail?.fastFoodDeliveryFee !== null && item.vendorDetail?.fastFoodDeliveryFee !== undefined
+                ? (Number(item.vendorDetail.fastFoodDeliveryFee) === 0 ? 'free' : 'fixed')
+                : (item.deliveryFeeType || 'fixed'),
+            deliveryFee:
+              item.vendorDetail?.fastFoodDeliveryFee !== null && item.vendorDetail?.fastFoodDeliveryFee !== undefined
+                ? Number(item.vendorDetail.fastFoodDeliveryFee)
+                : (item.deliveryFee !== undefined && item.deliveryFee !== null ? item.deliveryFee : ''),
             deliveryCoverageZones: ensureArray(item.deliveryCoverageZones).join(', '),
             // Marketing Configuration
             marketingCommissionType: item.marketingCommissionType || 'flat',
@@ -817,7 +856,7 @@ const FastFoodForm = ({
             marketingEnabled: item.marketingEnabled || false,
             marketingStartDate: item.marketingStartDate || '',
             marketingEndDate: item.marketingEndDate || '',
-            marketingDuration: item.marketingDuration || 0,
+            marketingDuration: item.marketingDuration && Number(item.marketingDuration) >= 1 ? item.marketingDuration : 30,
             // Calculate duration if dates are present
             ...(() => {
               if (item.marketingStartDate && item.marketingEndDate) {
@@ -838,6 +877,7 @@ const FastFoodForm = ({
             isEditOperation: true
           };
 
+          hydratedEditKeyRef.current = hydrationKey;
           setFormData(formDataObject);
           setOriginalData({ ...formDataObject }); // Store original data for change tracking
           if (item.mainImage) {
@@ -875,9 +915,9 @@ const FastFoodForm = ({
       // Robustly ensure category is empty for new forms on first mount
       // This overrides any stale drafts matching old default patterns
       console.log('✨ Fresh Form Detect: Initializing empty category defaults');
-      setFormData(prev => ({ 
-        ...prev, 
-        category: '', 
+      setFormData(prev => ({
+        ...prev,
+        category: '',
         subcategoryId: '',
         deliveryTimeEstimateMinutes: '',
         pickupAvailable: false,
@@ -900,12 +940,20 @@ const FastFoodForm = ({
     if (isAdmin && formData.vendor && sellers.length > 0) {
       const selectedSeller = sellers.find(s => String(s.id) === String(formData.vendor));
       if (selectedSeller) {
+        const hasProfileFee = selectedSeller.fastFoodDeliveryFee !== null && selectedSeller.fastFoodDeliveryFee !== undefined;
+        const profileFeeNum = hasProfileFee ? Number(selectedSeller.fastFoodDeliveryFee) : null;
         setFormData(prev => ({
           ...prev,
           kitchenVendor: selectedSeller.businessName || prev.kitchenVendor,
           vendorLocation: selectedSeller.businessAddress || prev.vendorLocation,
           vendorLat: selectedSeller.businessLat || prev.vendorLat,
-          vendorLng: selectedSeller.businessLng || prev.vendorLng
+          vendorLng: selectedSeller.businessLng || prev.vendorLng,
+          ...(hasProfileFee && Number.isFinite(profileFeeNum)
+            ? {
+                deliveryFee: profileFeeNum,
+                deliveryFeeType: profileFeeNum === 0 ? 'free' : 'fixed'
+              }
+            : {})
         }));
       }
     }
@@ -1081,37 +1129,39 @@ const FastFoodForm = ({
         return;
       }
 
-      // 2. Delivery Configuration Validation
-      if (!formData.deliveryFeeType) {
-        showListingError(
-          'Delivery Fee Type Required',
-          'Please select a Delivery Fee Type (Fixed, Percentage, or Free Delivery) before listing this item.',
-          'deliveryFeeType'
-        );
-        return;
-      }
-
-      const fee = parseFloat(formData.deliveryFee);
-      // If "Free Delivery" is selected, fee MUST be 0
-      if (formData.deliveryFeeType === 'free') {
-        if (fee > 0) {
+      // 2. Delivery Configuration Validation (skipped when Seller Profile fee is already configured by Admin)
+      if (sellerProfileFee === null) {
+        if (!formData.deliveryFeeType) {
           showListingError(
-            'Invalid Delivery Fee',
-            'You selected Free Delivery, but the Delivery Fee is set to a value greater than 0. Please set it to 0 or change the delivery type.',
-            'deliveryFee'
+            'Delivery Fee Type Required',
+            'Please select a Delivery Fee Type (Fixed, Percentage, or Free Delivery) before listing this item.',
+            'deliveryFeeType'
           );
           return;
         }
-      }
-      // If NOT Free Delivery, fee must be > 0
-      else {
-        if (isNaN(fee) || fee <= 0) {
-          showListingError(
-            'Delivery Fee Required',
-            'A valid Delivery Fee greater than 0 is required for the selected delivery type. Please enter a delivery fee or switch to Free Delivery.',
-            'deliveryFee'
-          );
-          return;
+
+        const fee = parseFloat(formData.deliveryFee);
+        // If "Free Delivery" is selected, fee MUST be 0
+        if (formData.deliveryFeeType === 'free') {
+          if (fee > 0) {
+            showListingError(
+              'Invalid Delivery Fee',
+              'You selected Free Delivery, but the Delivery Fee is set to a value greater than 0. Please set it to 0 or change the delivery type.',
+              'deliveryFee'
+            );
+            return;
+          }
+        }
+        // If NOT Free Delivery, fee must be > 0
+        else {
+          if (isNaN(fee) || fee <= 0) {
+            showListingError(
+              'Delivery Fee Required',
+              'A valid Delivery Fee greater than 0 is required for the selected delivery type. Please enter a delivery fee or switch to Free Delivery.',
+              'deliveryFee'
+            );
+            return;
+          }
         }
       }
 
@@ -1382,14 +1432,14 @@ const FastFoodForm = ({
       return;
     }
 
-    // Delivery Fee Validation
-    if (!isSellerContext && formData.deliveryFeeType !== 'free') {
-      // If fixed or percentage, fee must be > 0 and present
+    // Delivery Fee Validation: Required for made-to-order unless seller profile fee is set by Admin
+    if (!isSellerContext && sellerProfileFee === null && formData.deliveryFeeType !== 'free' && formData.preparationType !== 'ready') {
+      // If fixed or percentage, fee must be > 0 and present for made-to-order
       if (!formData.deliveryFee || parseFloat(formData.deliveryFee) <= 0) {
         console.error('❌ Validation Failed: Delivery Fee invalid');
         toast({
           title: 'Validation Error',
-          description: 'Delivery fee is required when not set to Free Delivery.',
+          description: 'Unique delivery fee is required for prepared-on-order items.',
           variant: 'destructive'
         });
         setLoading(false);
@@ -1460,8 +1510,10 @@ const FastFoodForm = ({
           dietaryTags: formData.dietaryTags || [],
           kitchenVendor: formData.kitchenVendor || 'Main Kitchen',
           vendorLocation: formData.vendorLocation,
-          [apiType === 'product' ? 'sellerId' : 'vendor']: forcedVendorId || formData.vendor || currentUser?.id || 1,
-          vendor: forcedVendorId || formData.vendor || currentUser?.id || 1, // Keep vendor for safety if backend expects it
+          ...(formData.vendorLat ? { vendorLat: formData.vendorLat } : {}),
+          ...(formData.vendorLng ? { vendorLng: formData.vendorLng } : {}),
+          [apiType === 'product' ? 'sellerId' : 'vendor']: forcedVendorId || formData.vendor || initialProduct?.vendor || 1,
+          vendor: forcedVendorId || formData.vendor || initialProduct?.vendor || 1, // Keep vendor for safety if backend expects it
           allergens: ['none'],
           isAvailable: true, // Force true to avoid legacy locks since we now use availabilityMode
           isActive: listMode ? true : formData.isActive,
@@ -1509,8 +1561,12 @@ const FastFoodForm = ({
         if (formData.discountPrice && parseFloat(formData.discountPrice) > 0) submitData.append('discountPrice', formData.discountPrice);
         if (formData.displayPrice && parseFloat(formData.displayPrice) > 0) submitData.append('displayPrice', formData.displayPrice);
         submitData.append('preparationType', formData.preparationType || 'made_to_order');
-        if (formData.readyQuantity !== '' && formData.readyQuantity !== null && formData.readyQuantity !== undefined) {
+        if (formData.preparationType === 'made_to_order') {
+          submitData.append('readyQuantity', '');
+        } else if (formData.readyQuantity !== '' && formData.readyQuantity !== null && formData.readyQuantity !== undefined) {
           submitData.append('readyQuantity', String(formData.readyQuantity));
+        } else if (formData.preparationType === 'both') {
+          submitData.append('readyQuantity', '5');
         }
         submitData.append('preparationTimeMinutes', String(formData.preparationType === 'ready' ? (Number(formData.preparationTimeMinutes) || 5) : formData.preparationTimeMinutes));
         submitData.append('availableFrom', formData.availableFrom);
@@ -1545,10 +1601,12 @@ const FastFoodForm = ({
         // Backend-required fields
         submitData.append('kitchenVendor', formData.kitchenVendor || 'Main Kitchen');
         submitData.append('vendorLocation', formData.vendorLocation || '');
+        if (formData.vendorLat) submitData.append('vendorLat', String(formData.vendorLat));
+        if (formData.vendorLng) submitData.append('vendorLng', String(formData.vendorLng));
         if (apiType === 'product') {
-          submitData.append('sellerId', String(forcedVendorId || formData.vendor || currentUser?.id || '1'));
+          submitData.append('sellerId', String(forcedVendorId || formData.vendor || initialProduct?.vendor || '1'));
         }
-        submitData.append('vendor', String(forcedVendorId || formData.vendor || currentUser?.id || '1'));
+        submitData.append('vendor', String(forcedVendorId || formData.vendor || initialProduct?.vendor || '1'));
         submitData.append('allergens', JSON.stringify(formData.allergens || []));
         submitData.append('isAvailable', 'true'); // Force true to avoid legacy locks
         submitData.append('availabilityMode', formData.availabilityMode || 'AUTO');
@@ -1653,6 +1711,18 @@ const FastFoodForm = ({
         console.log('✅ SUCCESS BLOCK ENTERED');
         const savedData = response.data?.data || response.data;
         setSavedItem(savedData);
+
+        // Immediately bust client persistent caches so Home / FastFoodDetails show updates right away
+        try {
+          localStorage.removeItem('home_data_v20_critical_refresh_personal');
+          localStorage.removeItem('home_data_v20_critical_refresh_marketing');
+          const targetId = savedData?.id || id;
+          if (apiType === 'product' && targetId) {
+            localStorage.removeItem(`product_detail_${targetId}`);
+          } else if (targetId) {
+            localStorage.removeItem(`fastfood_detail_${targetId}`);
+          }
+        } catch (_) {}
 
         if (onAfterSave) {
           onAfterSave(savedData);
@@ -1980,75 +2050,127 @@ const FastFoodForm = ({
               <Label className="text-sm font-semibold text-gray-800 mb-2 block">
                 Food Preparation Mode *
               </Label>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                {/* Option 1: Ready to Eat */}
                 <div
                   onClick={() => {
                     if (!isViewMode) {
                       setFormData(prev => ({
                         ...prev,
                         preparationType: 'ready',
+                        readyQuantity: prev.readyQuantity || '10',
                         preparationTimeMinutes: prev.preparationTimeMinutes ? prev.preparationTimeMinutes : '5'
                       }));
                     }
                   }}
-                  className={`p-3.5 rounded-xl border-2 transition-all flex items-start gap-3 select-none ${
-                    formData.preparationType === 'ready'
-                      ? 'border-emerald-500 bg-emerald-50/70 shadow-sm ring-2 ring-emerald-500/20'
-                      : 'border-gray-200 bg-white hover:border-gray-300'
-                  } ${isViewMode ? 'cursor-default' : 'cursor-pointer'}`}
+                  className={`p-3.5 rounded-xl border-2 transition-all flex items-start gap-3 select-none ${formData.preparationType === 'ready'
+                    ? 'border-emerald-500 bg-emerald-50/70 shadow-sm ring-2 ring-emerald-500/20'
+                    : 'border-gray-200 bg-white hover:border-gray-300'
+                    } ${isViewMode ? 'cursor-default' : 'cursor-pointer'}`}
                 >
                   <span className="text-2xl mt-0.5">⚡</span>
                   <div className="flex-1">
                     <div className="flex items-center justify-between">
-                      <h4 className="font-bold text-gray-900 text-sm">Ready to Eat (Instant Dispatch)</h4>
+                      <h4 className="font-bold text-gray-900 text-sm">Ready to Eat</h4>
                       <input
                         type="radio"
                         checked={formData.preparationType === 'ready'}
-                        onChange={() => {}}
+                        onChange={() => { }}
                         className="text-emerald-600 focus:ring-emerald-500 h-4 w-4"
                         disabled={isViewMode}
                       />
                     </div>
                     <p className="text-xs text-gray-600 mt-0.5 leading-relaxed">
-                      Already cooked and packed. Ready for immediate pickup or delivery.
+                      Already cooked and packed. Instant dispatch.
                     </p>
                   </div>
                 </div>
 
+                {/* Option 2: Prepared on Order */}
                 <div
                   onClick={() => {
                     if (!isViewMode) {
                       setFormData(prev => ({
                         ...prev,
                         preparationType: 'made_to_order',
+                        readyQuantity: '', // Clear ready quantity for made-to-order only
                         preparationTimeMinutes: prev.preparationTimeMinutes && prev.preparationTimeMinutes !== '5' ? prev.preparationTimeMinutes : '20'
                       }));
                     }
                   }}
-                  className={`p-3.5 rounded-xl border-2 transition-all flex items-start gap-3 select-none ${
-                    formData.preparationType === 'made_to_order'
-                      ? 'border-orange-500 bg-orange-50/70 shadow-sm ring-2 ring-orange-500/20'
-                      : 'border-gray-200 bg-white hover:border-gray-300'
-                  } ${isViewMode ? 'cursor-default' : 'cursor-pointer'}`}
+                  className={`p-3.5 rounded-xl border-2 transition-all flex items-start gap-3 select-none ${formData.preparationType === 'made_to_order'
+                    ? 'border-orange-500 bg-orange-50/70 shadow-sm ring-2 ring-orange-500/20'
+                    : 'border-gray-200 bg-white hover:border-gray-300'
+                    } ${isViewMode ? 'cursor-default' : 'cursor-pointer'}`}
                 >
                   <span className="text-2xl mt-0.5">👨‍🍳</span>
                   <div className="flex-1">
                     <div className="flex items-center justify-between">
-                      <h4 className="font-bold text-gray-900 text-sm">Prepared on Order (Fresh Prep)</h4>
+                      <h4 className="font-bold text-gray-900 text-sm">Prepared on Order</h4>
                       <input
                         type="radio"
                         checked={formData.preparationType === 'made_to_order'}
-                        onChange={() => {}}
+                        onChange={() => { }}
                         className="text-orange-600 focus:ring-orange-500 h-4 w-4"
                         disabled={isViewMode}
                       />
                     </div>
                     <p className="text-xs text-gray-600 mt-0.5 leading-relaxed">
-                      Cooking starts once order is placed. Customer waits for prep.
+                      Made fresh when ordered. Customer waits.
+                    </p>
+                  </div>
+                </div>
+
+                {/* Option 3: BOTH (Flexible) */}
+                <div
+                  onClick={() => {
+                    if (!isViewMode) {
+                      setFormData(prev => ({
+                        ...prev,
+                        preparationType: 'both',
+                        readyQuantity: Number(prev.readyQuantity) > 0 ? String(prev.readyQuantity) : '5',
+                        preparationTimeMinutes: prev.preparationTimeMinutes && prev.preparationTimeMinutes !== '5' ? prev.preparationTimeMinutes : '20'
+                      }));
+                    }
+                  }}
+                  className={`p-3.5 rounded-xl border-2 transition-all flex items-start gap-3 select-none ${formData.preparationType === 'both'
+                    ? 'border-blue-500 bg-blue-50/70 shadow-sm ring-2 ring-blue-500/20'
+                    : 'border-gray-200 bg-white hover:border-gray-300'
+                    } ${isViewMode ? 'cursor-default' : 'cursor-pointer'}`}
+                >
+                  <span className="text-2xl mt-0.5">🔄</span>
+                  <div className="flex-1">
+                    <div className="flex items-center justify-between">
+                      <h4 className="font-bold text-gray-900 text-sm">BOTH (Flexible)</h4>
+                      <input
+                        type="radio"
+                        checked={formData.preparationType === 'both'}
+                        onChange={() => { }}
+                        className="text-blue-600 focus:ring-blue-500 h-4 w-4"
+                        disabled={isViewMode}
+                      />
+                    </div>
+                    <p className="text-xs text-gray-600 mt-0.5 leading-relaxed">
+                      Offer ready stock AND made-to-order options.
                     </p>
                   </div>
                 </div>
               </div>
+
+              {/* Info Alert for BOTH mode */}
+              {formData.preparationType === 'both' && (
+                <div className="mt-3 p-3 bg-blue-50 border border-blue-200 rounded-lg">
+                  <div className="flex items-start gap-2">
+                    <span className="text-blue-600">ℹ️</span>
+                    <div className="flex-1">
+                      <p className="text-xs text-blue-900 font-medium">BOTH modes enabled!</p>
+                      <p className="text-xs text-blue-700 mt-1">
+                        Appears in both &ldquo;Ready to Eat&rdquo; and &ldquo;Prepared on Order&rdquo; sections with the ready stock below.
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
 
             <div>
@@ -2072,7 +2194,7 @@ const FastFoodForm = ({
               </span>
             </div>
 
-            {formData.preparationType === 'ready' && (
+            {(formData.preparationType === 'ready' || formData.preparationType === 'both') && (
               <div>
                 <Label htmlFor="readyQuantity">
                   Ready Portions in Stock <span className="text-gray-400 font-normal">(Optional)</span>
@@ -2574,17 +2696,47 @@ const FastFoodForm = ({
               </p>
             </div>
 
-            {!isSellerContext && (
+            {isSellerContext ? (
+              <div className="md:col-span-2 bg-orange-50/80 border border-orange-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="text-sm font-bold text-gray-900">Home Delivery Fee (Admin-Managed)</p>
+                  <p className="text-xs text-gray-600 mt-0.5">
+                    Set once on your seller profile by platform Administrators. Applies to all your Fast Food items.
+                  </p>
+                </div>
+                <span className="px-3 py-1.5 rounded-lg bg-white border border-orange-300 text-sm font-bold text-orange-700">
+                  {sellerProfileFee === null
+                    ? 'Assigned on Approval'
+                    : sellerProfileFee === 0
+                      ? 'Free Delivery (Ksh 0)'
+                      : `Ksh ${sellerProfileFee.toLocaleString()}`}
+                </span>
+              </div>
+            ) : (
               <>
+                {sellerProfileFee !== null && (
+                  <div className="md:col-span-2 bg-emerald-50 border border-emerald-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <p className="text-sm font-bold text-emerald-900">Seller Profile Delivery Fee Active</p>
+                      <p className="text-xs text-emerald-700 mt-0.5">
+                        This vendor has an Admin-configured Fast Food Delivery Fee. To change it for all items by this seller, edit it in User Management or Seller Management.
+                      </p>
+                    </div>
+                    <span className="px-3 py-1.5 rounded-lg bg-white border border-emerald-300 text-sm font-bold text-emerald-800">
+                      {sellerProfileFee === 0 ? 'Free Delivery (Ksh 0)' : `Ksh ${sellerProfileFee.toLocaleString()}`}
+                    </span>
+                  </div>
+                )}
+
                 <div className="md:col-span-1">
                   <Label htmlFor="deliveryFeeType">Delivery Fee Type</Label>
                   <select
                     id="deliveryFeeType"
                     name="deliveryFeeType"
-                    value={formData.deliveryFeeType}
+                    value={sellerProfileFee !== null ? (sellerProfileFee === 0 ? 'free' : 'fixed') : formData.deliveryFeeType}
                     onChange={handleInputChange}
-                    className="w-full px-4 py-3 border-2 border-blue-100 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 bg-white text-gray-900 font-semibold shadow-sm hover:border-blue-200 transition-all appearance-none cursor-pointer"
-                    disabled={isViewMode}
+                    className="w-full px-4 py-3 border-2 border-blue-100 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 bg-white text-gray-900 font-semibold shadow-sm hover:border-blue-200 transition-all appearance-none cursor-pointer disabled:bg-gray-100 disabled:cursor-not-allowed"
+                    disabled={isViewMode || sellerProfileFee !== null}
                   >
                     <option value="fixed">Fixed Amount (Ksh)</option>
                     <option value="percentage">Percentage (%)</option>
@@ -2592,22 +2744,29 @@ const FastFoodForm = ({
                   </select>
                 </div>
 
-                {formData.deliveryFeeType !== 'free' && (
+                {(sellerProfileFee !== null ? sellerProfileFee > 0 : formData.deliveryFeeType !== 'free') && (
                   <div className="md:col-span-1">
                     <Label htmlFor="deliveryFee">
-                      Delivery Fee {formData.deliveryFeeType === 'percentage' ? '(%)' : '(Ksh)'} *
+                      Delivery Fee {formData.deliveryFeeType === 'percentage' ? '(%)' : '(Ksh)'} {sellerProfileFee !== null ? '(From Seller Profile)' : (formData.preparationType !== 'ready' ? '*' : '(Optional Override)')}
                     </Label>
                     <Input
                       id="deliveryFee"
                       name="deliveryFee"
                       type="number"
-                      value={formData.deliveryFee}
+                      value={sellerProfileFee !== null ? sellerProfileFee : formData.deliveryFee}
                       onChange={handleInputChange}
-                      placeholder=""
+                      placeholder={formData.preparationType === 'ready' ? "Uses system route fee by default" : "e.g. 100"}
                       min="0"
                       max={formData.deliveryFeeType === 'percentage' ? 100 : undefined}
-                      disabled={isViewMode}
+                      disabled={isViewMode || sellerProfileFee !== null}
                     />
+                    {sellerProfileFee !== null ? (
+                      <p className="text-xs text-emerald-700 mt-1">Inherited automatically from the seller&apos;s Admin-configured delivery fee.</p>
+                    ) : formData.preparationType === 'ready' ? (
+                      <p className="text-xs text-blue-600 mt-1">Ready-to-order meals use the system route delivery fee by default.</p>
+                    ) : (
+                      <p className="text-xs text-amber-700 mt-1">Each prepared-on-order meal has its unique custom delivery fee.</p>
+                    )}
                   </div>
                 )}
 
@@ -3089,8 +3248,8 @@ const FastFoodForm = ({
               <p className="text-xs text-amber-700 mt-1 flex items-center gap-1">
                 <span>🏪</span>
                 Synced from your Business/Store Name. To update, go to{' '}
-                <a href="/seller/business-location" className="underline font-medium hover:text-amber-900">
-                  Business Location Settings
+                <a href="/seller/profile" className="underline font-medium hover:text-amber-900">
+                  Seller Profile Settings
                 </a>.
               </p>
             </div>
@@ -3114,8 +3273,8 @@ const FastFoodForm = ({
               <p className="text-xs text-amber-700 mt-1 flex items-center gap-1">
                 <span>📍</span>
                 Synced from your Business Address. To update, go to{' '}
-                <a href="/seller/business-location" className="underline font-medium hover:text-amber-900">
-                  Business Location Settings
+                <a href="/seller/profile" className="underline font-medium hover:text-amber-900">
+                  Seller Profile Settings
                 </a>.
               </p>
             </div>
@@ -3323,7 +3482,7 @@ const FastFoodForm = ({
 
           <div className="flex items-center space-x-4">
             {!isViewMode && <AutoSaveIndicator lastSaved={lastSaved} />}
-            
+
             <Button
               type="button"
               variant="outline"

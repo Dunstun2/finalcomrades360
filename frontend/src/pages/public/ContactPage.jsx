@@ -17,6 +17,7 @@ import {
 import { useAuth } from '../../contexts/AuthContext';
 import { usePlatform } from '../../contexts/PlatformContext';
 import api from '../../shared/services/api';
+import AlertDialog from '../../shared/components/AlertDialog';
 import Footer from '../../shared/components/Footer';
 
 const ContactPage = () => {
@@ -28,6 +29,14 @@ const ContactPage = () => {
   const [cmsLoading, setCmsLoading] = useState(true);
   const [contactInfo, setContactInfo] = useState(null);
   const [phoneError, setPhoneError] = useState('');
+
+  // AlertDialog state
+  const [alertConfig, setAlertConfig] = useState({
+    isOpen: false,
+    title: '',
+    message: '',
+    type: 'info'
+  });
 
   const [formData, setFormData] = useState({
     name: '',
@@ -165,7 +174,12 @@ const ContactPage = () => {
       setTimeout(() => setSuccess(false), 5000);
     } catch (error) {
       console.error('Contact form error:', error);
-      alert(error.response?.data?.message || 'Failed to send message. Please try again.');
+      setAlertConfig({
+        isOpen: true,
+        title: 'Message Failed',
+        message: error.response?.data?.message || 'Failed to send message. Please try again.',
+        type: 'error'
+      });
     } finally {
       setLoading(false);
     }
@@ -518,6 +532,15 @@ const ContactPage = () => {
 
       {/* Footer */}
       <Footer />
+
+      {/* AlertDialog Component */}
+      <AlertDialog
+        isOpen={alertConfig.isOpen}
+        onClose={() => setAlertConfig(prev => ({ ...prev, isOpen: false }))}
+        title={alertConfig.title}
+        message={alertConfig.message}
+        type={alertConfig.type}
+      />
     </div>
   );
 };

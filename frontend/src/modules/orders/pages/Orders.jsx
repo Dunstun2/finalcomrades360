@@ -216,7 +216,7 @@ export default function Orders() {
   const getStatusDisplayName = (order) => {
     const status = order.status;
     const isFastFood = order.adminRoutingStrategy === 'direct_delivery' || order.adminRoutingStrategy === 'fastfood_pickup_point' || order.OrderItems?.some(item => item.fastFoodId || item.FastFood);
-    
+
     if (isFastFood) {
       if (status === 'super_admin_confirmed') return 'Preparing';
       if (status === 'in_transit') return 'Out for Delivery';
@@ -541,9 +541,9 @@ export default function Orders() {
                                   <p><strong>Method:</strong> {order.paymentMethod || 'Cash on Delivery'}</p>
                                   <p><strong>Type:</strong> {order.paymentType === 'prepay' ? 'Prepay' : 'Cash on Delivery'}</p>
                                   <p><strong>Status:</strong>
-                                    <span className={`ml-1 px-2 py-1 rounded text-xs ${order.paymentConfirmed ? 'bg-green-100 text-green-800' : 'bg-yellow-100 text-yellow-800'
+                                    <span className={`ml-1 px-2 py-1 rounded text-xs ${(order.paymentConfirmed || order.paymentMethod === 'wallet' || order.paymentMethod === 'loyalty_points') ? 'bg-green-100 text-green-800' : 'bg-yellow-100 text-yellow-800'
                                       }`}>
-                                      {order.paymentConfirmed ? 'Paid' : 'Pending'}
+                                      {(order.paymentConfirmed || order.paymentMethod === 'wallet' || order.paymentMethod === 'loyalty_points') ? 'Paid' : 'Pending'}
                                     </span>
                                   </p>
                                   {order.total && (

@@ -1,5 +1,5 @@
 const { Op } = require('sequelize');
-const { HeroPromotion, Product, User, Notification, PlatformConfig, FastFood, Subscription, Plan, PlanBenefit, Feature } = require('../../../database/models.registry');
+const { HeroPromotion, Product, User, Notification, PlatformConfig, FastFood, Subscription, Plan, Benefit, Feature } = require('../../../database/models.registry');
 const { shouldShowPromotion } = require('../../../utils/scheduleChecker');
 
 const getRateConfig = async () => {
@@ -258,7 +258,7 @@ const applyHeroPromotion = async (req, res) => {
         include: [{
           model: Plan,
           as: 'plan',
-          include: [{ model: PlanBenefit, as: 'benefits', include: [{ model: Feature, as: 'feature' }] }]
+          include: [{ model: Benefit, as: 'benefits', include: [{ model: Feature, as: 'feature' }] }]
         }]
       });
 

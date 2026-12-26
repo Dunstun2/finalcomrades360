@@ -22,6 +22,20 @@ import AdminPasswordDialog from '@/modules/auth/components/AdminPasswordDialog';
 import ConfirmationDialog from '@/shared/components/ConfirmationDialog';
 import { useAuth } from '@/contexts/AuthContext';
 
+const getEffectivePrepMode = (item) => {
+  const raw = String(item?.preparationType || '').toLowerCase().trim();
+  if (raw === 'both' || raw === 'flexible') return 'both';
+  if (raw === 'ready' || raw === 'ready_to_order' || raw === 'ready_food') return 'ready';
+  if (Number(item?.readyQuantity || 0) > 0) return 'both';
+  return 'made_to_order';
+};
+
+const getPrepModeLabel = (mode) => {
+  if (mode === 'ready') return 'Ready Food';
+  if (mode === 'both') return 'Both (Ready & Cook on Order)';
+  return 'Cook on Order';
+};
+
 /**
  * FastFoodTable Column Decisions:
  * 1. Item (Image + Name): Quick visual identification + ID for audit.
@@ -165,25 +179,71 @@ const renderFastFoodTable = (items, {
 
               {/* Prep & Limit */}
               <td className="px-4 py-4 text-center">
-                <div className="inline-flex flex-col items-center text-xs text-gray-500 font-medium">
-                  {item.preparationType === 'ready' ? (
-                    <span className="inline-flex items-center gap-1 text-[10px] font-black bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-full border border-emerald-300">
-                      ⚡ Ready Food
-                      {item.readyQuantity > 0 && ` (${item.readyQuantity})`}
-                    </span>
-                  ) : (
-                    <span className="inline-flex items-center gap-1 text-[10px] font-black bg-orange-100 text-orange-800 px-2 py-0.5 rounded-full border border-orange-200">
-                      👨‍🍳 Cook on Order
-                    </span>
-                  )}
-                  <div className="flex items-center text-orange-600 font-bold mt-1">
-                    <Clock size={12} className="mr-1" />
-                    {item.preparationTimeMinutes || (item.preparationType === 'ready' ? 5 : 15)}m
-                  </div>
-                  <div className="mt-1 text-[10px] bg-gray-100 px-1.5 py-0.5 rounded-full text-gray-600">
-                    Limit: {item.dailyLimit || '∞'}
-                  </div>
-                </div>
+                {(() => {
+                  const effectivePrepMode = getEffectivePrepMode(item);
+                  return (
+                    <div className="inline-flex flex-col items-center text-xs text-gray-500 font-medium">
+                      <div className="relative inline-block" title="Click to change Food Preparation Mode">
+                        <select
+                          className="absolute inset-0 opacity-0 cursor-pointer w-full h-full z-10"
+                          value={effectivePrepMode}
+                          onChange={(e) => {
+                            const nextType = e.target.value;
+                            const defaultPrepTime = nextType === 'ready'
+                              ? 5
+                              : (item.preparationTimeMinutes && item.preparationTimeMinutes !== 5 ? item.preparationTimeMinutes : 20);
+                            const nextReadyQty = nextType === 'made_to_order'
+                              ? null
+                              : (Number(item.readyQuantity) > 0 ? Number(item.readyQuantity) : (nextType === 'both' ? 5 : 10));
+                            const label = getPrepModeLabel(nextType);
+                            optimisticUpdate(
+                              item.id,
+                              {
+                                preparationType: nextType,
+                                readyQuantity: nextReadyQty,
+                                preparationTimeMinutes: defaultPrepTime
+                              },
+                              `"${item.name}" is now set to ${label}.`,
+                              'Failed to update preparation mode.',
+                              `Prep Mode: ${label}`
+                            );
+                          }}
+                        >
+                          <option value="ready">⚡ Ready Food (Instant Dispatch)</option>
+                          <option value="made_to_order">👨‍🍳 Cook on Order (Fresh Prep)</option>
+                          <option value="both">🔄 Both (Ready &amp; Cook on Order)</option>
+                        </select>
+
+                        {effectivePrepMode === 'ready' ? (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-black bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-full border border-emerald-300 hover:bg-emerald-200 transition-colors cursor-pointer shadow-sm">
+                            ⚡ Ready Food
+                            {item.readyQuantity > 0 && ` (${item.readyQuantity})`}
+                            <ChevronDown size={10} className="ml-0.5 opacity-60" />
+                          </span>
+                        ) : effectivePrepMode === 'both' ? (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-black bg-blue-100 text-blue-800 px-2 py-0.5 rounded-full border border-blue-300 hover:bg-blue-200 transition-colors cursor-pointer shadow-sm">
+                            🔄 Both
+                            {item.readyQuantity > 0 && ` (${item.readyQuantity})`}
+                            <ChevronDown size={10} className="ml-0.5 opacity-60" />
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-black bg-orange-100 text-orange-800 px-2 py-0.5 rounded-full border border-orange-200 hover:bg-orange-200 transition-colors cursor-pointer shadow-sm">
+                            👨‍🍳 Cook on Order
+                            <ChevronDown size={10} className="ml-0.5 opacity-60" />
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex items-center text-orange-600 font-bold mt-1">
+                        <Clock size={12} className="mr-1" />
+                        {item.preparationTimeMinutes || (effectivePrepMode === 'ready' ? 5 : 15)}m
+                      </div>
+                      <div className="mt-1 text-[10px] bg-gray-100 px-1.5 py-0.5 rounded-full text-gray-600">
+                        Limit: {item.dailyLimit || '∞'}
+                      </div>
+                    </div>
+                  );
+                })()}
               </td>
 
               {/* Status & Live Status */}
@@ -755,7 +815,8 @@ const FastFoodManagement = () => {
     actionDescription: '',
     requiresReason: false,
     reasonLabel: 'Reason',
-    onConfirm: null
+    onConfirm: null,
+    onCancel: null
   });
 
   // Confirmation Dialog State
@@ -791,7 +852,8 @@ const FastFoodManagement = () => {
         actionDescription,
         requiresReason,
         reasonLabel,
-        onConfirm: resolve
+        onConfirm: resolve,
+        onCancel: reject
       });
     });
   };
@@ -817,6 +879,8 @@ const FastFoodManagement = () => {
       actionDesc = `Show "${itemName}"`;
     } else if (updates.availabilityMode) {
       actionDesc = `Set "${itemName}" to ${updates.availabilityMode} mode`;
+    } else if (updates.preparationType) {
+      actionDesc = `Set "${itemName}" to ${getPrepModeLabel(updates.preparationType)}`;
     } else {
       actionDesc = `Update "${itemName}"`;
     }
@@ -839,6 +903,13 @@ const FastFoodManagement = () => {
       const payload = reason ? { ...updates, reason } : updates;
       const response = await fastFoodService.updateFastFood(id, payload);
       console.log(`[OPTIMISTIC DEBUG] Server Success for: ${itemName}`, response);
+
+      if (response && response.success === false) {
+        throw new Error(response.message || 'Server failed to update item.');
+      }
+      if (response?.data) {
+        setFastFoods(prev => prev.map(f => f.id === id ? { ...f, ...response.data } : f));
+      }
 
       // Show success confirmation dialog
       setConfirmationDialog({
@@ -872,6 +943,7 @@ const FastFoodManagement = () => {
 
   const [bulkLoading, setBulkLoading] = useState(false);
   const [bulkAvailabilityMode, setBulkAvailabilityMode] = useState('OPEN');
+  const [bulkPrepMode, setBulkPrepMode] = useState('ready');
 
   const location = useLocation();
   const listRef = useRef(null);
@@ -1141,8 +1213,7 @@ const FastFoodManagement = () => {
       // 5. Preparation Type Filter
       let matchesPrep = true;
       if (prepFilter !== 'all') {
-        if (prepFilter === 'ready') matchesPrep = fastFood.preparationType === 'ready';
-        else if (prepFilter === 'made_to_order') matchesPrep = fastFood.preparationType !== 'ready';
+        matchesPrep = getEffectivePrepMode(fastFood) === prepFilter;
       }
 
       return matchesSearch && matchesStatus && matchesTab &&
@@ -1274,6 +1345,65 @@ const FastFoodManagement = () => {
     if (mode === 'OPEN') return { availabilityMode: 'OPEN', isAvailable: true };
     if (mode === 'CLOSED') return { availabilityMode: 'CLOSED', isAvailable: false };
     return { availabilityMode: 'AUTO', isAvailable: true };
+  };
+
+  const handleBulkPrepMode = async (mode = bulkPrepMode) => {
+    if (selectedIds.length === 0) return;
+    if (!mode) return;
+
+    const validIds = selectedIds.filter(id => id != null);
+    if (validIds.length === 0) {
+      toast({
+        title: "No Valid Items",
+        description: "Please select valid items to update.",
+        variant: 'destructive'
+      });
+      return;
+    }
+
+    const label = getPrepModeLabel(mode);
+    try {
+      await requirePassword(`Set ${validIds.length} item(s) to ${label}`);
+    } catch {
+      return; // User cancelled
+    }
+
+    setBulkLoading(true);
+    const previousFoods = [...fastFoods];
+    const payload = {
+      preparationType: mode,
+      preparationTimeMinutes: mode === 'ready' ? 5 : 20,
+      ...(mode === 'made_to_order' ? { readyQuantity: null } : {}),
+      ...(mode === 'both' ? { readyQuantity: 5 } : {})
+    };
+
+    try {
+      // 1. Optimistic update
+      setFastFoods(prev => prev.map(f =>
+        validIds.includes(f.id) ? { ...f, ...payload } : f
+      ));
+
+      // 2. Background update
+      const promises = validIds.map(id => fastFoodService.updateFastFood(id, payload));
+      await Promise.all(promises);
+
+      toast({
+        title: "Bulk Prep Mode Updated",
+        description: `Successfully set ${validIds.length} items to ${label}.`
+      });
+
+      setSelectedIds([]);
+    } catch (error) {
+      console.error('Bulk prep mode error:', error);
+      setFastFoods(previousFoods);
+      toast({
+        title: "Operation Failed",
+        description: error.message || "Failed to update bulk preparation mode.",
+        variant: 'destructive'
+      });
+    } finally {
+      setBulkLoading(false);
+    }
   };
 
   const handleBulkAvailabilityMode = async (mode = bulkAvailabilityMode) => {
@@ -1812,7 +1942,8 @@ const FastFoodManagement = () => {
                         >
                           <option value="all">All Prep Modes</option>
                           <option value="ready">⚡ Ready Food</option>
-                          <option value="made_to_order">👨‍🍳 Made to Order</option>
+                          <option value="made_to_order">👨‍🍳 Cook on Order</option>
+                          <option value="both">🔄 Both</option>
                         </select>
                         <ChevronDown size={14} className="absolute right-2 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none" />
                       </div>
@@ -1891,6 +2022,23 @@ const FastFoodManagement = () => {
                       className="flex items-center px-3 py-1.5 bg-white/10 hover:bg-white/20 rounded-lg text-[10px] font-bold transition-all border border-white/10"
                     >
                       Apply Mode
+                    </button>
+                    <div className="w-[1px] h-4 bg-white/20 mx-1" />
+                    <select
+                      value={bulkPrepMode}
+                      onChange={(e) => setBulkPrepMode(e.target.value)}
+                      className="px-2 py-1.5 bg-white/10 border border-white/20 rounded-lg text-[10px] font-bold text-white outline-none"
+                      title="Select preparation mode to apply to selected items"
+                    >
+                      <option value="ready" className="text-gray-900">⚡ Ready Food</option>
+                      <option value="made_to_order" className="text-gray-900">👨‍🍳 Cook on Order</option>
+                      <option value="both" className="text-gray-900">🔄 Both</option>
+                    </select>
+                    <button
+                      onClick={() => handleBulkPrepMode()}
+                      className="flex items-center px-3 py-1.5 bg-white/10 hover:bg-white/20 rounded-lg text-[10px] font-bold transition-all border border-white/10"
+                    >
+                      Apply Prep
                     </button>
                     <div className="w-[1px] h-4 bg-white/20 mx-1" />
                     <button
@@ -2360,16 +2508,24 @@ const FastFoodManagement = () => {
         {/* Admin Password Dialog */}
         <AdminPasswordDialog
           isOpen={passwordDialog.isOpen}
-          onClose={() => setPasswordDialog({
-            isOpen: false,
-            actionDescription: '',
-            requiresReason: false,
-            reasonLabel: 'Reason',
-            onConfirm: null
-          })}
+          onClose={() => {
+            if (passwordDialog.onCancel) {
+              passwordDialog.onCancel(new Error('Cancelled'));
+            }
+            setPasswordDialog({
+              isOpen: false,
+              actionDescription: '',
+              requiresReason: false,
+              reasonLabel: 'Reason',
+              onConfirm: null,
+              onCancel: null
+            });
+          }}
           onConfirm={async (reason) => {
-            if (passwordDialog.onConfirm) {
-              await passwordDialog.onConfirm(reason);
+            const confirmFn = passwordDialog.onConfirm;
+            setPasswordDialog(prev => ({ ...prev, onCancel: null }));
+            if (confirmFn) {
+              await confirmFn(reason);
             }
           }}
           actionDescription={passwordDialog.actionDescription}

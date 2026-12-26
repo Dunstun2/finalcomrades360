@@ -1,4 +1,4 @@
-const { Wallet, Transaction } = require('../../../database/models.registry');
+const { Wallet, Transaction, sequelize } = require('../../../database/models.registry');
 
 class BillingService {
   /**
@@ -8,7 +8,7 @@ class BillingService {
     let wallet = await Wallet.findOne({
       where: { userId },
       transaction,
-      lock: transaction ? transaction.LOCK.UPDATE : false
+      lock: transaction ? (transaction.LOCK ? transaction.LOCK.UPDATE : true) : false
     });
 
     if (!wallet) {
@@ -24,67 +24,89 @@ class BillingService {
   }
 
   /**
-   * Deduct funds from user wallet.
+   * Deduct funds from user wallet with strict concurrency protection.
    */
   async chargeWallet(userId, amount, description, options = {}) {
-    const { transaction } = options;
     const chargeAmount = parseFloat(amount);
 
     if (isNaN(chargeAmount) || chargeAmount <= 0) {
       throw new Error('Invalid billing amount');
     }
 
-    const wallet = await this.getOrCreateWallet(userId, transaction);
+    const executeCharge = async (t) => {
+      const wallet = await this.getOrCreateWallet(userId, t);
 
-    if (wallet.balance < chargeAmount) {
-      throw new Error('Insufficient wallet balance for subscription renewal');
+      const currentBalance = parseFloat(wallet.balance) || 0;
+      if (currentBalance < chargeAmount) {
+        throw new Error('Insufficient wallet balance for subscription renewal');
+      }
+
+      // Decrement balance within locked transaction
+      await wallet.decrement({ balance: chargeAmount }, { transaction: t });
+      await wallet.reload({ transaction: t });
+
+      // Secondary check: verify balance did not dip below zero
+      if (parseFloat(wallet.balance) < 0) {
+        throw new Error('Insufficient wallet balance: concurrent deduction conflict');
+      }
+
+      // Create completed Transaction record
+      await Transaction.create({
+        userId,
+        amount: chargeAmount,
+        type: 'debit',
+        status: 'completed',
+        description,
+        note: description,
+        walletType: 'customer'
+      }, { transaction: t });
+
+      return wallet;
+    };
+
+    if (options.transaction) {
+      return executeCharge(options.transaction);
+    } else {
+      return sequelize.transaction(executeCharge);
     }
-
-    // Decrement balance
-    await wallet.decrement({ balance: chargeAmount }, { transaction });
-
-    // Create completed Transaction record
-    await Transaction.create({
-      userId,
-      amount: chargeAmount,
-      type: 'debit',
-      status: 'completed',
-      description,
-      note: description,
-      walletType: 'customer'
-    }, { transaction });
-
-    return wallet;
   }
 
   /**
-   * Refund or Credit funds to user wallet.
+   * Refund or Credit funds to user wallet with transactional guarantees.
    */
   async creditWallet(userId, amount, description, options = {}) {
-    const { transaction } = options;
     const creditAmount = parseFloat(amount);
 
     if (isNaN(creditAmount) || creditAmount <= 0) {
       throw new Error('Invalid credit amount');
     }
 
-    const wallet = await this.getOrCreateWallet(userId, transaction);
+    const executeCredit = async (t) => {
+      const wallet = await this.getOrCreateWallet(userId, t);
 
-    // Increment balance
-    await wallet.increment({ balance: creditAmount }, { transaction });
+      // Increment balance
+      await wallet.increment({ balance: creditAmount }, { transaction: t });
+      await wallet.reload({ transaction: t });
 
-    // Create completed Transaction record
-    await Transaction.create({
-      userId,
-      amount: creditAmount,
-      type: 'credit',
-      status: 'completed',
-      description,
-      note: description,
-      walletType: 'customer'
-    }, { transaction });
+      // Create completed Transaction record
+      await Transaction.create({
+        userId,
+        amount: creditAmount,
+        type: 'credit',
+        status: 'completed',
+        description,
+        note: description,
+        walletType: 'customer'
+      }, { transaction: t });
 
-    return wallet;
+      return wallet;
+    };
+
+    if (options.transaction) {
+      return executeCredit(options.transaction);
+    } else {
+      return sequelize.transaction(executeCredit);
+    }
   }
 
   /**

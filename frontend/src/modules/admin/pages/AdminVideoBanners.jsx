@@ -94,7 +94,7 @@ export default function AdminVideoBanners() {
       setModalAction(null)
       load()
     } catch (e) {
-      alert(e?.response?.data?.error || e.message)
+      showAlert(e?.response?.data?.error || e.message, 'error');
     } finally {
       setActionLoading(false)
     }
@@ -354,9 +354,8 @@ export default function AdminVideoBanners() {
                     <button
                       type="button"
                       disabled={trustPoints.length >= 3}
-                      className={`text-xs font-black flex items-center gap-1 ${
-                        trustPoints.length >= 3 ? 'text-gray-400 cursor-not-allowed' : 'text-purple-600 hover:underline'
-                      }`}
+                      className={`text-xs font-black flex items-center gap-1 ${trustPoints.length >= 3 ? 'text-gray-400 cursor-not-allowed' : 'text-purple-600 hover:underline'
+                        }`}
                       onClick={() => {
                         if (trustPoints.length >= 3) return;
                         setTrustPoints([...trustPoints, { icon: '✨', text: 'New Marker' }]);

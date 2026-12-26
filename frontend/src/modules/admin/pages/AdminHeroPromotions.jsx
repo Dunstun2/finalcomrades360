@@ -8,8 +8,11 @@ import { resolveImageUrl } from '@/utils/imageUtils'
 import { formatPrice } from '@/utils/currency'
 import { toast } from 'react-toastify'
 import VideoBannerPreview from '@/modules/marketing/components/VideoBannerPreview'
+import { useAlert } from '@/hooks/useAlert'
+import AlertDialog from '@/shared/components/AlertDialog'
 
 export default function AdminHeroPromotions() {
+  const { showAlert, AlertDialog: AlertDialogComponent } = useAlert();
   const [items, setItems] = useState([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -98,7 +101,7 @@ export default function AdminHeroPromotions() {
       setPromoCustomImageUrl(url)
       setPromoMediaMode('image')
     } catch (err) {
-      alert(err?.response?.data?.error || 'Failed to upload image')
+      showAlert(err?.response?.data?.error || 'Failed to upload image', 'error');
     } finally {
       setUploadingImage(false)
     }
@@ -117,7 +120,7 @@ export default function AdminHeroPromotions() {
       })
       load()
     } catch (e) {
-      alert(e?.response?.data?.error || e.message)
+      showAlert(e?.response?.data?.error || e.message, 'error');
     }
   }
 
@@ -184,14 +187,20 @@ export default function AdminHeroPromotions() {
       if (startAtStr !== null && startAtStr !== '') payload.startAt = new Date(startAtStr)
       await api.patch(`/admin/hero-promotions/manage/${x.id}`, payload)
       load()
-    } catch (e) { alert(e?.response?.data?.error || e.message) }
+    } catch (e) {
+      showAlert(e?.response?.data?.error || e.message, 'error');
+    }
   }
 
   const deletePromotion = async (target) => {
     const x = typeof target === 'object' ? target : items.find(i => i.id === Number(target))
     const id = typeof target === 'object' ? target.id : target
     if (x?.isDefault) {
-      alert('⚠️ Cannot delete a default banner.\n\nThis banner is currently configured as a "Default Fallback".\n\nTo delete it:\n1. Click "Manage / Review" (or "Edit Banner").\n2. Turn OFF the "Default Fallback" switch.\n3. Save your changes.\n4. Click Delete.')
+      showAlert(
+        'This banner is currently configured as a "Default Fallback". To delete it:\n1. Click "Manage / Review".\n2. Turn OFF the "Default Fallback" switch.\n3. Save your changes.\n4. Click Delete.',
+        'warning',
+        'Cannot Delete Default Banner'
+      );
       return
     }
     const label = x?.title ? `"${x.title}" (#${id})` : `#${id}`
@@ -199,7 +208,9 @@ export default function AdminHeroPromotions() {
     try {
       await api.delete(`/admin/hero-promotions/manage/${id}`)
       load()
-    } catch (e) { alert(e?.response?.data?.error || e.message) }
+    } catch (e) {
+      showAlert(e?.response?.data?.error || e.message, 'error');
+    }
   }
 
   useEffect(() => {
@@ -235,7 +246,7 @@ export default function AdminHeroPromotions() {
       }
       load()
     } catch (e) {
-      alert(e?.response?.data?.error || 'Failed to mark as paid')
+      showAlert(e?.response?.data?.error || 'Failed to mark as paid', 'error');
     }
   }
   const openApproveModal = (app) => {
@@ -352,7 +363,7 @@ export default function AdminHeroPromotions() {
     } catch (e) {
       const err = e?.response?.data?.error || e?.response?.data?.message || e.message || 'Action failed'
       try { toast.error(err) } catch { }
-      alert(err)
+      showAlert(err, 'error');
     } finally {
       setActionLoading(false)
     }
@@ -398,28 +409,28 @@ export default function AdminHeroPromotions() {
       }
 
       const payload = {
-        perDay:         n(rates.perDay,         rates.perDay),
-        perProduct:     n(rates.perProduct,     rates.perProduct),
+        perDay: n(rates.perDay, rates.perDay),
+        perProduct: n(rates.perProduct, rates.perProduct),
         videoSurcharge: n(rates.videoSurcharge, rates.videoSurcharge),
-        discount7d:     n(rates.discount7d,     rates.discount7d),
-        discount14d:    n(rates.discount14d,    rates.discount14d),
-        discount30d:    n(rates.discount30d,    rates.discount30d),
-        paymentType:    rates.paymentType || 'till',
-        paymentTill:    rates.paymentTill    || '',
-        paymentTillName:    rates.paymentTillName    || '',
-        paymentPaybill:     rates.paymentPaybill     || '',
-        paymentPaybillAcc:  rates.paymentPaybillAcc  || '',
-        paymentAccountRef:  rates.paymentAccountRef  || 'HERO-{id}',
-        paymentPhone:       rates.paymentPhone       || '',
-        paymentPhoneName:   rates.paymentPhoneName   || '',
-        instructions:       rates.instructions       || ''
+        discount7d: n(rates.discount7d, rates.discount7d),
+        discount14d: n(rates.discount14d, rates.discount14d),
+        discount30d: n(rates.discount30d, rates.discount30d),
+        paymentType: rates.paymentType || 'till',
+        paymentTill: rates.paymentTill || '',
+        paymentTillName: rates.paymentTillName || '',
+        paymentPaybill: rates.paymentPaybill || '',
+        paymentPaybillAcc: rates.paymentPaybillAcc || '',
+        paymentAccountRef: rates.paymentAccountRef || 'HERO-{id}',
+        paymentPhone: rates.paymentPhone || '',
+        paymentPhoneName: rates.paymentPhoneName || '',
+        instructions: rates.instructions || ''
       }
       const res = await api.patch('/admin/hero-promotions/settings', payload)
       if (res.data?.rates) setRates(prev => ({ ...prev, ...res.data.rates }))
       setEditingRates(false)
-      alert('Settings saved successfully!')
+      showAlert('Settings saved successfully!', 'success');
     } catch (e) {
-      alert(e?.response?.data?.error || 'Failed to save settings')
+      showAlert(e?.response?.data?.error || 'Failed to save settings', 'error');
     } finally {
       setSavingRates(false)
     }
@@ -924,11 +935,10 @@ export default function AdminHeroPromotions() {
                         <button
                           key={tab.key}
                           onClick={() => setFilterStatus(tab.key)}
-                          className={`px-2.5 py-1 rounded-md transition-all cursor-pointer ${
-                            filterStatus === tab.key
-                              ? 'bg-white text-gray-900 shadow-sm'
-                              : 'text-gray-500 hover:text-gray-900'
-                          }`}
+                          className={`px-2.5 py-1 rounded-md transition-all cursor-pointer ${filterStatus === tab.key
+                            ? 'bg-white text-gray-900 shadow-sm'
+                            : 'text-gray-500 hover:text-gray-900'
+                            }`}
                         >
                           {tab.label} ({tab.count})
                         </button>
@@ -941,9 +951,8 @@ export default function AdminHeroPromotions() {
                   {filteredCurrentItems.map(x => (
                     <div
                       key={x.id}
-                      className={`rounded-xl border-2 transition-all shadow-sm bg-white relative ${
-                        x.isSystem ? 'border-emerald-100 ring-4 ring-emerald-50/50' : 'border-gray-100'
-                      }`}
+                      className={`rounded-xl border-2 transition-all shadow-sm bg-white relative ${x.isSystem ? 'border-emerald-100 ring-4 ring-emerald-50/50' : 'border-gray-100'
+                        }`}
                     >
                       {/* Mobile action strip — always visible at the very top on small screens */}
                       <div className="flex items-center gap-2 px-3 py-2 bg-gray-50 border-b border-gray-100 rounded-t-xl md:hidden">
@@ -960,11 +969,10 @@ export default function AdminHeroPromotions() {
                           <FaCog /> Manage
                         </button>
                         <button
-                          className={`px-3 py-1.5 rounded-lg text-xs font-black shadow-sm active:scale-95 flex items-center justify-center gap-1 ${
-                            x.isDefault
-                              ? 'bg-amber-50 text-amber-800 border border-amber-200'
-                              : 'bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-600 hover:text-white'
-                          }`}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-black shadow-sm active:scale-95 flex items-center justify-center gap-1 ${x.isDefault
+                            ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                            : 'bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-600 hover:text-white'
+                            }`}
                           onClick={() => setDeleteTarget(x)}
                           title={x.isDefault ? 'Default banner options' : 'Delete banner'}
                         >
@@ -1033,11 +1041,10 @@ export default function AdminHeroPromotions() {
                                     🎁 Free
                                   </span>
                                 ) : (
-                                  <span className={`font-bold uppercase ${
-                                    x.paymentStatus === 'paid' ? 'text-emerald-600' :
+                                  <span className={`font-bold uppercase ${x.paymentStatus === 'paid' ? 'text-emerald-600' :
                                     x.paymentStatus === 'refunded' ? 'text-rose-600' :
-                                    'text-amber-600'
-                                  }`}>
+                                      'text-amber-600'
+                                    }`}>
                                     {x.paymentStatus || 'unpaid'}
                                   </span>
                                 )}
@@ -1091,11 +1098,10 @@ export default function AdminHeroPromotions() {
                               <FaCog /> Manage / Review
                             </button>
                             <button
-                              className={`w-full px-3 py-1.5 rounded-lg text-xs font-bold transition-all text-center flex items-center justify-center gap-1.5 active:scale-95 cursor-pointer ${
-                                x.isDefault
-                                  ? 'bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200'
-                                  : 'bg-rose-50 hover:bg-rose-600 text-rose-700 hover:text-white border border-rose-200 hover:border-rose-600'
-                              }`}
+                              className={`w-full px-3 py-1.5 rounded-lg text-xs font-bold transition-all text-center flex items-center justify-center gap-1.5 active:scale-95 cursor-pointer ${x.isDefault
+                                ? 'bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200'
+                                : 'bg-rose-50 hover:bg-rose-600 text-rose-700 hover:text-white border border-rose-200 hover:border-rose-600'
+                                }`}
                               onClick={() => setDeleteTarget(x)}
                               title={x.isDefault ? 'Default banner (Locked)' : 'Delete banner'}
                             >
@@ -1104,16 +1110,16 @@ export default function AdminHeroPromotions() {
                           </div>
                         </div>
 
-                      {x.paymentProofUrl && (
-                        <div className="mt-3 pt-2 border-t border-dashed flex items-center justify-between">
-                          <div className="text-[10px] font-black text-gray-400 uppercase tracking-widest">Payment Proof</div>
-                          <a href={resolveFileUrl(x.paymentProofUrl)} target="_blank" rel="noreferrer" className="text-xs font-bold text-emerald-600 hover:underline flex items-center gap-1">
-                            <FaImage /> View
-                          </a>
-                        </div>
-                      )}
+                        {x.paymentProofUrl && (
+                          <div className="mt-3 pt-2 border-t border-dashed flex items-center justify-between">
+                            <div className="text-[10px] font-black text-gray-400 uppercase tracking-widest">Payment Proof</div>
+                            <a href={resolveFileUrl(x.paymentProofUrl)} target="_blank" rel="noreferrer" className="text-xs font-bold text-emerald-600 hover:underline flex items-center gap-1">
+                              <FaImage /> View
+                            </a>
+                          </div>
+                        )}
+                      </div>
                     </div>
-                  </div>
                   ))}
                   {!loading && currentItems.length === 0 && <div className="text-sm text-gray-500 py-6 text-center">No current applications.</div>}
                   {!loading && currentItems.length > 0 && filteredCurrentItems.length === 0 && (
@@ -1209,11 +1215,10 @@ export default function AdminHeroPromotions() {
                     )
                   )}
 
-                  <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${
-                    selectedApp.status === 'active' ? 'bg-emerald-100 text-emerald-800' :
+                  <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${selectedApp.status === 'active' ? 'bg-emerald-100 text-emerald-800' :
                     selectedApp.status === 'paused' ? 'bg-amber-100 text-amber-800' :
-                    'bg-slate-200 text-slate-700'
-                  }`}>
+                      'bg-slate-200 text-slate-700'
+                    }`}>
                     {selectedApp.status.toUpperCase()}
                   </span>
 
@@ -1222,9 +1227,8 @@ export default function AdminHeroPromotions() {
                       FREE (KES 0)
                     </span>
                   ) : (
-                    <span className={`text-xs font-black px-2.5 py-0.5 rounded-full border ${
-                      promoPaymentStatus === 'paid' ? 'bg-emerald-100 text-emerald-800 border-emerald-300' : 'bg-amber-100 text-amber-800 border-amber-300'
-                    }`}>
+                    <span className={`text-xs font-black px-2.5 py-0.5 rounded-full border ${promoPaymentStatus === 'paid' ? 'bg-emerald-100 text-emerald-800 border-emerald-300' : 'bg-amber-100 text-amber-800 border-amber-300'
+                      }`}>
                       {promoPaymentStatus === 'paid' ? `PAID (KES ${promoAmount})` : `UNPAID (KES ${promoAmount})`}
                     </span>
                   )}
@@ -1250,11 +1254,10 @@ export default function AdminHeroPromotions() {
                     <button
                       type="button"
                       onClick={() => setModalDropdownOpen(!modalDropdownOpen)}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-black border transition-all flex items-center gap-1.5 cursor-pointer ${
-                        modalDropdownOpen
-                          ? 'bg-slate-900 text-white border-slate-900 shadow-sm'
-                          : 'bg-white hover:bg-slate-100 text-slate-800 border-slate-300 shadow-sm'
-                      }`}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-black border transition-all flex items-center gap-1.5 cursor-pointer ${modalDropdownOpen
+                        ? 'bg-slate-900 text-white border-slate-900 shadow-sm'
+                        : 'bg-white hover:bg-slate-100 text-slate-800 border-slate-300 shadow-sm'
+                        }`}
                     >
                       <FaEllipsisH />
                       <span>More Actions</span>
@@ -1335,7 +1338,7 @@ export default function AdminHeroPromotions() {
                                   setSelectedApp(null)
                                   load()
                                 } catch (e) {
-                                  alert(e?.response?.data?.error || e.message)
+                                  showAlert(e?.response?.data?.error || e.message, 'error');
                                 }
                               }}
                               className="w-full px-3 py-2 text-xs font-bold text-red-600 hover:bg-red-50 flex items-center gap-2 cursor-pointer"
@@ -1397,7 +1400,7 @@ export default function AdminHeroPromotions() {
 
                     {/* 2-Column Grid: Details Section (Left) & Media Section (Right) */}
                     <div className="relative z-10 grid grid-cols-1 md:grid-cols-12 gap-4 items-stretch">
-                      
+
                       {/* DETAIL SECTION (Left: 5 cols on desktop) */}
                       <div className="md:col-span-5 flex flex-col justify-between space-y-3">
                         <div className="space-y-2.5">
@@ -1490,11 +1493,10 @@ export default function AdminHeroPromotions() {
                     <button
                       type="button"
                       onClick={() => setModalTab('content')}
-                      className={`px-3.5 py-2 border-b-2 transition-all flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
-                        modalTab === 'content'
-                          ? 'border-indigo-600 text-indigo-700 bg-indigo-50/50 rounded-t-lg'
-                          : 'border-transparent text-gray-500 hover:text-gray-900 hover:bg-gray-50'
-                      }`}
+                      className={`px-3.5 py-2 border-b-2 transition-all flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${modalTab === 'content'
+                        ? 'border-indigo-600 text-indigo-700 bg-indigo-50/50 rounded-t-lg'
+                        : 'border-transparent text-gray-500 hover:text-gray-900 hover:bg-gray-50'
+                        }`}
                     >
                       <FaEdit />
                       <span>Content & Copy</span>
@@ -1503,11 +1505,10 @@ export default function AdminHeroPromotions() {
                     <button
                       type="button"
                       onClick={() => setModalTab('media')}
-                      className={`px-3.5 py-2 border-b-2 transition-all flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
-                        modalTab === 'media'
-                          ? 'border-indigo-600 text-indigo-700 bg-indigo-50/50 rounded-t-lg'
-                          : 'border-transparent text-gray-500 hover:text-gray-900 hover:bg-gray-50'
-                      }`}
+                      className={`px-3.5 py-2 border-b-2 transition-all flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${modalTab === 'media'
+                        ? 'border-indigo-600 text-indigo-700 bg-indigo-50/50 rounded-t-lg'
+                        : 'border-transparent text-gray-500 hover:text-gray-900 hover:bg-gray-50'
+                        }`}
                     >
                       <FaImage />
                       <span>Media & Placement</span>
@@ -1516,11 +1517,10 @@ export default function AdminHeroPromotions() {
                     <button
                       type="button"
                       onClick={() => setModalTab('schedule')}
-                      className={`px-3.5 py-2 border-b-2 transition-all flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
-                        modalTab === 'schedule'
-                          ? 'border-indigo-600 text-indigo-700 bg-indigo-50/50 rounded-t-lg'
-                          : 'border-transparent text-gray-500 hover:text-gray-900 hover:bg-gray-50'
-                      }`}
+                      className={`px-3.5 py-2 border-b-2 transition-all flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${modalTab === 'schedule'
+                        ? 'border-indigo-600 text-indigo-700 bg-indigo-50/50 rounded-t-lg'
+                        : 'border-transparent text-gray-500 hover:text-gray-900 hover:bg-gray-50'
+                        }`}
                     >
                       <FaClock />
                       <span>Schedule & Lifecycle</span>
@@ -1529,11 +1529,10 @@ export default function AdminHeroPromotions() {
                     <button
                       type="button"
                       onClick={() => setModalTab('payment')}
-                      className={`px-3.5 py-2 border-b-2 transition-all flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
-                        modalTab === 'payment'
-                          ? 'border-indigo-600 text-indigo-700 bg-indigo-50/50 rounded-t-lg'
-                          : 'border-transparent text-gray-500 hover:text-gray-900 hover:bg-gray-50'
-                      }`}
+                      className={`px-3.5 py-2 border-b-2 transition-all flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${modalTab === 'payment'
+                        ? 'border-indigo-600 text-indigo-700 bg-indigo-50/50 rounded-t-lg'
+                        : 'border-transparent text-gray-500 hover:text-gray-900 hover:bg-gray-50'
+                        }`}
                     >
                       <FaMoneyBillWave />
                       <span>Billing & Payments</span>
@@ -1542,9 +1541,8 @@ export default function AdminHeroPromotions() {
                           FREE
                         </span>
                       ) : (
-                        <span className={`px-1.5 py-0.2 rounded text-[9px] font-black border ${
-                          promoPaymentStatus === 'paid' ? 'bg-emerald-100 text-emerald-700 border-emerald-200' : 'bg-amber-100 text-amber-700 border-amber-200'
-                        }`}>
+                        <span className={`px-1.5 py-0.2 rounded text-[9px] font-black border ${promoPaymentStatus === 'paid' ? 'bg-emerald-100 text-emerald-700 border-emerald-200' : 'bg-amber-100 text-amber-700 border-amber-200'
+                          }`}>
                           KES {promoAmount}
                         </span>
                       )}
@@ -1554,11 +1552,10 @@ export default function AdminHeroPromotions() {
                       <button
                         type="button"
                         onClick={() => setModalTab('seller')}
-                        className={`px-3.5 py-2 border-b-2 transition-all flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
-                          modalTab === 'seller'
-                            ? 'border-indigo-600 text-indigo-700 bg-indigo-50/50 rounded-t-lg'
-                            : 'border-transparent text-gray-500 hover:text-gray-900 hover:bg-gray-50'
-                        }`}
+                        className={`px-3.5 py-2 border-b-2 transition-all flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${modalTab === 'seller'
+                          ? 'border-indigo-600 text-indigo-700 bg-indigo-50/50 rounded-t-lg'
+                          : 'border-transparent text-gray-500 hover:text-gray-900 hover:bg-gray-50'
+                          }`}
                       >
                         <FaStore />
                         <span>Seller & Products ({pids.length})</span>
@@ -1648,9 +1645,8 @@ export default function AdminHeroPromotions() {
                           <button
                             type="button"
                             disabled={trustPoints.length >= 3}
-                            className={`text-xs font-bold flex items-center gap-1 ${
-                              trustPoints.length >= 3 ? 'text-gray-400 cursor-not-allowed' : 'text-emerald-600 hover:text-emerald-700 cursor-pointer'
-                            }`}
+                            className={`text-xs font-bold flex items-center gap-1 ${trustPoints.length >= 3 ? 'text-gray-400 cursor-not-allowed' : 'text-emerald-600 hover:text-emerald-700 cursor-pointer'
+                              }`}
                             onClick={() => {
                               if (trustPoints.length >= 3) return
                               setTrustPoints([...trustPoints, { icon: '✨', text: 'New Feature' }])
@@ -1728,22 +1724,20 @@ export default function AdminHeroPromotions() {
                           <button
                             type="button"
                             onClick={() => setPromoMediaMode('image')}
-                            className={`p-2.5 rounded-xl border text-xs font-black flex items-center justify-center gap-2 transition-all cursor-pointer ${
-                              promoMediaMode === 'image'
-                                ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm'
-                                : 'bg-white hover:bg-gray-50 text-gray-700 border-gray-300'
-                            }`}
+                            className={`p-2.5 rounded-xl border text-xs font-black flex items-center justify-center gap-2 transition-all cursor-pointer ${promoMediaMode === 'image'
+                              ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm'
+                              : 'bg-white hover:bg-gray-50 text-gray-700 border-gray-300'
+                              }`}
                           >
                             <FaImage /> Image Background
                           </button>
                           <button
                             type="button"
                             onClick={() => setPromoMediaMode('video')}
-                            className={`p-2.5 rounded-xl border text-xs font-black flex items-center justify-center gap-2 transition-all cursor-pointer ${
-                              promoMediaMode === 'video'
-                                ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm'
-                                : 'bg-white hover:bg-gray-50 text-gray-700 border-gray-300'
-                            }`}
+                            className={`p-2.5 rounded-xl border text-xs font-black flex items-center justify-center gap-2 transition-all cursor-pointer ${promoMediaMode === 'video'
+                              ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm'
+                              : 'bg-white hover:bg-gray-50 text-gray-700 border-gray-300'
+                              }`}
                           >
                             <FaVideo /> Video Banner
                           </button>
@@ -1825,11 +1819,10 @@ export default function AdminHeroPromotions() {
                                   key={vt.id}
                                   type="button"
                                   onClick={() => setPromoVideoType(vt.id)}
-                                  className={`p-2 rounded-lg text-xs font-bold border text-center transition-all cursor-pointer ${
-                                    promoVideoType === vt.id
-                                      ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm'
-                                      : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-100'
-                                  }`}
+                                  className={`p-2 rounded-lg text-xs font-bold border text-center transition-all cursor-pointer ${promoVideoType === vt.id
+                                    ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm'
+                                    : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-100'
+                                    }`}
                                 >
                                   {vt.label}
                                 </button>
@@ -1881,11 +1874,10 @@ export default function AdminHeroPromotions() {
                                     setPromoBannerLocation(next)
                                   }
                                 }}
-                                className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-all cursor-pointer ${
-                                  isSelected
-                                    ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
-                                    : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-100'
-                                }`}
+                                className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-all cursor-pointer ${isSelected
+                                  ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
+                                  : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-100'
+                                  }`}
                               >
                                 {isSelected ? '✓ ' : ''}{item.label}
                               </button>
@@ -2053,7 +2045,7 @@ export default function AdminHeroPromotions() {
                                   { value: 'fastfood', label: '🍔 Fast Food' },
                                   { value: 'products', label: '🛍️ Products' },
                                   { value: 'services', label: '🛠️ Services' },
-                                   { value: 'blog', label: '📰 Blog' },
+                                  { value: 'blog', label: '📰 Blog' },
                                   { value: 'all', label: '🌐 All Pages (Global)' },
                                 ].map(item => {
                                   const curr = Array.isArray(promoFallbackLocation) ? promoFallbackLocation : [promoFallbackLocation || 'homepage']
@@ -2080,11 +2072,10 @@ export default function AdminHeroPromotions() {
                                           setPromoFallbackLocation(next)
                                         }
                                       }}
-                                      className={`px-2.5 py-1 rounded-lg text-xs font-bold border transition-all cursor-pointer ${
-                                        isSelected
-                                          ? 'bg-amber-600 text-white border-amber-600 shadow-sm'
-                                          : 'bg-white text-amber-900 border-amber-300 hover:bg-amber-100'
-                                      }`}
+                                      className={`px-2.5 py-1 rounded-lg text-xs font-bold border transition-all cursor-pointer ${isSelected
+                                        ? 'bg-amber-600 text-white border-amber-600 shadow-sm'
+                                        : 'bg-white text-amber-900 border-amber-300 hover:bg-amber-100'
+                                        }`}
                                     >
                                       {isSelected ? '✓ ' : ''}{item.label}
                                     </button>
@@ -2142,11 +2133,10 @@ export default function AdminHeroPromotions() {
                             <div className="flex items-center gap-2 text-blue-900 font-black text-sm uppercase tracking-wider">
                               <FaMoneyBillWave className="text-blue-600" /> Commercial Campaign Billing ({selectedApp.isSystem ? 'Admin Platform Sponsor' : 'Seller Paid'})
                             </div>
-                            <span className={`text-xs font-black uppercase tracking-wider px-3 py-1 rounded-full ${
-                              promoPaymentStatus === 'paid' ? 'bg-emerald-600 text-white shadow-sm' :
+                            <span className={`text-xs font-black uppercase tracking-wider px-3 py-1 rounded-full ${promoPaymentStatus === 'paid' ? 'bg-emerald-600 text-white shadow-sm' :
                               promoPaymentStatus === 'refunded' ? 'bg-orange-600 text-white shadow-sm' :
-                              'bg-amber-500 text-white shadow-sm'
-                            }`}>
+                                'bg-amber-500 text-white shadow-sm'
+                              }`}>
                               {promoPaymentStatus.toUpperCase()}
                             </span>
                           </div>
@@ -2260,9 +2250,8 @@ export default function AdminHeroPromotions() {
                             </div>
 
                             {/* Total Billed / Summary Card */}
-                            <div className={`p-3.5 rounded-xl border-2 shadow-sm flex items-center justify-between ${
-                              promoIsFree ? 'bg-purple-50/70 border-purple-300' : 'bg-indigo-50/70 border-indigo-300'
-                            }`}>
+                            <div className={`p-3.5 rounded-xl border-2 shadow-sm flex items-center justify-between ${promoIsFree ? 'bg-purple-50/70 border-purple-300' : 'bg-indigo-50/70 border-indigo-300'
+                              }`}>
                               <div>
                                 <span className={`text-[10px] font-black uppercase tracking-wider ${promoIsFree ? 'text-purple-700' : 'text-indigo-700'}`}>
                                   Total Billed / Money Paid
@@ -2931,7 +2920,7 @@ export default function AdminHeroPromotions() {
                         setDeleteTarget(null)
                         load()
                       } catch (err) {
-                        alert(err?.response?.data?.error || err.message)
+                        showAlert(err?.response?.data?.error || err.message, 'error');
                       } finally {
                         setDeleting(false)
                       }
@@ -2946,6 +2935,7 @@ export default function AdminHeroPromotions() {
           </div>
         )}
       </Modal>
+      <AlertDialogComponent />
     </div>
   )
 }

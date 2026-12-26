@@ -132,7 +132,7 @@ function HomeProductCard({
 
         if (matchingItems.length > 0) {
           for (const item of matchingItems) {
-            await removeFromCart(product.id, itemType, { variantId: item.variantId });
+            await removeFromCart(product.id, itemType, { cartItemId: item.id, variantId: item.variantId });
           }
         } else {
           await removeFromCart(product.id, itemType);

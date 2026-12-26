@@ -12,6 +12,7 @@ export default function Customer() {
   const customerBottomNavItems = [
     { icon: '👤', label: 'My Account', path: '/customer', end: true },
     { icon: '📦', label: 'Orders', path: '/customer/orders' },
+    { icon: '⭐', label: 'Loyalty', path: '/customer/loyalty-points' },
     { icon: '💰', label: 'Wallet', path: '/customer/wallet' },
     { icon: '🔄', label: 'Returns', path: '/customer/returns' },
   ];
@@ -22,8 +23,9 @@ export default function Customer() {
   };
 
   // Check if user is fully verified for work with us access
-  const userRoles = user?.roles || [user?.role];
+  const userRoles = Array.isArray(user?.roles) ? user.roles : (user?.role ? [user.role] : []);
   const isAdmin = userRoles.some(r => ['admin', 'superadmin', 'super_admin'].includes(r));
+  const isWorker = userRoles.includes('fastfood_worker') || isAdmin;
   const isVerified = isAdmin || (user?.emailVerified === true && user?.phoneVerified === true && user?.nationalIdStatus === 'approved');
 
   // Handle Work with Us click with verification check
@@ -60,18 +62,21 @@ export default function Customer() {
 
   const menuItems = [
     { to: "/customer", label: "Overview", icon: "🏠", end: true },
+    ...(isWorker ? [{ to: "/worker/dashboard", label: "Kitchen Dashboard", icon: "👨‍🍳", color: "orange" }] : []),
     { to: "/customer/orders", label: "My Orders", icon: "📦" },
     { to: "/customer/returns", label: "My Returns", icon: "🔄" },
     { to: "/customer/wishlist", label: "Wishlist", icon: "❤️" },
     { to: "/customer/wallet", label: "Wallet", icon: "💰" },
+    { to: "/customer/loyalty-points", label: "Loyalty Points", icon: "⭐" },
     {
       label: "Subscriptions",
       icon: "🍽️",
       isParent: true,
       children: [
-        { to: "/customer/meal-plans", label: "Meal Plans", icon: "🍽️" },
-        { to: "/customer/my-subscription", label: "My Subscription", icon: "📋" },
-        { to: "/customer/subscriptions/create", label: "Create Meal Plan", icon: "➕" },
+        { to: "/customer/meal-plans", label: "Available Meal Plans", icon: "🍽️" },
+        { to: "/customer/benefit-packages", label: "Benefit Packages", icon: "💎" },
+        { to: "/customer/subscriptions", label: "My Subscribed Plans", icon: "📋" },
+        { to: "/customer/meal-plans/create", label: "Build Meal Plan", icon: "➕" },
       ]
     },
     { to: "/customer/applications", label: "Applications", icon: "📄" },
@@ -155,7 +160,7 @@ export default function Customer() {
                     end={item.end}
                     onClick={item.onClick || (() => setIsSidebarOpen(false))}
                     className={({ isActive }) => `flex items-center gap-2 px-4 py-2 lg:py-2.5 lg:px-4 rounded-xl transition-all duration-200 text-[9px] lg:text-[15px] font-bold uppercase tracking-tight ${isActive
-                      ? item.color === 'green' ? 'bg-green-600 text-white shadow-lg shadow-green-100' : 'bg-blue-600 text-white shadow-lg shadow-blue-100'
+                      ? item.color === 'green' ? 'bg-green-600 text-white shadow-lg shadow-green-100' : item.color === 'orange' ? 'bg-amber-600 text-white shadow-lg shadow-amber-100' : 'bg-blue-600 text-white shadow-lg shadow-blue-100'
                       : 'text-gray-500 hover:bg-gray-100 hover:text-blue-600'
                       }`}
                   >

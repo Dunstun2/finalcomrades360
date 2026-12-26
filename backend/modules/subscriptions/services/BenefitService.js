@@ -1,4 +1,4 @@
-const { Subscription, Plan, PlanBenefit, Feature, PackageBenefit } = require('../../../database/models.registry');
+const { Subscription, Plan, Benefit, Feature } = require('../../../database/models.registry');
 const { Op } = require('sequelize');
 
 class BenefitService {
@@ -22,51 +22,120 @@ class BenefitService {
   /**
    * Resolves the current benefit record for an active subscription.
    * Accounts for temporal benefit overrides (start/end dates).
+   * Plan-specific benefit overrides take precedence over attached package benefits.
    */
   async getActiveBenefit(subscription, featureCode) {
-    if (!subscription || !subscription.planId) return null;
+    if (!subscription) return null;
 
-    const now = new Date();
-
-    // Query benefits for this plan specifically (overrides)
-    let benefit = await PlanBenefit.findOne({
-      where: {
-        planId: subscription.planId,
-        featureCode,
-        [Op.or]: [
-          {
-            startDate: { [Op.lte]: now },
-            endDate: { [Op.gte]: now }
-          },
-          {
-            startDate: null,
-            endDate: null
-          }
-        ]
-      }
-    });
-
-    if (!benefit && subscription.plan && subscription.plan.benefitPackageId) {
-      // Query from the attached benefit package
-      benefit = await PackageBenefit.findOne({
-        where: {
-          packageId: subscription.plan.benefitPackageId,
-          featureCode,
-          [Op.or]: [
-            {
-              startDate: { [Op.lte]: now },
-              endDate: { [Op.gte]: now }
-            },
-            {
-              startDate: null,
-              endDate: null
-            }
-          ]
-        }
-      });
+    let plan = subscription.plan;
+    if (!plan && subscription.planId) {
+      plan = await Plan.findByPk(subscription.planId);
     }
 
-    return benefit;
+    const now = new Date();
+    const dateCondition = {
+      [Op.and]: [
+        {
+          [Op.or]: [
+            { startDate: null },
+            { startDate: { [Op.lte]: now } }
+          ]
+        },
+        {
+          [Op.or]: [
+            { endDate: null },
+            { endDate: { [Op.gte]: now } }
+          ]
+        }
+      ]
+    };
+
+    // 1. Explicit Plan Override: Check plan-specific benefit first
+    if (subscription.planId) {
+      const planBenefit = await Benefit.findOne({
+        where: {
+          planId: subscription.planId,
+          featureCode,
+          ...dateCondition
+        },
+        include: [{ model: Feature, as: 'feature' }]
+      });
+      if (planBenefit) return planBenefit;
+    }
+
+    // 2. Attached Package Benefit: Check package benefit if plan inherits from a package
+    if (plan && plan.benefitPackageId) {
+      const packageBenefit = await Benefit.findOne({
+        where: {
+          packageId: plan.benefitPackageId,
+          featureCode,
+          ...dateCondition
+        },
+        include: [{ model: Feature, as: 'feature' }]
+      });
+      if (packageBenefit) return packageBenefit;
+    }
+
+    return null;
+  }
+
+  /**
+   * Resolves ALL active benefits for an active subscription.
+   * Plan-specific benefits override attached package benefits with the same featureCode.
+   */
+  async getAllActiveBenefits(subscription) {
+    if (!subscription) return [];
+
+    let plan = subscription.plan;
+    if (!plan && subscription.planId) {
+      plan = await Plan.findByPk(subscription.planId);
+    }
+
+    const now = new Date();
+    const dateCondition = {
+      [Op.and]: [
+        {
+          [Op.or]: [
+            { startDate: null },
+            { startDate: { [Op.lte]: now } }
+          ]
+        },
+        {
+          [Op.or]: [
+            { endDate: null },
+            { endDate: { [Op.gte]: now } }
+          ]
+        }
+      ]
+    };
+
+    const benefitMap = new Map();
+
+    // 1. First load package benefits (base layer)
+    if (plan && plan.benefitPackageId) {
+      const pkgBenefits = await Benefit.findAll({
+        where: {
+          packageId: plan.benefitPackageId,
+          ...dateCondition
+        },
+        include: [{ model: Feature, as: 'feature' }]
+      });
+      pkgBenefits.forEach(b => benefitMap.set(b.featureCode, b));
+    }
+
+    // 2. Then load plan-specific benefits (override layer)
+    if (subscription.planId) {
+      const planBenefits = await Benefit.findAll({
+        where: {
+          planId: subscription.planId,
+          ...dateCondition
+        },
+        include: [{ model: Feature, as: 'feature' }]
+      });
+      planBenefits.forEach(b => benefitMap.set(b.featureCode, b));
+    }
+
+    return Array.from(benefitMap.values());
   }
 
   /**
@@ -79,16 +148,18 @@ class BenefitService {
     const benefit = await this.getActiveBenefit(sub, featureCode);
     if (!benefit) return false;
 
-    // For boolean feature check, if limitType is boolean, return value is true
+    const val = typeof benefit.value === 'string' ? JSON.parse(benefit.value || '{}') : (benefit.value || {});
+
+    // For boolean feature check, if limitType is boolean, check enabled
     if (benefit.limitType === 'boolean') {
-      return !!benefit.value.enabled;
+      return val.enabled !== false;
     }
 
-    return true; // Counter or rate features imply access exists
+    return true; // Counter, rate, quota, tier, priority implies access
   }
 
   /**
-   * Gets the numerical value or limit configuration for a feature.
+   * Gets the parsed value or limit configuration for a feature.
    */
   async getBenefitValue(userId, featureCode) {
     const sub = await this.getActiveSubscription(userId);
@@ -97,7 +168,56 @@ class BenefitService {
     const benefit = await this.getActiveBenefit(sub, featureCode);
     if (!benefit) return null;
 
-    return benefit.value;
+    return typeof benefit.value === 'string' ? JSON.parse(benefit.value || '{}') : (benefit.value || {});
+  }
+
+  /**
+   * Calculates discount percentage and max discount cap for an order.
+   */
+  async getDiscountForOrder(subscription, orderAmount = 0, featureCodes = ['meal_discount', 'service_discount', 'laundry_discount', 'disc']) {
+    if (!subscription) return { discountPercent: 0, maxDiscount: 0, applies: false };
+
+    let benefit = null;
+    for (const code of featureCodes) {
+      benefit = await this.getActiveBenefit(subscription, code);
+      if (benefit) break;
+    }
+
+    if (!benefit) return { discountPercent: 0, maxDiscount: 0, applies: false };
+
+    const val = typeof benefit.value === 'string' ? JSON.parse(benefit.value || '{}') : (benefit.value || {});
+    const minOrder = val.conditions?.minOrderValue || val.minOrderValue || 0;
+    if (orderAmount > 0 && orderAmount < minOrder) {
+      return { discountPercent: 0, maxDiscount: 0, applies: false, reason: `Minimum order of KES ${minOrder} required` };
+    }
+
+    const discountPercent = val.discountPercent || val.amount || 0;
+    const maxDiscount = val.maxDiscount || 0;
+
+    return {
+      discountPercent,
+      maxDiscount,
+      applies: discountPercent > 0,
+      benefit
+    };
+  }
+
+  /**
+   * Determines if a subscription entitles the user to free delivery on an order.
+   */
+  async hasFreeDelivery(subscription, orderAmount = 0) {
+    if (!subscription) return false;
+
+    const fdBenefit = await this.getActiveBenefit(subscription, 'free_delivery');
+    if (!fdBenefit) return false;
+
+    const val = typeof fdBenefit.value === 'string' ? JSON.parse(fdBenefit.value || '{}') : (fdBenefit.value || {});
+    if (val.enabled === false) return false;
+
+    const minOrder = val.conditions?.minOrderValue || val.minOrderValue || 0;
+    if (orderAmount > 0 && orderAmount < minOrder) return false;
+
+    return true;
   }
 }
 

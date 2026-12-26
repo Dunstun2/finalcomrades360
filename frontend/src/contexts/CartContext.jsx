@@ -484,30 +484,56 @@ export function CartProvider({ children }) {
     }
   }, [refresh, calculateSummary, getActiveCartType, toast]);
 
-  const clearCart = useCallback(async () => {
+  const clearCart = useCallback(async (scope = null) => {
     const cartType = getActiveCartType();
+    const keepItem = (item) => {
+      if (scope === 'fastfood') return item.itemType !== 'fastfood';
+      if (scope === 'products') return item.itemType === 'fastfood';
+      return false;
+    };
 
-    // 1. Reset in-memory state immediately
-    setCart({ items: [], summary: { subtotal: 0, deliveryFee: 0, totalCommission: 0, total: 0, itemCount: 0 } });
-    setCount(0);
-
-    // 2. Clear all possible local storage keys for guests
-    localStorage.removeItem('cartState_personal');
-    localStorage.removeItem('cartState_marketing');
-    localStorage.removeItem('queued_fastfood_items');
+    // 1. Reset in-memory state immediately (only selected scope when provided)
+    if (scope === 'fastfood' || scope === 'products') {
+      setCart(prevCart => {
+        const remainingItems = (prevCart?.items || []).filter(keepItem);
+        const summary = calculateSummary(remainingItems);
+        setCount(summary.itemCount || 0);
+        if (!user) {
+          const storageKey = `cartState_${cartType}`;
+          if (remainingItems.length > 0) {
+            localStorage.setItem(storageKey, JSON.stringify({ ...prevCart, items: remainingItems, summary }));
+          } else {
+            localStorage.removeItem(storageKey);
+          }
+        }
+        return { ...prevCart, items: remainingItems, summary };
+      });
+      if (scope === 'fastfood') {
+        localStorage.removeItem('queued_fastfood_items');
+      }
+    } else {
+      setCart({ items: [], summary: { subtotal: 0, deliveryFee: 0, totalCommission: 0, total: 0, itemCount: 0 } });
+      setCount(0);
+      localStorage.removeItem('cartState_personal');
+      localStorage.removeItem('cartState_marketing');
+      localStorage.removeItem('queued_fastfood_items');
+    }
 
     try {
       if (localStorage.getItem('token')) {
-        // 3. Clear backend cart for logged in users
-        await api.delete(`/cart?cartType=${cartType}`);
-        // Silent refresh to sync with backend state
+        const params = new URLSearchParams({ cartType });
+        if (scope === 'fastfood' || scope === 'products') {
+          params.append('scope', scope);
+        }
+        await api.delete(`/cart?${params.toString()}`);
         await refresh(true);
       }
     } catch (error) {
       console.error('[CartContext] Failed to clear backend cart:', error);
       if (localStorage.getItem('token')) await refresh(true);
+      throw error;
     }
-  }, [refresh, getActiveCartType]);
+  }, [refresh, getActiveCartType, calculateSummary, user]);
 
   const addToCart = useCallback(async (productId, quantity = 1, options = {}) => {
     const productIdNum = Number(productId);
@@ -570,8 +596,15 @@ export function CartProvider({ children }) {
                 const itemToRemove = existingVariants.find(ev => ev.id === id);
                 if (itemToRemove) {
                   try {
-                    const query = `type=product&cartType=${cartType}&variantId=${encodeURIComponent(itemToRemove.variantId || '')}`;
-                    await api.delete(`/cart/${productIdNum}?${query}`);
+                    const params = new URLSearchParams({
+                      type: 'product',
+                      cartType,
+                      variantId: itemToRemove.variantId || ''
+                    });
+                    if (/^\d+$/.test(String(itemToRemove.id || ''))) {
+                      params.append('cartItemId', String(itemToRemove.id));
+                    }
+                    await api.delete(`/cart/${productIdNum}?${params.toString()}`);
                   } catch (e) {
                     console.error('Failed to remove variant during replacement:', e);
                   }
@@ -660,6 +693,9 @@ export function CartProvider({ children }) {
                       comboId: itemToRemove.comboId || '',
                       batchId: itemToRemove.batchId || ''
                     });
+                    if (/^\d+$/.test(String(itemToRemove.id || ''))) {
+                      params.append('cartItemId', String(itemToRemove.id));
+                    }
                     await api.delete(`/cart/${productIdNum}?${params.toString()}`);
                   } catch (e) {
                     console.error('Failed to remove fastfood item during replacement:', e);
@@ -799,10 +835,14 @@ export function CartProvider({ children }) {
 
   const removeFromCart = useCallback(async (productId, type = 'product', options = {}) => {
     const cartType = getActiveCartType();
+    const hasNumericCartItemId = /^\d+$/.test(String(options.cartItemId ?? ''));
 
     setCart(prevCart => {
       if (!prevCart) return prevCart;
       const updatedItems = prevCart.items.filter(item => {
+        if (options.cartItemId !== undefined && options.cartItemId !== null && item.id !== undefined && item.id !== null) {
+          return String(item.id) !== String(options.cartItemId);
+        }
         const isMatch = (type === 'fastfood' && String(item.fastFoodId) === String(productId) && (item.variantId || null) === (options.variantId || null) && (item.comboId || null) === (options.comboId || null)) ||
           (type === 'service' && String(item.serviceId) === String(productId)) ||
           (type === 'product' && String(item.productId) === String(productId) && (item.variantId || null) === (options.variantId || null));
@@ -828,11 +868,18 @@ export function CartProvider({ children }) {
           comboId: options.comboId || '',
           batchId: options.batchId || ''
         });
+        if (hasNumericCartItemId) {
+          params.append('cartItemId', String(options.cartItemId));
+        }
         await api.delete(`/cart/${productId}?${params.toString()}`);
         await refresh(true);
       }
     } catch (error) {
       if (localStorage.getItem('token')) await refresh(true);
+      // Treat 404 (item already absent on server) as synced instead of throwing a false error
+      if (error?.response?.status !== 404) {
+        throw error;
+      }
     }
   }, [refresh, calculateSummary, getActiveCartType, user]);
 

@@ -4,6 +4,7 @@ import { toast } from 'react-toastify';
 import LoadingSpinner from '@/shared/components/LoadingSpinner';
 import AdminPlanEditorModal from '../components/AdminPlanEditorModal';
 import AdminBenefitPackageModal from '../components/AdminBenefitPackageModal';
+import BenefitPackagesTable from '../components/BenefitPackagesTable';
 import PaymentVerificationQueue from '../components/PaymentVerificationQueue';
 import SavedCostProjectionTable from '@/shared/components/SavedCostProjectionTable';
 import ScheduleProjectedCost from '@/shared/components/ScheduleProjectedCost';
@@ -81,6 +82,9 @@ export default function AdminSubscriptions() {
   const [loadingOccurrences, setLoadingOccurrences] = useState(false);
   const [selectedSubscriptionSchedule, setSelectedSubscriptionSchedule] = useState(null);
   const [selectedSubscriptionBenefits, setSelectedSubscriptionBenefits] = useState([]);
+  const [loadingBenefits, setLoadingBenefits] = useState(false);
+  const [subscriptionInvoices, setSubscriptionInvoices] = useState([]);
+  const [loadingInvoices, setLoadingInvoices] = useState(false);
   const [fastFoodItems, setFastFoodItems] = useState([]);
   const [loadingScheduleDetails, setLoadingScheduleDetails] = useState(false);
 
@@ -94,6 +98,14 @@ export default function AdminSubscriptions() {
   const [extendDays, setExtendDays] = useState(0);
   const [overrideReason, setOverrideReason] = useState('');
   const [isUpdatingStatus, setIsUpdatingStatus] = useState(false);
+
+  // Subscription Messages / Events state
+  const [subscriptionEvents, setSubscriptionEvents] = useState([]);
+  const [loadingEvents, setLoadingEvents] = useState(false);
+  const [adminReplyText, setAdminReplyText] = useState('');
+  const [adminReplyFile, setAdminReplyFile] = useState(null);
+  const [adminReplyFilePreview, setAdminReplyFilePreview] = useState(null);
+  const [adminReplyLoading, setAdminReplyLoading] = useState(false);
 
   // Plan Migration state (Gap #11)
   const [migrationModal, setMigrationModal] = useState({ isOpen: false, targetPlanId: '', reason: '' });
@@ -113,7 +125,7 @@ export default function AdminSubscriptions() {
   useEffect(() => {
     const fetchPendingCount = async () => {
       try {
-        const res = await api.get('/admin/payments/pending');
+        const res = await api.get('/admin/payments/pending-verification');
         const count = res.data?.payments?.length || (Array.isArray(res.data) ? res.data.length : 0);
         setPendingVerificationCount(count);
       } catch (e) {
@@ -129,8 +141,15 @@ export default function AdminSubscriptions() {
     setLoading(true);
     try {
       if (activeTab === 'plans') {
-        const data = await subscriptionService.getAllPlans();
-        setPlans(data || []);
+        const [plansData, packagesData] = await Promise.all([
+          subscriptionService.getAllPlans(),
+          subscriptionService.getBenefitPackages().catch(err => {
+            console.warn('Failed to prefetch packages on plans tab:', err);
+            return [];
+          })
+        ]);
+        setPlans(plansData || []);
+        setPackages(packagesData || []);
       } else if (activeTab === 'packages') {
         const data = await subscriptionService.getBenefitPackages();
         setPackages(data || []);
@@ -217,6 +236,21 @@ export default function AdminSubscriptions() {
     setShowPackageModal(true);
   };
 
+  const handleDuplicatePackage = async (pkg) => {
+    const newName = window.prompt(`Enter name for duplicated package:`, `${pkg.name} (Copy)`);
+    if (!newName || !newName.trim()) return;
+    try {
+      setLoading(true);
+      await subscriptionService.duplicateBenefitPackage(pkg.id, newName.trim());
+      toast.success('Benefit package duplicated successfully');
+      fetchData();
+    } catch (err) {
+      toast.error(err.response?.data?.error || 'Failed to duplicate package');
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const handleDeletePlan = async (plan) => {
     try {
       setLoading(true);
@@ -292,14 +326,33 @@ export default function AdminSubscriptions() {
     setActiveModalTab('overview');
     setShowSubscriptionDetails(true);
 
+    // Fetch subscription events (messages/timeline)
+    setLoadingEvents(true);
+    setSubscriptionEvents([]);
+    api.get(`/subscriptions/admin/${subscription.id}/events`)
+      .then(res => setSubscriptionEvents(res.data || []))
+      .catch(err => console.warn('Could not load subscription events:', err))
+      .finally(() => setLoadingEvents(false));
+
     // Fetch active benefits summary (Gap #16)
+    setLoadingBenefits(true);
     try {
       const benefitsData = await subscriptionService.getSubscriptionBenefits(subscription.id);
-      setSelectedSubscriptionBenefits(benefitsData || []);
+      setSelectedSubscriptionBenefits(Array.isArray(benefitsData) ? benefitsData : (benefitsData?.benefits || []));
     } catch (e) {
       console.warn('Could not load specific benefits:', e);
       setSelectedSubscriptionBenefits([]);
+    } finally {
+      setLoadingBenefits(false);
     }
+
+    // Fetch invoices fresh (Gap #10)
+    setLoadingInvoices(true);
+    setSubscriptionInvoices(subscription.invoices || []);
+    api.get(`/subscriptions/admin/${subscription.id}/invoices`)
+      .then(res => setSubscriptionInvoices(res.data || []))
+      .catch(err => console.warn('Could not load subscription invoices:', err))
+      .finally(() => setLoadingInvoices(false));
 
     // Fetch meal occurrences and schedule details if it's a meal subscription
     if (subscription.plan?.type === 'meal') {
@@ -310,16 +363,17 @@ export default function AdminSubscriptions() {
         subscriptionService.getMealOccurrences(subscription.id).catch(err => {
           console.error('Failed to load meal occurrences:', err);
           return [];
+        }),
+        // Always fetch schedule — needed for Delivery Address on Overview tab
+        subscriptionService.getMealSchedule(subscription.id).catch(err => {
+          console.error('Failed to load meal schedule:', err);
+          return null;
         })
       ];
 
       const hasSnapshot = !!subscription.costProjectionSnapshot;
       if (!hasSnapshot) {
         promises.push(
-          subscriptionService.getMealSchedule(subscription.id).catch(err => {
-            console.error('Failed to load meal schedule:', err);
-            return null;
-          }),
           api.get('/fastfood?limit=1000').then(res => res.data?.data || (Array.isArray(res.data) ? res.data : [])).catch(err => {
             console.error('Failed to load fast food items:', err);
             return [];
@@ -330,9 +384,9 @@ export default function AdminSubscriptions() {
       try {
         const results = await Promise.all(promises);
         setSubscriptionOccurrences(results[0] || []);
+        setSelectedSubscriptionSchedule(results[1]);
 
         if (!hasSnapshot) {
-          setSelectedSubscriptionSchedule(results[1]);
           setFastFoodItems(results[2] || []);
         }
       } catch (err) {
@@ -351,6 +405,45 @@ export default function AdminSubscriptions() {
     setSubscriptionOccurrences([]);
     setSelectedSubscriptionSchedule(null);
     setSelectedSubscriptionBenefits([]);
+    setSubscriptionInvoices([]);
+    setSubscriptionEvents([]);
+    setAdminReplyText('');
+    setAdminReplyFile(null);
+    setAdminReplyFilePreview(null);
+  };
+
+  // Admin sends a reply message on a subscription
+  const handleAdminSendMessage = async (subscriptionId) => {
+    if (!adminReplyText.trim() && !adminReplyFile) return;
+    setAdminReplyLoading(true);
+    try {
+      let attachmentUrl = null;
+      let attachmentType = null;
+      if (adminReplyFile) {
+        const formData = new FormData();
+        formData.append('file', adminReplyFile);
+        const uploadRes = await api.post('/upload', formData, { headers: { 'Content-Type': 'multipart/form-data' } });
+        attachmentUrl = uploadRes.data?.url || uploadRes.data?.path || null;
+        attachmentType = adminReplyFile.type?.startsWith('image/') ? 'image' : 'document';
+      }
+      await api.post(`/subscriptions/admin/${subscriptionId}/message`, {
+        message: adminReplyText.trim() || '(See attachment)',
+        attachmentUrl,
+        attachmentType
+      });
+      // Refresh events
+      const eventsRes = await api.get(`/subscriptions/admin/${subscriptionId}/events`);
+      setSubscriptionEvents(eventsRes.data || []);
+      setAdminReplyText('');
+      setAdminReplyFile(null);
+      setAdminReplyFilePreview(null);
+      toast.success('Message sent');
+    } catch (err) {
+      console.error('Failed to send admin message:', err);
+      toast.error('Failed to send message');
+    } finally {
+      setAdminReplyLoading(false);
+    }
   };
 
   // Manual Status Override Handler (Gap #9)
@@ -370,6 +463,32 @@ export default function AdminSubscriptions() {
       toast.error(err.response?.data?.error || 'Failed to update subscription status');
     } finally {
       setIsUpdatingStatus(false);
+    }
+  };
+
+  const handleQuickApprove = (sub) => {
+    setActiveTab('verification');
+    toast.info(`Redirected to Payment Verification for subscription #${sub.id}. Please review the payment proof before approving.`);
+  };
+
+  const handleQuickReject = async (sub) => {
+    const reason = window.prompt(`Enter rejection reason for subscription #${sub.id}:`, 'Payment not verified / cancelled by admin');
+    if (reason === null) return;
+    try {
+      setLoadingSubscribers(true);
+      await api.post('/admin/payments/reject', { subscriptionId: sub.id, reason });
+      toast.success(`Subscription #${sub.id} rejected and cancelled.`);
+      await fetchSubscribers();
+      try {
+        const res = await api.get('/admin/payments/pending-verification');
+        setPendingVerificationCount(Array.isArray(res.data) ? res.data.length : 0);
+      } catch (e) {
+        console.warn('Failed to refresh pending count:', e);
+      }
+    } catch (err) {
+      toast.error(err.response?.data?.error || 'Failed to reject subscription');
+    } finally {
+      setLoadingSubscribers(false);
     }
   };
 
@@ -397,6 +516,23 @@ export default function AdminSubscriptions() {
   };
 
   // Meal Occurrence Management Handlers (Gap #8)
+  const handleTriggerOccurrenceGeneration = async () => {
+    if (!selectedSubscription) return;
+    try {
+      setLoadingOccurrences(true);
+      const res = await subscriptionService.adminGenerateOccurrences({
+        subscriptionId: selectedSubscription.id
+      });
+      toast.success(res.message || 'Delivery orders generated successfully');
+      const updated = await subscriptionService.getMealOccurrences(selectedSubscription.id);
+      setSubscriptionOccurrences(updated || []);
+    } catch (err) {
+      toast.error(err.response?.data?.error || 'Failed to generate delivery orders');
+    } finally {
+      setLoadingOccurrences(false);
+    }
+  };
+
   const handleUpdateOccurrenceStatus = async (occurrenceId, newStatus) => {
     setProcessingOccurrenceId(occurrenceId);
     try {
@@ -706,7 +842,7 @@ export default function AdminSubscriptions() {
                       KES {plan.price ? Number(plan.price).toLocaleString() : '0'}
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-600 capitalize">
-                      {plan.billingCycle || 'N/A'}
+                      {plan.type === 'meal' || !plan.billingCycle ? 'One-Time' : plan.billingCycle}
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap">
                       <span className={`px-2.5 py-1 text-xs font-semibold rounded-full border ${getStatusColor(plan.status)}`}>
@@ -775,62 +911,20 @@ export default function AdminSubscriptions() {
           </div>
         </div>
       ) : activeTab === 'packages' ? (
-        <div className="bg-white shadow rounded-xl overflow-hidden border border-gray-100">
-          <div className="hidden md:block overflow-x-auto">
-            <table className="min-w-full divide-y divide-gray-200">
-              <thead className="bg-gray-50">
-                <tr>
-                  <th className="px-6 py-3.5 text-left text-xs font-semibold text-gray-600 uppercase">Package Name</th>
-                  <th className="px-6 py-3.5 text-left text-xs font-semibold text-gray-600 uppercase">Type</th>
-                  <th className="px-6 py-3.5 text-left text-xs font-semibold text-gray-600 uppercase">Included Benefits</th>
-                  <th className="px-6 py-3.5 text-right text-xs font-semibold text-gray-600 uppercase w-36">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="bg-white divide-y divide-gray-100">
-                {packages.map((pkg) => (
-                  <tr key={pkg.id} className="hover:bg-gray-50/60 transition-colors">
-                    <td className="px-6 py-4">
-                      <div className="font-semibold text-gray-900">{pkg.name}</div>
-                      <div className="text-xs text-gray-500 max-w-md truncate">{pkg.description}</div>
-                    </td>
-                    <td className="px-6 py-4 whitespace-nowrap">
-                      <span className="px-2.5 py-1 text-xs font-semibold rounded-full bg-purple-50 text-purple-700 uppercase">
-                        {pkg.type}
-                      </span>
-                    </td>
-                    <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-600">
-                      {pkg.benefits?.length || 0} features bundled
-                    </td>
-                    <td className="px-6 py-4 whitespace-nowrap text-right text-sm font-medium space-x-3">
-                      <button onClick={() => handleEditPackage(pkg)} className="text-blue-600 hover:text-blue-800">
-                        Edit
-                      </button>
-                      <button onClick={() => handleDeletePackage(pkg)} className="text-red-600 hover:text-red-800">
-                        Delete
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-                {packages.length === 0 && (
-                  <tr>
-                    <td colSpan="4" className="px-6 py-10 text-center text-gray-500">
-                      No benefit packages configured yet.
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
-        </div>
+        <BenefitPackagesTable
+          packages={packages}
+          onEdit={handleEditPackage}
+          onDelete={handleDeletePackage}
+          loading={loading}
+        />
       ) : (
         /* SUBSCRIBERS TAB (Gaps #6, #8, #9, #10, #11, #12, #13, #14, #16, #19) */
         <div className="space-y-4">
           {/* Status Metric Pills */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
             {[
               { label: 'All Subscribers', key: 'all', count: statusCounts.total, color: 'border-blue-200 bg-blue-50/50 text-blue-900' },
               { label: 'Active', key: 'Active', count: statusCounts.active, color: 'border-green-200 bg-green-50/50 text-green-900' },
-              { label: 'In Trial', key: 'Trial', count: statusCounts.trial, color: 'border-indigo-200 bg-indigo-50/50 text-indigo-900' },
               { label: 'Pending Payment', key: 'Pending', count: statusCounts.pending, color: 'border-yellow-200 bg-yellow-50/50 text-yellow-900' },
               { label: 'Past Due', key: 'Past Due', count: statusCounts.pastDue, color: 'border-orange-200 bg-orange-50/50 text-orange-900' },
               { label: 'Paused', key: 'Paused', count: statusCounts.paused, color: 'border-purple-200 bg-purple-50/50 text-purple-900' },
@@ -1064,7 +1158,25 @@ export default function AdminSubscriptions() {
                             <td className="px-6 py-4 whitespace-nowrap text-xs text-gray-500">
                               {sub.startDate ? new Date(sub.startDate).toLocaleDateString() : new Date(sub.createdAt).toLocaleDateString()}
                             </td>
-                            <td className="px-6 py-4 whitespace-nowrap text-right text-sm font-medium">
+                            <td className="px-6 py-4 whitespace-nowrap text-right text-sm font-medium space-x-2">
+                              {sub.status === 'Pending' && (
+                                <>
+                                  <button
+                                    onClick={() => handleQuickApprove(sub)}
+                                    className="px-2.5 py-1 bg-amber-600 hover:bg-amber-700 text-white rounded-lg font-bold text-xs transition-colors shadow-xs flex items-center gap-1"
+                                    title="Review and verify payment proof in the Payment Verification queue"
+                                  >
+                                    💳 Verify Payment
+                                  </button>
+                                  <button
+                                    onClick={() => handleQuickReject(sub)}
+                                    className="px-2.5 py-1 bg-red-600 hover:bg-red-700 text-white rounded-lg font-bold text-xs transition-colors shadow-xs"
+                                    title="Reject Subscription"
+                                  >
+                                    ✕ Reject
+                                  </button>
+                                </>
+                              )}
                               <button
                                 onClick={() => handleViewSubscriptionDetails(sub)}
                                 className="px-3 py-1.5 bg-blue-50 text-blue-700 hover:bg-blue-100 rounded-lg font-bold text-xs transition-colors"
@@ -1115,6 +1227,23 @@ export default function AdminSubscriptions() {
                         </div>
                       </div>
                       <div className="flex justify-end gap-2 pt-1 border-t">
+                        {sub.status === 'Pending' && (
+                          <>
+                            <button
+                              onClick={() => handleQuickApprove(sub)}
+                              className="px-2.5 py-1 bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs rounded-lg shadow-xs flex items-center gap-1"
+                              title="Review and verify payment proof in the Payment Verification queue"
+                            >
+                              💳 Verify Payment
+                            </button>
+                            <button
+                              onClick={() => handleQuickReject(sub)}
+                              className="px-2.5 py-1 bg-red-600 hover:bg-red-700 text-white font-bold text-xs rounded-lg shadow-xs"
+                            >
+                              ✕ Reject
+                            </button>
+                          </>
+                        )}
                         <button
                           onClick={() => handleViewSubscriptionDetails(sub)}
                           className="px-3 py-1.5 bg-blue-600 text-white font-bold text-xs rounded-lg shadow-sm"
@@ -1277,6 +1406,17 @@ export default function AdminSubscriptions() {
                 >
                   Status Override & Migration (Gaps #9, #11)
                 </button>
+                <button
+                  onClick={() => setActiveModalTab('messages')}
+                  className={`py-3 border-b-2 flex items-center gap-1.5 ${activeModalTab === 'messages' ? 'border-purple-600 text-purple-600' : 'border-transparent text-gray-500 hover:text-gray-700'}`}
+                >
+                  💬 Messages
+                  {subscriptionEvents.filter(e => e.eventType === 'AppealSubmitted').length > 0 && (
+                    <span className="bg-red-100 text-red-800 text-[10px] font-bold px-1.5 py-0.5 rounded-full">
+                      {subscriptionEvents.filter(e => e.eventType === 'AppealSubmitted').length}
+                    </span>
+                  )}
+                </button>
               </nav>
             </div>
 
@@ -1311,7 +1451,7 @@ export default function AdminSubscriptions() {
                   {/* Plan & Timeline Details */}
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <div className="border border-gray-200 rounded-xl p-4 bg-white">
-                      <h4 className="text-xs font-bold uppercase tracking-wider text-gray-500 mb-3">Plan Metadata</h4>
+                      <h4 className="text-xs font-bold uppercase tracking-wider text-gray-500 mb-3">Plan Details</h4>
                       <div className="space-y-2 text-sm">
                         <div className="flex justify-between py-1 border-b border-gray-50">
                           <span className="text-gray-500">Plan Name</span>
@@ -1322,14 +1462,26 @@ export default function AdminSubscriptions() {
                           <strong className="capitalize">{selectedSubscription.plan?.type || 'meal'}</strong>
                         </div>
                         <div className="flex justify-between py-1 border-b border-gray-50">
+                          <span className="text-gray-500">Billing Cycle</span>
+                          <strong className="capitalize">{selectedSubscription.plan?.billingCycle?.replace('_', ' ') || 'One Time'}</strong>
+                        </div>
+                        <div className="flex justify-between py-1 border-b border-gray-50">
                           <span className="text-gray-500">Price</span>
                           <strong className="text-green-700 font-extrabold">
-                            KES {selectedSubscription.costProjectionSnapshot?.totals?.finalTotal ? Math.round(selectedSubscription.costProjectionSnapshot.totals.finalTotal).toLocaleString() : (selectedSubscription.customPrice || selectedSubscription.plan?.price || 0).toLocaleString()}
+                            KES {selectedSubscription.costProjectionSnapshot?.totals?.finalTotal
+                              ? Math.round(selectedSubscription.costProjectionSnapshot.totals.finalTotal).toLocaleString()
+                              : (selectedSubscription.customPrice || selectedSubscription.plan?.price || 0).toLocaleString()}
                           </strong>
                         </div>
                         <div className="flex justify-between py-1 border-b border-gray-50">
                           <span className="text-gray-500">Auto Renewal</span>
                           <strong>{selectedSubscription.autoRenew ? 'Active (Automatic)' : 'Off (Manual)'}</strong>
+                        </div>
+                        <div className="flex justify-between py-1">
+                          <span className="text-gray-500">Status</span>
+                          <span className={`px-2 py-0.5 text-xs font-bold rounded-full border ${getStatusColor(selectedSubscription.status)}`}>
+                            {selectedSubscription.status}
+                          </span>
                         </div>
                       </div>
                     </div>
@@ -1338,28 +1490,153 @@ export default function AdminSubscriptions() {
                       <h4 className="text-xs font-bold uppercase tracking-wider text-gray-500 mb-3">Timeline</h4>
                       <div className="space-y-2 text-sm">
                         <div className="flex justify-between py-1 border-b border-gray-50">
+                          <span className="text-gray-500">Created</span>
+                          <strong>{new Date(selectedSubscription.createdAt).toLocaleDateString()}</strong>
+                        </div>
+                        <div className="flex justify-between py-1 border-b border-gray-50">
                           <span className="text-gray-500">Start Date</span>
                           <strong>{new Date(selectedSubscription.startDate).toLocaleDateString()}</strong>
                         </div>
                         <div className="flex justify-between py-1 border-b border-gray-50">
-                          <span className="text-gray-500">Expiry Date (Gap #14)</span>
+                          <span className="text-gray-500">Expiry Date</span>
                           <strong className="text-blue-700">{new Date(selectedSubscription.expiryDate).toLocaleDateString()}</strong>
                         </div>
+                        {selectedSubscription.renewalDate && (
+                          <div className="flex justify-between py-1 border-b border-gray-50">
+                            <span className="text-gray-500">Renewal Date</span>
+                            <strong>{new Date(selectedSubscription.renewalDate).toLocaleDateString()}</strong>
+                          </div>
+                        )}
                         {selectedSubscription.activatedAt && (
                           <div className="flex justify-between py-1 border-b border-gray-50">
                             <span className="text-gray-500">Activated At</span>
-                            <strong>{new Date(selectedSubscription.activatedAt).toLocaleDateString()}</strong>
+                            <strong>{new Date(selectedSubscription.activatedAt).toLocaleString()}</strong>
+                          </div>
+                        )}
+                        {selectedSubscription.pausedAt && (
+                          <div className="flex justify-between py-1 border-b border-gray-50 text-yellow-700">
+                            <span>Paused At</span>
+                            <strong>{new Date(selectedSubscription.pausedAt).toLocaleString()}</strong>
                           </div>
                         )}
                         {selectedSubscription.cancelledAt && (
                           <div className="flex justify-between py-1 border-b border-gray-50 text-red-600">
                             <span>Cancelled At</span>
-                            <strong>{new Date(selectedSubscription.cancelledAt).toLocaleDateString()}</strong>
+                            <strong>{new Date(selectedSubscription.cancelledAt).toLocaleString()}</strong>
+                          </div>
+                        )}
+                        {selectedSubscription.cancellationReason && (
+                          <div className="py-1 text-xs text-red-500">
+                            <span className="font-semibold">Reason:</span> {selectedSubscription.cancellationReason}
                           </div>
                         )}
                       </div>
                     </div>
                   </div>
+
+                  {/* Delivery Address — shown for meal plans */}
+                  {selectedSubscription.plan?.type === 'meal' && (
+                    <div className="border border-orange-200 rounded-xl p-4 bg-orange-50">
+                      <h4 className="text-xs font-bold uppercase tracking-wider text-orange-700 mb-3">📍 Delivery Address</h4>
+                      {loadingScheduleDetails ? (
+                        <div className="flex items-center gap-2 text-xs text-gray-500">
+                          <LoadingSpinner size="sm" /> Loading delivery info...
+                        </div>
+                      ) : (() => {
+                        // Find the next scheduled occurrence to get the most current address
+                        const today = new Date().toISOString().split('T')[0];
+                        const nextOccurrence = subscriptionOccurrences
+                          .filter(o => o.status === 'scheduled' && o.date >= today)
+                          .sort((a, b) => a.date.localeCompare(b.date))[0];
+
+                        // Collect all unique addresses from the schedule template
+                        const schedules = Array.isArray(selectedSubscriptionSchedule)
+                          ? selectedSubscriptionSchedule
+                          : selectedSubscriptionSchedule ? [selectedSubscriptionSchedule] : [];
+
+                        const uniqueScheduleAddresses = [...new Set(
+                          schedules.map(s => s.deliveryAddress).filter(Boolean)
+                        )];
+
+                        const nextOccurrenceAddress = nextOccurrence?.deliveryAddress;
+                        const guestAddress = selectedSubscription.guestDeliveryAddress;
+
+                        // Check if next occurrence has a custom override different from its schedule
+                        const nextSchedule = nextOccurrence
+                          ? schedules.find(s => s.id === nextOccurrence.mealScheduleId)
+                          : null;
+                        const hasCustomOverride = nextOccurrenceAddress &&
+                          nextSchedule?.deliveryAddress &&
+                          nextOccurrenceAddress !== nextSchedule.deliveryAddress;
+
+                        return (
+                          <div className="space-y-3">
+                            {/* Next delivery address */}
+                            {nextOccurrence ? (
+                              <div className="bg-white rounded-lg p-3 border border-orange-100">
+                                <div className="flex items-start justify-between gap-2">
+                                  <div>
+                                    <span className="text-[10px] font-bold uppercase text-orange-600 tracking-wider block mb-1">
+                                      Next Delivery — {new Date(nextOccurrence.date).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })}
+                                      {nextOccurrence.preferredTime && ` at ${nextOccurrence.preferredTime}`}
+                                    </span>
+                                    <p className="text-sm font-semibold text-gray-800">
+                                      {nextOccurrenceAddress || nextSchedule?.deliveryAddress || guestAddress || 'No address set'}
+                                    </p>
+                                    {nextOccurrence.pickupStationId && (
+                                      <p className="text-xs text-purple-600 mt-0.5">
+                                        📦 Pickup Station #{nextOccurrence.pickupStationId}
+                                      </p>
+                                    )}
+                                  </div>
+                                  {hasCustomOverride && (
+                                    <span className="shrink-0 px-2 py-0.5 bg-yellow-100 text-yellow-800 text-[10px] font-bold rounded-full">
+                                      CUSTOM OVERRIDE
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            ) : (
+                              <p className="text-xs text-gray-500">No upcoming scheduled deliveries.</p>
+                            )}
+
+                            {/* Schedule template addresses */}
+                            {uniqueScheduleAddresses.length > 0 && (
+                              <div>
+                                <p className="text-[10px] font-bold uppercase text-gray-400 tracking-wider mb-2">Default Schedule Addresses</p>
+                                <div className="space-y-1.5">
+                                  {schedules
+                                    .filter(s => s.deliveryAddress)
+                                    .map((s, i) => (
+                                      <div key={i} className="flex items-start gap-2 text-xs bg-white rounded-lg p-2 border border-gray-100">
+                                        <span className="shrink-0 text-gray-400 capitalize font-semibold w-20">{s.dayOfWeek}</span>
+                                        <span className="text-gray-700">{s.deliveryAddress}</span>
+                                        {s.pickupStationId && (
+                                          <span className="shrink-0 text-purple-500 text-[10px]">📦 Station #{s.pickupStationId}</span>
+                                        )}
+                                      </div>
+                                    ))
+                                  }
+                                </div>
+                              </div>
+                            )}
+
+                            {/* Guest fallback */}
+                            {guestAddress && uniqueScheduleAddresses.length === 0 && !nextOccurrenceAddress && (
+                              <div className="bg-white rounded-lg p-3 border border-gray-100">
+                                <span className="text-[10px] font-bold uppercase text-gray-400 tracking-wider block mb-1">Guest Checkout Address</span>
+                                <p className="text-sm text-gray-800">{guestAddress}</p>
+                              </div>
+                            )}
+
+                            {!nextOccurrence && uniqueScheduleAddresses.length === 0 && !guestAddress && (
+                              <p className="text-xs text-gray-500 italic">No delivery address on record.</p>
+                            )}
+                          </div>
+                        );
+                      })()}
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -1369,29 +1646,63 @@ export default function AdminSubscriptions() {
                   <div className="bg-blue-50 border border-blue-200 rounded-xl p-3 text-xs text-blue-900">
                     ℹ️ Real-time benefit limits and consumption counters tracked for this subscription period.
                   </div>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    {selectedSubscriptionBenefits && selectedSubscriptionBenefits.length > 0 ? (
-                      selectedSubscriptionBenefits.map((b, i) => (
-                        <div key={i} className="border border-gray-200 rounded-xl p-4 bg-white shadow-sm">
-                          <div className="flex justify-between items-start">
-                            <strong className="text-gray-900 text-sm">{b.featureName || b.featureCode}</strong>
-                            <span className="px-2 py-0.5 bg-green-100 text-green-800 text-[10px] font-bold rounded">
-                              ACTIVE
-                            </span>
+                  {loadingBenefits ? (
+                    <div className="flex justify-center py-8">
+                      <LoadingSpinner size="sm" />
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      {selectedSubscriptionBenefits && selectedSubscriptionBenefits.length > 0 ? (
+                        selectedSubscriptionBenefits.map((b, i) => (
+                          <div key={i} className="border border-gray-200 rounded-xl p-4 bg-white shadow-sm">
+                            <div className="flex justify-between items-start">
+                              <strong className="text-gray-900 text-sm">{b.featureName || b.featureCode}</strong>
+                              <span className="px-2 py-0.5 bg-green-100 text-green-800 text-[10px] font-bold rounded">
+                                ACTIVE
+                              </span>
+                            </div>
+                            <p className="text-xs text-gray-500 mt-1">{b.description || b.customerDescription || 'Benefit enabled'}</p>
+                            <div className="mt-3 pt-3 border-t border-gray-100 text-xs flex justify-between text-gray-700">
+                              <span>Type: <strong className="capitalize">{b.limitType || 'Allowance'}</strong></span>
+                              <span>Limit: <strong>{b.value?.limit ?? b.remaining ?? 'Unlimited'}</strong></span>
+                            </div>
                           </div>
-                          <p className="text-xs text-gray-500 mt-1">{b.description || 'Benefit enabled'}</p>
-                          <div className="mt-3 pt-3 border-t border-gray-100 text-xs flex justify-between text-gray-700">
-                            <span>Allocation: <strong>{b.limitType || 'Allowance'}</strong></span>
-                            <span>Limit: <strong>{b.value?.limit ?? 'Unlimited'}</strong></span>
+                        ))
+                      ) : selectedSubscription.plan?.templateSchedule ? (
+                        // Meal plan fallback — show meal schedule summary
+                        <div className="col-span-full border border-green-200 rounded-xl p-4 bg-green-50">
+                          <div className="flex justify-between items-start mb-2">
+                            <strong className="text-gray-900 text-sm">🍽️ Meal Delivery Plan</strong>
+                            <span className="px-2 py-0.5 bg-green-100 text-green-800 text-[10px] font-bold rounded">ACTIVE</span>
                           </div>
+                          <p className="text-xs text-gray-600 mb-3">This is a meal subscription plan. Benefits are tracked via meal occurrences and delivery schedules.</p>
+                          <div className="grid grid-cols-2 gap-3 text-xs">
+                            <div className="bg-white rounded-lg p-2 border border-green-100">
+                              <span className="text-gray-500 block">Plan Type</span>
+                              <strong className="capitalize">{selectedSubscription.plan?.type || 'meal'}</strong>
+                            </div>
+                            <div className="bg-white rounded-lg p-2 border border-green-100">
+                              <span className="text-gray-500 block">Billing</span>
+                              <strong className="capitalize">{selectedSubscription.plan?.billingCycle || 'one_time'}</strong>
+                            </div>
+                            <div className="bg-white rounded-lg p-2 border border-green-100">
+                              <span className="text-gray-500 block">Deliveries Scheduled</span>
+                              <strong>{subscriptionOccurrences.length}</strong>
+                            </div>
+                            <div className="bg-white rounded-lg p-2 border border-green-100">
+                              <span className="text-gray-500 block">Status</span>
+                              <strong className="text-green-700">{selectedSubscription.status}</strong>
+                            </div>
+                          </div>
+                          <p className="text-xs text-blue-700 mt-3">💡 Switch to the <strong>Meal Delivery Schedule</strong> tab to see detailed delivery records.</p>
                         </div>
-                      ))
-                    ) : (
-                      <div className="col-span-full py-8 text-center text-gray-500 text-sm">
-                        No custom benefit records attached to this plan.
-                      </div>
-                    )}
-                  </div>
+                      ) : (
+                        <div className="col-span-full py-8 text-center text-gray-500 text-sm">
+                          No benefit records attached to this plan.
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -1410,8 +1721,14 @@ export default function AdminSubscriptions() {
                         </tr>
                       </thead>
                       <tbody className="bg-white divide-y divide-gray-100">
-                        {selectedSubscription.invoices && selectedSubscription.invoices.length > 0 ? (
-                          selectedSubscription.invoices.map((inv) => (
+                        {loadingInvoices ? (
+                          <tr>
+                            <td colSpan="5" className="px-4 py-8 text-center">
+                              <LoadingSpinner size="sm" />
+                            </td>
+                          </tr>
+                        ) : subscriptionInvoices && subscriptionInvoices.length > 0 ? (
+                          subscriptionInvoices.map((inv) => (
                             <tr key={inv.id}>
                               <td className="px-4 py-3 font-mono text-xs">{inv.paymentReference || `INV-${inv.id}`}</td>
                               <td className="px-4 py-3 font-bold text-gray-900">KES {Number(inv.amount || 0).toLocaleString()}</td>
@@ -1442,15 +1759,29 @@ export default function AdminSubscriptions() {
               {/* TAB 4: MEAL OCCURRENCE MANAGEMENT (Gap #8) */}
               {activeModalTab === 'occurrences' && (
                 <div className="space-y-4">
-                  <div className="flex justify-between items-center">
-                    <h4 className="text-sm font-bold text-gray-800">Scheduled Meal Deliveries</h4>
-                    {loadingOccurrences && <LoadingSpinner size="sm" />}
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div>
+                      <h4 className="text-sm font-bold text-gray-800">Scheduled Meal Deliveries</h4>
+                      <p className="text-[11px] text-gray-500">Live kitchen fulfillment orders generated per day</p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {loadingOccurrences && <LoadingSpinner size="sm" />}
+                      <button
+                        onClick={handleTriggerOccurrenceGeneration}
+                        disabled={loadingOccurrences}
+                        className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-bold text-xs transition-colors shadow-xs flex items-center gap-1.5 disabled:opacity-50"
+                        title="Generate fulfillment orders for today & tomorrow"
+                      >
+                        <span>⚡</span> Generate Delivery Orders
+                      </button>
+                    </div>
                   </div>
 
                   <div className="border border-gray-200 rounded-xl overflow-x-auto">
                     <table className="min-w-full divide-y divide-gray-200 text-xs">
                       <thead className="bg-gray-50">
                         <tr>
+                          <th className="px-4 py-3 text-left font-semibold text-gray-600">Order #</th>
                           <th className="px-4 py-3 text-left font-semibold text-gray-600">Date</th>
                           <th className="px-4 py-3 text-left font-semibold text-gray-600">Meal Details</th>
                           <th className="px-4 py-3 text-left font-semibold text-gray-600">Status</th>
@@ -1459,60 +1790,82 @@ export default function AdminSubscriptions() {
                         </tr>
                       </thead>
                       <tbody className="bg-white divide-y divide-gray-100">
-                        {subscriptionOccurrences.map((occ) => (
-                          <tr key={occ.id} className="hover:bg-gray-50/50">
-                            <td className="px-4 py-3 whitespace-nowrap font-medium text-gray-900">
-                              {new Date(occ.date).toLocaleDateString()}
-                            </td>
-                            <td className="px-4 py-3">
-                              <div className="font-semibold">{occ.schedule?.preferredFastFoodItem?.name || 'Selected Dish'}</div>
-                              <div className="text-gray-500 capitalize">{occ.schedule?.mealTimeType} • {occ.schedule?.preferredTime}</div>
-                            </td>
-                            <td className="px-4 py-3 whitespace-nowrap">
-                              <span className={`px-2 py-0.5 font-bold rounded-full text-[10px] ${getOccurrenceStatusColor(occ.status)}`}>
-                                {occ.status}
-                              </span>
-                            </td>
-                            <td className="px-4 py-3 max-w-xs truncate text-gray-600">
-                              {occ.deliveryAddress || (occ.pickupStationId ? 'Pickup Station' : 'Standard Address')}
-                            </td>
-                            <td className="px-4 py-3 whitespace-nowrap text-right space-x-1.5">
-                              {occ.status !== 'delivered' && (
+                        {subscriptionOccurrences.map((occ) => {
+                          const orderNum = occ.order?.orderNumber || (occ.orderId ? `ORD-${occ.orderId}` : null);
+                          return (
+                            <tr key={occ.id} className="hover:bg-gray-50/50">
+                              <td className="px-4 py-3 whitespace-nowrap">
+                                {occ.order?.orderNumber ? (
+                                  <a
+                                    href={`/admin/orders?search=${encodeURIComponent(occ.order.orderNumber)}`}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-1 font-mono font-bold text-blue-700 hover:text-blue-900 hover:underline bg-blue-50 px-2 py-0.5 rounded border border-blue-200"
+                                    title="View in Admin Orders"
+                                  >
+                                    <span>📦</span> {occ.order.orderNumber}
+                                  </a>
+                                ) : occ.orderId ? (
+                                  <span className="font-mono text-gray-600 bg-gray-100 px-2 py-0.5 rounded text-[11px] font-semibold">
+                                    #ORD-{occ.orderId}
+                                  </span>
+                                ) : (
+                                  <span className="text-gray-400 italic text-[11px]">Unassigned</span>
+                                )}
+                              </td>
+                              <td className="px-4 py-3 whitespace-nowrap font-medium text-gray-900">
+                                {occ.date ? new Date(occ.date + 'T00:00:00').toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }) : 'N/A'}
+                              </td>
+                              <td className="px-4 py-3">
+                                <div className="font-semibold">{occ.schedule?.preferredFastFoodItem?.name || 'Selected Dish'}</div>
+                                <div className="text-gray-500 capitalize">{occ.schedule?.mealTimeType} • {occ.schedule?.preferredTime}</div>
+                              </td>
+                              <td className="px-4 py-3 whitespace-nowrap">
+                                <span className={`px-2 py-0.5 font-bold rounded-full text-[10px] ${getOccurrenceStatusColor(occ.status)}`}>
+                                  {occ.status}
+                                </span>
+                              </td>
+                              <td className="px-4 py-3 max-w-xs truncate text-gray-600">
+                                {occ.deliveryAddress || (occ.pickupStationId ? 'Pickup Station' : 'Standard Address')}
+                              </td>
+                              <td className="px-4 py-3 whitespace-nowrap text-right space-x-1.5">
+                                {occ.status !== 'delivered' && (
+                                  <button
+                                    onClick={() => handleUpdateOccurrenceStatus(occ.id, 'delivered')}
+                                    disabled={processingOccurrenceId === occ.id}
+                                    className="px-2 py-1 bg-green-50 text-green-700 hover:bg-green-100 font-bold rounded border border-green-200"
+                                  >
+                                    ✓ Deliver
+                                  </button>
+                                )}
+                                {occ.status !== 'skipped' && (
+                                  <button
+                                    onClick={() => handleUpdateOccurrenceStatus(occ.id, 'skipped')}
+                                    disabled={processingOccurrenceId === occ.id}
+                                    className="px-2 py-1 bg-yellow-50 text-yellow-700 hover:bg-yellow-100 font-bold rounded border border-yellow-200"
+                                  >
+                                    Skip
+                                  </button>
+                                )}
                                 <button
-                                  onClick={() => handleUpdateOccurrenceStatus(occ.id, 'delivered')}
-                                  disabled={processingOccurrenceId === occ.id}
-                                  className="px-2 py-1 bg-green-50 text-green-700 hover:bg-green-100 font-bold rounded border border-green-200"
+                                  onClick={() => setRescheduleModal({ isOpen: true, occurrence: occ, newDate: occ.date })}
+                                  className="px-2 py-1 bg-blue-50 text-blue-700 hover:bg-blue-100 font-bold rounded border border-blue-200"
                                 >
-                                  ✓ Deliver
+                                  Reschedule
                                 </button>
-                              )}
-                              {occ.status !== 'skipped' && (
                                 <button
-                                  onClick={() => handleUpdateOccurrenceStatus(occ.id, 'skipped')}
-                                  disabled={processingOccurrenceId === occ.id}
-                                  className="px-2 py-1 bg-yellow-50 text-yellow-700 hover:bg-yellow-100 font-bold rounded border border-yellow-200"
+                                  onClick={() => setAddressModal({ isOpen: true, occurrence: occ, newAddress: occ.deliveryAddress || '' })}
+                                  className="px-2 py-1 bg-gray-50 text-gray-700 hover:bg-gray-100 font-bold rounded border border-gray-200"
                                 >
-                                  Skip
+                                  Edit Addr
                                 </button>
-                              )}
-                              <button
-                                onClick={() => setRescheduleModal({ isOpen: true, occurrence: occ, newDate: occ.date })}
-                                className="px-2 py-1 bg-blue-50 text-blue-700 hover:bg-blue-100 font-bold rounded border border-blue-200"
-                              >
-                                Reschedule
-                              </button>
-                              <button
-                                onClick={() => setAddressModal({ isOpen: true, occurrence: occ, newAddress: occ.deliveryAddress || '' })}
-                                className="px-2 py-1 bg-gray-50 text-gray-700 hover:bg-gray-100 font-bold rounded border border-gray-200"
-                              >
-                                Edit Addr
-                              </button>
-                            </td>
-                          </tr>
-                        ))}
+                              </td>
+                            </tr>
+                          );
+                        })}
                         {subscriptionOccurrences.length === 0 && (
                           <tr>
-                            <td colSpan="5" className="px-4 py-8 text-center text-gray-500">
+                            <td colSpan="6" className="px-4 py-8 text-center text-gray-500">
                               No meal delivery records generated yet.
                             </td>
                           </tr>
@@ -1538,7 +1891,6 @@ export default function AdminSubscriptions() {
                           className="w-full p-2 border border-gray-300 rounded-lg text-sm bg-white"
                         >
                           <option value="Active">Active</option>
-                          <option value="Trial">Trial</option>
                           <option value="Paused">Paused</option>
                           <option value="Grace">Grace</option>
                           <option value="Past Due">Past Due</option>
@@ -1626,6 +1978,116 @@ export default function AdminSubscriptions() {
                   </div>
                 </div>
               )}
+
+              {/* TAB 6: MESSAGES / TIMELINE */}
+              {activeModalTab === 'messages' && (
+                <div className="space-y-4">
+                  <h4 className="text-sm font-bold text-gray-900">Customer Messages & Admin Replies</h4>
+
+                  {/* Messages timeline */}
+                  {loadingEvents ? (
+                    <div className="flex items-center justify-center py-8"><LoadingSpinner size="sm" /></div>
+                  ) : subscriptionEvents.filter(e => ['AppealSubmitted', 'AdminMessage'].includes(e.eventType)).length === 0 ? (
+                    <div className="text-center py-10 text-gray-400 text-sm">
+                      <div className="text-3xl mb-2">💬</div>
+                      <p>No messages yet on this subscription.</p>
+                    </div>
+                  ) : (
+                    <div className="space-y-3 max-h-72 overflow-y-auto pr-1">
+                      {subscriptionEvents
+                        .filter(e => ['AppealSubmitted', 'AdminMessage'].includes(e.eventType))
+                        .map((evt) => {
+                          const isAdmin = evt.eventType === 'AdminMessage';
+                          const API_BASE = (import.meta.env.VITE_API_URL || 'http://localhost:4500/api').replace('/api', '');
+                          const attachmentUrl = evt.metadata?.attachmentUrl
+                            ? (evt.metadata.attachmentUrl.startsWith('http') ? evt.metadata.attachmentUrl : `${API_BASE}${evt.metadata.attachmentUrl}`)
+                            : null;
+                          const isImage = evt.metadata?.attachmentType === 'image' || (attachmentUrl && /\.(jpg|jpeg|png|gif|webp)$/i.test(attachmentUrl));
+                          return (
+                            <div key={evt.id} className={`flex ${isAdmin ? 'justify-end' : 'justify-start'}`}>
+                              <div className={`max-w-[80%] rounded-2xl px-4 py-3 shadow-sm ${isAdmin ? 'bg-blue-600 text-white rounded-br-sm' : 'bg-gray-100 text-gray-900 rounded-bl-sm'}`}>
+                                <div className={`text-[10px] font-semibold mb-1 ${isAdmin ? 'text-blue-200' : 'text-gray-500'}`}>
+                                  {isAdmin ? (evt.metadata?.adminName || 'Admin') : (evt.user?.name || 'Customer')}
+                                  {' · '}
+                                  {new Date(evt.createdAt).toLocaleString('en-KE', { dateStyle: 'short', timeStyle: 'short' })}
+                                </div>
+                                {evt.reason && <p className="text-sm">{evt.reason}</p>}
+                                {attachmentUrl && (
+                                  <div className="mt-2">
+                                    {isImage ? (
+                                      <a href={attachmentUrl} target="_blank" rel="noopener noreferrer">
+                                        <img src={attachmentUrl} alt="attachment" className="max-w-full max-h-40 rounded-lg border border-white/20 cursor-pointer" />
+                                      </a>
+                                    ) : (
+                                      <a href={attachmentUrl} target="_blank" rel="noopener noreferrer"
+                                        className={`flex items-center gap-1.5 text-xs underline ${isAdmin ? 'text-blue-100' : 'text-blue-600'}`}>
+                                        📎 View Attachment
+                                      </a>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                    </div>
+                  )}
+
+                  {/* Admin reply form */}
+                  <div className="border-t pt-4 space-y-2">
+                    <label className="block text-xs font-semibold text-gray-700">Send Reply to Customer</label>
+                    <textarea
+                      value={adminReplyText}
+                      onChange={e => setAdminReplyText(e.target.value)}
+                      placeholder="Type your reply here..."
+                      rows={3}
+                      className="w-full p-2.5 border border-gray-300 rounded-lg text-sm resize-none focus:ring-2 focus:ring-purple-500 focus:border-transparent"
+                    />
+                    {/* File attachment for admin reply */}
+                    <div className="flex items-center gap-3">
+                      <label className="flex items-center gap-1.5 px-3 py-1.5 bg-gray-100 hover:bg-gray-200 text-gray-700 text-xs rounded-lg cursor-pointer border border-gray-300 transition-colors">
+                        📎 Attach Photo/Doc
+                        <input
+                          type="file"
+                          accept="image/*,application/pdf,.doc,.docx"
+                          className="hidden"
+                          onChange={e => {
+                            const f = e.target.files?.[0];
+                            if (f) {
+                              setAdminReplyFile(f);
+                              if (f.type.startsWith('image/')) {
+                                const reader = new FileReader();
+                                reader.onload = ev => setAdminReplyFilePreview(ev.target.result);
+                                reader.readAsDataURL(f);
+                              } else {
+                                setAdminReplyFilePreview(null);
+                              }
+                            }
+                          }}
+                        />
+                      </label>
+                      {adminReplyFile && (
+                        <span className="text-xs text-gray-500 flex items-center gap-1">
+                          {adminReplyFilePreview
+                            ? <img src={adminReplyFilePreview} alt="" className="h-6 w-6 rounded object-cover border" />
+                            : <span>📄</span>
+                          }
+                          {adminReplyFile.name}
+                          <button onClick={() => { setAdminReplyFile(null); setAdminReplyFilePreview(null); }} className="ml-1 text-red-400 hover:text-red-600">✕</button>
+                        </span>
+                      )}
+                    </div>
+                    <button
+                      onClick={() => handleAdminSendMessage(selectedSubscription.id)}
+                      disabled={adminReplyLoading || (!adminReplyText.trim() && !adminReplyFile)}
+                      className="px-4 py-2 bg-purple-600 hover:bg-purple-700 text-white font-bold text-xs rounded-lg shadow-sm disabled:opacity-50 transition-colors"
+                    >
+                      {adminReplyLoading ? 'Sending...' : '📤 Send Reply'}
+                    </button>
+                  </div>
+                </div>
+              )}
+
             </div>
 
             {/* Modal Footer */}
@@ -1777,6 +2239,7 @@ export default function AdminSubscriptions() {
       {showPlanModal && (
         <AdminPlanEditorModal
           plan={editingPlan}
+          initialPackages={packages}
           onClose={() => { setShowPlanModal(false); setEditingPlan(null); }}
           onSave={() => { setShowPlanModal(false); setEditingPlan(null); fetchData(); }}
         />

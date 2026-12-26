@@ -3,68 +3,61 @@ const { auth, checkRole } = require('../../../middleware/auth');
 const { getShareUrl, redirectTracker, trackShare, myStats, lookupCustomer, getMarketerPublicDetails, getMyCustomers, getCustomerOrders, getLeaderboard, getMyCommissions } = require('../controllers/controller');
 const { getMarketerWallet } = require('../../finance/controllers/marketerWallet.controller');
 const { withdraw } = require('../../finance/controllers/wallet.controller');
-// const {
-//   getCampaigns,
-//   createCampaign,
-//   updateCampaign,
-//   deleteCampaign,
-//   getPendingApprovals,
-//   reviewCampaign
-// } = require('../controllers/campaign.controller');
+const {
+  getCampaigns,
+  createCampaign,
+  updateCampaign,
+  deleteCampaign,
+  getPendingApprovals,
+  reviewCampaign
+} = require('../controllers/campaign.controller');
 
 const router = express.Router();
 
-// Campaign routes
-// router.route('/campaigns')
-//   .get(auth, checkRole(['marketer', 'admin']), getCampaigns)
-//   .post(auth, checkRole('marketer'), createCampaign);
+// Roles allowed for marketer endpoints — also allows admin oversight
+const MARKETER_ROLES = ['marketer', 'admin', 'superadmin', 'super_admin'];
+const ADMIN_ROLES = ['admin', 'superadmin', 'super_admin'];
 
-// router.route('/campaigns/:id')
-//   .put(auth, checkRole('marketer'), updateCampaign)
-//   .delete(auth, checkRole('marketer'), deleteCampaign);
+// --- Campaign routes ---
+// pending-approvals must be registered BEFORE /:id to prevent route shadowing
+router.get('/campaigns/pending-approvals', auth, checkRole(ADMIN_ROLES), getPendingApprovals);
+router.route('/campaigns')
+  .get(auth, checkRole(MARKETER_ROLES), getCampaigns)
+  .post(auth, checkRole(MARKETER_ROLES), createCampaign);
+router.route('/campaigns/:id')
+  .put(auth, checkRole(MARKETER_ROLES), updateCampaign)
+  .delete(auth, checkRole(MARKETER_ROLES), deleteCampaign);
+router.put('/campaigns/:id/review', auth, checkRole(ADMIN_ROLES), reviewCampaign);
 
-// // Admin approval routes
-// router.get('/campaigns/pending-approvals',
-//   auth,
-//   checkRole('admin'),
-//   getPendingApprovals
-// );
-
-// router.put('/campaigns/:id/review',
-//   auth,
-//   checkRole('admin'),
-//   reviewCampaign
-// );
-
-// Marketer-only: generate platform share URLs
-router.get('/share-url/:productId', auth, checkRole('marketer'), getShareUrl);
+// Marketer: generate platform share URLs
+router.get('/share-url/:productId', auth, checkRole(MARKETER_ROLES), getShareUrl);
 
 // Public redirect tracker (clicks)
 router.get('/r', redirectTracker);
 
-// Marketer-only: record a share action
-router.post('/track-share', auth, checkRole('marketer'), trackShare);
+// Marketer: record a share action
+router.post('/track-share', auth, checkRole(MARKETER_ROLES), trackShare);
 
-// Marketer-only: my aggregated stats
-router.get('/stats/my', auth, checkRole('marketer'), myStats);
+// Marketer: my aggregated stats (includes weeklyEarnings, monthlyEarnings, lifetimeEarnings, timeSeries)
+router.get('/stats/my', auth, checkRole(MARKETER_ROLES), myStats);
 
-// Marketer-only: lookup customer by name or phone
+// Marketer: lookup customer by name or phone
 router.get('/customer-lookup', auth, lookupCustomer);
 
 // Public: get marketer details by referral code
 router.get('/ref-details/:code', getMarketerPublicDetails);
 
-// Wallet
-router.get('/wallet', auth, checkRole('marketer'), getMarketerWallet);
-router.post('/wallet/withdraw', auth, checkRole('marketer'), withdraw);
+// Wallet (admin can inspect marketer wallet for oversight)
+router.get('/wallet', auth, checkRole(MARKETER_ROLES), getMarketerWallet);
+router.post('/wallet/withdraw', auth, checkRole(MARKETER_ROLES), withdraw);
 
 // Test route
 router.get('/test-ok', (req, res) => res.json({ ok: true }));
 
-// My Customers
-router.get('/my-customers', auth, checkRole('marketer'), getMyCustomers);
-router.get('/customers/:customerId/orders', auth, checkRole('marketer'), getCustomerOrders);
+// Customers
+router.get('/my-customers', auth, checkRole(MARKETER_ROLES), getMyCustomers);
+router.get('/customers/:customerId/orders', auth, checkRole(MARKETER_ROLES), getCustomerOrders);
 router.get('/leaderboard', auth, getLeaderboard);
-router.get('/commissions', auth, checkRole('marketer'), getMyCommissions);
+router.get('/commissions', auth, checkRole(MARKETER_ROLES), getMyCommissions);
 
 module.exports = router;

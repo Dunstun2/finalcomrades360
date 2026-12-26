@@ -11,6 +11,7 @@ import api from '@/shared/services/api';
 import LoadingSpinner from '@/shared/components/LoadingSpinner';
 import DeliveryTaskConsole from '@/modules/delivery/components/DeliveryTaskConsole';
 import { formatKenyanPhoneInput, validateKenyanPhone, PHONE_VALIDATION_ERROR } from '@/utils/validation';
+import { useWalletNotifications } from '@/hooks/useWalletNotifications';
 
 // Helpers
 const getDeliveryLabel = (type) => ({
@@ -74,6 +75,18 @@ const DeliveryWallet = () => {
         setTimeout(() => setToast(null), 4000);
     };
 
+    // ── Real-time wallet notifications via Socket.IO ──────────
+    useWalletNotifications({
+        onWithdrawalUpdate: (notification) => {
+            showToast(notification.message || notification.title, notification.type === 'error' ? 'error' : notification.type === 'success' ? 'success' : 'info');
+            fetchAll(false);
+        },
+        onDepositUpdate: (notification) => {
+            showToast(notification.message || notification.title, notification.type === 'error' ? 'error' : notification.type === 'success' ? 'success' : 'info');
+            fetchAll(false);
+        },
+    });
+
 
 
     useEffect(() => {
@@ -126,7 +139,8 @@ const DeliveryWallet = () => {
             showToast('Insufficient balance.', 'error');
             return;
         }
-        const minPayout = walletData.minPayout || 0;
+        const isCustomerWallet = paymentMethod === 'customer_wallet';
+        const minPayout = isCustomerWallet ? 10 : (walletData.minPayout || 0);
         if (minPayout > 0 && amount < minPayout) {
             showToast(`Minimum withdrawal amount is KES ${minPayout}.`, 'error');
             return;
@@ -147,11 +161,13 @@ const DeliveryWallet = () => {
         // Build structured payment details for admin visibility
         const paymentMeta = paymentMethod === 'mpesa'
             ? { method: 'mpesa', mpesaNumber }
-            : { method: 'bank', bankName, accountNumber };
+            : paymentMethod === 'customer_wallet'
+                ? { method: 'customer_wallet', details: 'Customer Shopping Wallet' }
+                : { method: 'bank', bankName, accountNumber };
 
         setSubmitting(true);
         try {
-            const res = await api.post('/wallet/withdraw', { 
+            const res = await api.post('/wallet/withdraw', {
                 amount,
                 paymentMethod,
                 paymentDetails: paymentMethod === 'mpesa' ? mpesaNumber : `${bankName} / ${accountNumber}`,
@@ -211,7 +227,7 @@ const DeliveryWallet = () => {
                             </div>
                         </div>
                         <div className="text-3xl font-bold mb-4">{formatPrice(walletData.balance)}</div>
-                        <button 
+                        <button
                             onClick={() => setShowWithdrawModal(true)}
                             className="bg-white text-blue-700 w-full py-2 rounded-xl font-bold text-sm hover:bg-blue-50 transition-colors flex items-center justify-center group"
                         >
@@ -239,9 +255,9 @@ const DeliveryWallet = () => {
                         <div className="bg-green-100 p-3 rounded-xl text-green-600"><FaCheckCircle className="w-6 h-6" /></div>
                     </div>
                     <p className="text-[10px] text-green-600 leading-relaxed font-medium">
-                        {walletData.autoPayoutEnabled 
-                           ? 'Automated Payouts are Active. Cleared funds move to "Paid" automatically.' 
-                           : 'Task completed. Awaiting admin payout to your available balance.'}
+                        {walletData.autoPayoutEnabled
+                            ? 'Automated Payouts are Active. Cleared funds move to "Paid" automatically.'
+                            : 'Task completed. Awaiting admin payout to your available balance.'}
                     </p>
                 </div>
 
@@ -311,7 +327,7 @@ const DeliveryWallet = () => {
                             const txIsCancelled = tx.status === 'cancelled';
                             const taskIsCancelled = ['cancelled', 'failed', 'rejected'].includes(t.status);
                             return agentMatches && typeMatches && (txIsCancelled === taskIsCancelled);
-                        }) || tx.order?.deliveryTasks?.find(t => 
+                        }) || tx.order?.deliveryTasks?.find(t =>
                             t.deliveryAgentId === tx.userId && (tx.description.includes(t.deliveryType) || Math.abs(t.agentEarnings - tx.amount) < 0.01)
                         ) || (tx.order?.deliveryTasks && [...tx.order.deliveryTasks].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))[0]);
 
@@ -415,19 +431,17 @@ const DeliveryWallet = () => {
                                                 required
                                                 min={walletData.minPayout || 1}
                                                 max={walletData.balance}
-                                                className={`w-full pl-14 pr-4 py-4 bg-gray-50 border rounded-2xl text-xl font-black focus:outline-none focus:ring-4 transition-all font-mono ${
-                                                    withdrawAmount && parseFloat(withdrawAmount) > 0 && parseFloat(withdrawAmount) < (walletData.minPayout || 0)
-                                                        ? 'border-red-400 focus:ring-red-500/10 focus:border-red-500'
-                                                        : 'border-gray-200 focus:ring-blue-500/10 focus:border-blue-500'
-                                                }`}
+                                                className={`w-full pl-14 pr-4 py-4 bg-gray-50 border rounded-2xl text-xl font-black focus:outline-none focus:ring-4 transition-all font-mono ${withdrawAmount && parseFloat(withdrawAmount) > 0 && parseFloat(withdrawAmount) < (walletData.minPayout || 0)
+                                                    ? 'border-red-400 focus:ring-red-500/10 focus:border-red-500'
+                                                    : 'border-gray-200 focus:ring-blue-500/10 focus:border-blue-500'
+                                                    }`}
                                             />
                                         </div>
                                         {walletData.minPayout > 0 && (
-                                            <p className={`text-[11px] font-bold mt-2 ${
-                                                withdrawAmount && parseFloat(withdrawAmount) > 0 && parseFloat(withdrawAmount) < walletData.minPayout
-                                                    ? 'text-red-500'
-                                                    : 'text-gray-400'
-                                            }`}>
+                                            <p className={`text-[11px] font-bold mt-2 ${withdrawAmount && parseFloat(withdrawAmount) > 0 && parseFloat(withdrawAmount) < walletData.minPayout
+                                                ? 'text-red-500'
+                                                : 'text-gray-400'
+                                                }`}>
                                                 Minimum withdrawal: {formatPrice(walletData.minPayout)}
                                             </p>
                                         )}
@@ -435,7 +449,7 @@ const DeliveryWallet = () => {
 
                                     <div className="grid grid-cols-1 gap-4">
                                         <div>
-                                            <label className="block text-[10px] font-black text-gray-400 uppercase tracking-widest mb-2 font-inter">Payment Method</label>
+                                            <label className="block text-[10px] font-black text-gray-400 uppercase tracking-widest mb-2 font-inter">Withdrawal Destination</label>
                                             <select
                                                 value={paymentMethod}
                                                 onChange={(e) => {
@@ -446,10 +460,17 @@ const DeliveryWallet = () => {
                                                 }}
                                                 className="w-full px-4 py-3 bg-gray-50 border border-gray-200 rounded-xl text-sm font-bold focus:outline-none focus:border-blue-500 transition-all"
                                             >
-                                                <option value="mpesa">M-Pesa</option>
+                                                <option value="mpesa">M-Pesa (Mobile Money)</option>
                                                 <option value="bank">Bank Transfer</option>
+                                                <option value="customer_wallet">Customer Shopping Wallet (0 Fee · Instant)</option>
                                             </select>
                                         </div>
+
+                                        {paymentMethod === 'customer_wallet' && (
+                                            <div className="p-3 bg-blue-50 border border-blue-200 rounded-xl text-xs text-blue-900">
+                                                Funds will be transferred immediately to your Comrades360 Customer Shopping Wallet with <strong>0 withdrawal fees</strong>. You can use it right away for checkout.
+                                            </div>
+                                        )}
 
                                         {paymentMethod === 'mpesa' && (
                                             <div>
@@ -499,7 +520,7 @@ const DeliveryWallet = () => {
                                     <div className="bg-blue-50 rounded-2xl p-4 border border-blue-100 flex items-start gap-4">
                                         <FaExclamationCircle className="text-blue-500 mt-1 flex-shrink-0" />
                                         <p className="text-[11px] text-blue-800 font-bold leading-relaxed">
-                                            {walletData.autoPayoutEnabled 
+                                            {walletData.autoPayoutEnabled
                                                 ? 'Manual withdrawals are available even when automated payouts are ON for faster settlement.'
                                                 : 'Payouts are processed within 24-48 hours after request approval.'}
                                         </p>

@@ -4,6 +4,7 @@ import { useNavigate } from 'react-router-dom';
 import { useAuth } from '@/contexts/AuthContext';
 import { jobOpeningApi } from '@/shared/services/api';
 import SystemFeedbackModal from '@/shared/components/SystemFeedbackModal';
+import AlertDialog from '@/shared/components/AlertDialog';
 
 export default function WorkWithUs() {
   const navigate = useNavigate();
@@ -11,6 +12,14 @@ export default function WorkWithUs() {
   const [showPendingModal, setShowPendingModal] = React.useState(false);
   const [openings, setOpenings] = useState([]);
   const [fetching, setFetching] = useState(true);
+
+  // AlertDialog state
+  const [alertConfig, setAlertConfig] = useState({
+    isOpen: false,
+    title: '',
+    message: '',
+    type: 'info'
+  });
 
   // No auth gate on page load — the page is public.
   // Verification is only checked when a user clicks "Apply Now".
@@ -43,11 +52,21 @@ export default function WorkWithUs() {
     if (user) {
       const userRoles = user?.roles || [user?.role || 'customer'];
       if (userRoles.includes(opening.role)) {
-        alert(`You already have the ${opening.role.replace('_', ' ')} role and cannot apply for it again.`);
+        setAlertConfig({
+          isOpen: true,
+          title: 'Already Have Role',
+          message: `You already have the ${opening.role.replace('_', ' ')} role and cannot apply for it again.`,
+          type: 'warning'
+        });
         return;
       }
       if (user.applicationStatus === 'pending' && user.appliedRole === opening.role) {
-        alert(`You already have a pending application for the ${opening.role.replace('_', ' ')} role.`);
+        setAlertConfig({
+          isOpen: true,
+          title: 'Application Pending',
+          message: `You already have a pending application for the ${opening.role.replace('_', ' ')} role.`,
+          type: 'info'
+        });
         return;
       }
     }
@@ -163,6 +182,15 @@ export default function WorkWithUs() {
         description="Your account verification request was received and it is being worked on. Please wait for approval before applying for new roles."
         confirmLabel="Understood"
         onConfirm={() => setShowPendingModal(false)}
+      />
+
+      {/* AlertDialog Component */}
+      <AlertDialog
+        isOpen={alertConfig.isOpen}
+        onClose={() => setAlertConfig(prev => ({ ...prev, isOpen: false }))}
+        title={alertConfig.title}
+        message={alertConfig.message}
+        type={alertConfig.type}
       />
     </div>
   );

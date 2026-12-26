@@ -26,6 +26,7 @@ export default function ImpersonationBanner() {
   const handleExit = () => {
     const backupToken = localStorage.getItem('admin_token_backup');
     const backupUser = localStorage.getItem('admin_user_backup');
+    const returnUrl = localStorage.getItem('admin_return_url') || '/dashboard/users';
 
     if (backupToken) {
       localStorage.setItem('token', backupToken);
@@ -40,9 +41,10 @@ export default function ImpersonationBanner() {
 
       // Clear any session/cart caches from impersonation
       localStorage.removeItem('marketing_mode');
+      localStorage.removeItem('admin_return_url');
 
       // Hard redirect to admin dashboard to reload full admin state
-      window.location.href = '/dashboard/admin-tools';
+      window.location.href = returnUrl;
     }
   };
 

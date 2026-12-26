@@ -97,6 +97,11 @@ module.exports = (sequelize, DataTypes) => {
         model: 'Batches',
         key: 'id'
       }
+    },
+    preparationChoice: {
+      type: DataTypes.STRING,
+      allowNull: true,
+      comment: 'Customer choice for BOTH mode items: "ready" or "made_to_order"'
     }
   }, {
     sequelize,

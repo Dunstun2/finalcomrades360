@@ -809,6 +809,15 @@ exports.placeDirectOrder = async (req, res) => {
 
         // 3. Create Order
         const orderNumber = `DIR-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+        const { computeEstimatedDelivery } = require('../../../utils/orderHelpers');
+        const { estimatedDelivery, resolvedTimePreference } = await computeEstimatedDelivery({
+            isFastFoodOnly: isFastFoodOrder,
+            batchId: batchId || null,
+            deliveryTimePreference: deliveryTimePreference || null,
+            items: processedItems,
+            now,
+            transaction: t
+        });
 
         // For FastFood direct orders the admin who places the order implicitly provides
         // the super-admin confirmation step — the seller still confirms manually.
@@ -840,7 +849,8 @@ exports.placeDirectOrder = async (req, res) => {
             secondaryReferralCode: user?.referredByReferralCode || null,
             pickupStationId: pickupStationId || null,
             batchId: batchId || null,
-            deliveryTimePreference: deliveryTimePreference || null,
+            deliveryTimePreference: resolvedTimePreference || null,
+            estimatedDelivery,
             originalTextBlock: originalTextBlock || null,
             items: processedItems.length
         }, { transaction: t });
@@ -929,7 +939,7 @@ exports.placeDirectOrder = async (req, res) => {
                 // Group items by seller for individual seller notifications
                 const itemsBySeller = processedItems.reduce((acc, item) => {
                     if (!acc[item.sellerId]) acc[item.sellerId] = { items: [], total: 0, baseTotal: 0 };
-                    acc[item.sellerId].items.push(`• ${item.name} x${item.quantity}`);
+                    acc[item.sellerId].items.push(`* ${item.name} x${item.quantity} - KES ${Number(item.sellerBasePrice || 0).toLocaleString()}`);
                     acc[item.sellerId].total += item.subtotal;
                     acc[item.sellerId].baseTotal += item.sellerBasePrice; // Using base price for seller
                     return acc;

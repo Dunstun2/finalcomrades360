@@ -4,6 +4,7 @@ const { revertPending } = require('../utils/walletHelpers');
 const { Op } = require('sequelize');
 const autoDispatchService = require('../services/autoDispatchService');
 const { initSubscriptionCrons } = require('../modules/subscriptions/cron');
+const cleanupUnverifiedCustomers = require('../jobs/cleanupUnverifiedCustomers');
 
 const initScheduledTasks = () => {
     console.log('⏰ Initializing scheduled tasks...');
@@ -11,83 +12,10 @@ const initScheduledTasks = () => {
     // Register subscription module cron workers (renewals, meal generation, grace checks)
     initSubscriptionCrons();
 
-    cron.schedule('0 9 * * *', async () => {
-        console.log('🔔 Running daily low stock check...');
-        try {
-            // Find all products with stock <= lowStockThreshold AND stock > 0
-            // We use COALESCE to default lowStockThreshold to 5 if null
-            const products = await Product.findAll({
-                where: {
-                    stock: {
-                        [Op.gt]: 0,
-                        [Op.lte]: sequelize.fn('COALESCE', sequelize.col('lowStockThreshold'), 5)
-                    },
-                    isActive: true,
-                    approved: true
-                },
-                include: [{
-                    model: User,
-                    as: 'seller',
-                    attributes: ['id', 'name', 'email']
-                }]
-            });
-
-            console.log(`📊 Found ${products.length} low stock products.`);
-
-            // Group by seller to avoid spamming
-            const sellerProductsMap = {};
-
-            for (const product of products) {
-                if (!product.sellerId) continue;
-
-                if (!sellerProductsMap[product.sellerId]) {
-                    sellerProductsMap[product.sellerId] = {
-                        seller: product.seller,
-                        items: []
-                    };
-                }
-                sellerProductsMap[product.sellerId].items.push(product);
-            }
-
-            // Create notifications for each seller
-            const notifications = [];
-            const now = new Date();
-
-            for (const sellerId in sellerProductsMap) {
-                const { seller, items } = sellerProductsMap[sellerId];
-
-                if (!seller) continue;
-
-                // If only 1 item, specific message. If multiple, summary message.
-                let title, message;
-
-                if (items.length === 1) {
-                    title = 'Low Stock Alert';
-                    message = `Your product "${items[0].name}" is running low (${items[0].stock} remaining). Please restock soon.`;
-                } else {
-                    title = 'Low Stock Alert - Multiple Items';
-                    message = `You have ${items.length} products running low on stock. Please check your inventory dashboard.`;
-                }
-
-                notifications.push({
-                    userId: parseInt(sellerId),
-                    type: 'stock_alert',
-                    title: title,
-                    message: message,
-                    read: false,
-                    createdAt: now,
-                    updatedAt: now
-                });
-            }
-
-            if (notifications.length > 0) {
-                await Notification.bulkCreate(notifications);
-                console.log(`✅ Created ${notifications.length} low stock notifications.`);
-            }
-
-        } catch (error) {
-            console.error('❌ Error in daily low stock check:', error);
-        }
+    // Run every day at 1:00 AM - Clean up expired unverified customer accounts
+    cron.schedule('0 1 * * *', async () => {
+        console.log('🧹 Running daily cleanup of expired unverified customer accounts...');
+        await cleanupUnverifiedCustomers();
     });
 
     // Run every day at 3:00 AM - Recycle Bin Cleanup
@@ -129,7 +57,7 @@ const initScheduledTasks = () => {
                     }
                     await originalProduct.destroy();
                 }
-                
+
                 // Cleanup files
                 const filesToDelete = [];
                 try {
@@ -141,8 +69,8 @@ const initScheduledTasks = () => {
                         const logistics = typeof dp.logistics === 'string' ? JSON.parse(dp.logistics) : dp.logistics;
                         if (logistics.videoPath) filesToDelete.push(logistics.videoPath);
                     }
-                } catch (e) {}
-                
+                } catch (e) { }
+
                 if (filesToDelete.length > 0) {
                     const { deleteFiles } = require('../utils/fileHelpers');
                     if (deleteFiles) deleteFiles(filesToDelete);
@@ -397,16 +325,16 @@ const initScheduledTasks = () => {
             const config = await PlatformConfig.findOne({ where: { key: 'logistic_settings' } });
             let settings = {};
             if (config) {
-                try { settings = typeof config.value === 'string' ? JSON.parse(config.value) : config.value; } catch (e) {}
+                try { settings = typeof config.value === 'string' ? JSON.parse(config.value) : config.value; } catch (e) { }
             }
 
             // Config values with defaults
-            const ffWarnRatio  = parseFloat(settings.fastfoodCollectionWarnRatio  || 0.6);
-            const ffFailRatio  = parseFloat(settings.fastfoodCollectionFailRatio  || 0.8);
-            const ffFallbackWarnMin = parseInt(settings.fastfoodCollectionFallbackWarnMinutes || 8,  10);
+            const ffWarnRatio = parseFloat(settings.fastfoodCollectionWarnRatio || 0.6);
+            const ffFailRatio = parseFloat(settings.fastfoodCollectionFailRatio || 0.8);
+            const ffFallbackWarnMin = parseInt(settings.fastfoodCollectionFallbackWarnMinutes || 8, 10);
             const ffFallbackFailMin = parseInt(settings.fastfoodCollectionFallbackFailMinutes || 12, 10);
-            const prodWarnMin  = parseInt(settings.productCollectionWarnMinutes || 30, 10);
-            const prodAlertHrs = parseFloat(settings.productCollectionAlertHours  || 2);
+            const prodWarnMin = parseInt(settings.productCollectionWarnMinutes || 30, 10);
+            const prodAlertHrs = parseFloat(settings.productCollectionAlertHours || 2);
 
             // Find all accepted tasks not yet collected
             const acceptedTasks = await DeliveryTask.findAll({
@@ -447,7 +375,7 @@ const initScheduledTasks = () => {
                     // ── FastFood: dynamic deadline from estimatedDelivery ──
                     let warnMs, failMs;
                     const estimatedDelivery = task.order.estimatedDelivery ? new Date(task.order.estimatedDelivery).getTime() : null;
-                    const orderCreated      = task.order.createdAt        ? new Date(task.order.createdAt).getTime()        : null;
+                    const orderCreated = task.order.createdAt ? new Date(task.order.createdAt).getTime() : null;
 
                     if (estimatedDelivery && orderCreated && estimatedDelivery > orderCreated) {
                         const totalWindowMs = estimatedDelivery - orderCreated;
@@ -506,10 +434,10 @@ const initScheduledTasks = () => {
 
                         // Auto-dispatch if enabled
                         if (settings.autoDispatchOrders) {
-                            autoDispatchService.runAutoDispatch(task.order.id, { excludeAgentIds: [task.deliveryAgentId] }).catch(() => {});
+                            autoDispatchService.runAutoDispatch(task.order.id, { excludeAgentIds: [task.deliveryAgentId] }).catch(() => { });
                         }
 
-                    // ── WARN: past warn threshold but not yet failed, and not yet warned ──
+                        // ── WARN: past warn threshold but not yet failed, and not yet warned ──
                     } else if (timeFromOrderCreation >= warnMs && !task.warningSentAt) {
                         const minsLeft = Math.max(0, Math.round((failMs - timeFromOrderCreation) / 60000));
                         console.log(`⚠️  [CollectionEnforcer] FastFood task ${task.id} WARNING — ${minsLeft} min left to collect.`);
@@ -534,7 +462,7 @@ const initScheduledTasks = () => {
 
                 } else {
                     // ── Product Order: alert-only, no auto-fail ──
-                    const prodWarnMs  = prodWarnMin  * 60 * 1000;
+                    const prodWarnMs = prodWarnMin * 60 * 1000;
                     const prodAlertMs = prodAlertHrs * 60 * 60 * 1000;
 
                     if (elapsedMs >= prodAlertMs) {
@@ -637,7 +565,7 @@ const initScheduledTasks = () => {
                 try {
                     const s = typeof config.value === 'string' ? JSON.parse(config.value) : config.value;
                     if (s.sellerConfirmAlertHours) sellerConfirmAlertHours = parseFloat(s.sellerConfirmAlertHours);
-                } catch (e) {}
+                } catch (e) { }
             }
 
             const threshold = new Date(Date.now() - sellerConfirmAlertHours * 60 * 60 * 1000);

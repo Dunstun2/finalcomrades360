@@ -1,11 +1,30 @@
 const fs = require('fs');
 const path = require('path');
-const { Notification, PlatformConfig, User } = require('../database/models.registry');
+const { Notification, PlatformConfig, User, PaymentMethod, Voucher } = require('../database/models.registry');
 const { sendMessage } = require('./messageService');
-const { getDynamicMessage, getEnabledChannels } = require('./templateUtils');
+const { getDynamicMessage, getEnabledChannels, stripWhatsAppFormatting } = require('./templateUtils');
 const { sendEmail } = require('./mailer');
 const { getIO } = require('../realtime/socket');
-const siteUrl = process.env.FRONTEND_URL || 'https://comrades360.shop';
+
+/**
+ * Get the appropriate frontend URL based on environment
+ * - Development: Uses FRONTEND_URL from .env (localhost:4000)
+ * - Production: Uses FRONTEND_URL from .env.production (comrades360.shop)
+ */
+function getFrontendUrl() {
+    const envUrl = process.env.FRONTEND_URL;
+    const isProduction = process.env.NODE_ENV === 'production';
+
+    // Production mode: use production URL
+    if (isProduction) {
+        return envUrl || 'https://comrades360.shop';
+    }
+
+    // Development mode: use localhost
+    return envUrl || 'http://localhost:4000';
+}
+
+const siteUrl = getFrontendUrl();
 /**
  * File-based diagnostic logging
  */
@@ -41,7 +60,7 @@ async function sendCustomerNotificationAcrossChannels(templateKey, data, custome
         // 1. Resolve Customer Data (Self-Healing)
         let customer = customerSource || {};
         const userId = customer.id || order?.userId;
-        
+
         if (!customer.phone || !customer.email) {
             if (userId) {
                 logNotify(`SELF-HEAL: Fetching User ID ${userId}...`);
@@ -56,6 +75,25 @@ async function sendCustomerNotificationAcrossChannels(templateKey, data, custome
         }
 
         let message = messageRaw;
+
+        // Ensure multiline bulleted Items lists start on their own line even if a saved DB template has "Items: {itemsList}"
+        message = message.replace(/Items:\s+(\* |• )/g, 'Items:\n$1');
+
+        // --- Voucher Breakdown Guarantee ---
+        // If a voucher was used and the DB template didn't include {voucherSection},
+        // insert the voucher deduction & remaining balance immediately below the Total line.
+        if (data.voucherSummaryBlock && !message.includes('Paid by Voucher') && !message.includes('Voucher Applied')) {
+            if (/^.*Total[^\n]*$/m.test(message)) {
+                message = message.replace(/^.*Total[^\n]*$/m, (line) => `${line}\n${data.voucherSummaryBlock}`);
+            } else {
+                message += `\n\n${data.voucherSummaryBlock}`;
+            }
+        }
+
+        // --- Payment Details Guarantee (e.g. COD Mobile Money instructions) ---
+        if (data.paymentInstructions && !message.includes(data.paymentInstructions)) {
+            message += `\n\n${data.paymentInstructions}`;
+        }
 
         // --- Tracking Link Guarantee ---
         // If a trackUrl was provided but the DB template didn't include {trackUrl},
@@ -74,7 +112,7 @@ async function sendCustomerNotificationAcrossChannels(templateKey, data, custome
         if (data.quickRejectUrl && !message.includes(data.quickRejectUrl)) {
             message += `\n\n❌ REJECT TASK INSTANTLY:\n${data.quickRejectUrl}`;
         }
-        
+
         // Priority for phone/email: 
         // 1. Order direct (Guest/Marketing) -> This is critical as Marketing orders use req.body fields
         // 2. Resolved User (if available)
@@ -95,7 +133,7 @@ async function sendCustomerNotificationAcrossChannels(templateKey, data, custome
         }
 
         const runWithTimeout = (promise, channelName) => {
-            const timeout = new Promise((_, reject) => 
+            const timeout = new Promise((_, reject) =>
                 setTimeout(() => reject(new Error('TIMEOUT (10s)')), 10000)
             );
             return Promise.race([promise, timeout])
@@ -160,10 +198,11 @@ async function sendCustomerNotificationAcrossChannels(templateKey, data, custome
  */
 async function createNotification(userId, title, message, type = 'info') {
     try {
+        const cleanMessage = stripWhatsAppFormatting(message);
         const notification = await Notification.create({
             userId,
             title,
-            message,
+            message: cleanMessage,
             type,
             read: false
         });
@@ -176,12 +215,12 @@ async function createNotification(userId, title, message, type = 'info') {
                 io.to(`user_${userId}`).emit('notification:new', {
                     id: notification.id,
                     title,
-                    message,
+                    message: cleanMessage,
                     type,
                     createdAt: notification.createdAt,
                     read: false
                 });
-                
+
                 // Also emit a general data-update event for background sync
                 io.emit('realtime:data-updated', { scope: 'notifications', userId });
             }
@@ -207,7 +246,7 @@ async function notifyDeliveryAgentAssignment(agentOrId, orderOrId, optionalOrder
     if (typeof agentOrId !== 'object') {
         agent = await User.findByPk(agentOrId);
     }
-    
+
     if (!agent) {
         logNotify(`ABORT: No agent found for ID ${typeof agentOrId === 'object' ? agentOrId.id : agentOrId}`);
         return null;
@@ -267,7 +306,7 @@ async function notifyDeliveryAgentAssignment(agentOrId, orderOrId, optionalOrder
             } else {
                 logNotify(`AGENT_NOTIFY: Order.findByPk(${orderId}) returned null`);
             }
-        } catch(e) {
+        } catch (e) {
             logNotify(`AGENT_NOTIFY: FAILED to fetch full order: ${e.message}`);
             console.error('Failed to fetch full order for notification', e);
         }
@@ -284,7 +323,30 @@ async function notifyDeliveryAgentAssignment(agentOrId, orderOrId, optionalOrder
             itemsList = `${fullOrder.itemsCount || fullOrder.items} items`;
         }
 
-        totalAmount = fullOrder.total?.toLocaleString() || '0';
+        const voucherVal = Number(fullOrder.voucherAmount || 0);
+        const amountDueVal = Number(fullOrder.total || 0);
+        const actualOrderTotal = Number((amountDueVal + voucherVal).toFixed(2));
+        const hasVoucher = Boolean(fullOrder.voucherCode && voucherVal > 0);
+        const isLoyaltyPointsPaid = fullOrder.paymentMethod === 'loyalty_points';
+
+        if (isLoyaltyPointsPaid && fullOrder.paymentConfirmed) {
+            totalAmount = `${actualOrderTotal.toLocaleString()}\n🎁 Paid by Loyalty Points\n💵 Balance to Collect on Delivery: KES 0 (FULLY PAID / PREPAID - Do NOT collect cash)`;
+        } else if (hasVoucher) {
+            if (fullOrder.paymentConfirmed || amountDueVal <= 0) {
+                totalAmount = `${actualOrderTotal.toLocaleString()}\n🎟️ Paid by Voucher (${fullOrder.voucherCode}): - KES ${voucherVal.toLocaleString()}\n💵 Balance to Collect on Delivery: KES 0 (FULLY PAID / PREPAID - Do NOT collect cash)`;
+            } else {
+                totalAmount = `${actualOrderTotal.toLocaleString()}\n🎟️ Paid by Voucher (${fullOrder.voucherCode}): - KES ${voucherVal.toLocaleString()}\n💵 Balance to Collect on Delivery: KES ${amountDueVal.toLocaleString()}`;
+            }
+        } else if (fullOrder.paymentMethod === 'wallet') {
+            totalAmount = `${actualOrderTotal.toLocaleString()}\n👛 Paid by Internal Wallet\n💵 Balance to Collect on Delivery: KES 0 (FULLY PAID / PREPAID - Do NOT collect cash)`;
+        } else {
+            totalAmount = actualOrderTotal.toLocaleString();
+            if (fullOrder.paymentConfirmed) {
+                totalAmount = `${totalAmount} (PAID / PREPAID - Do NOT collect cash)`;
+            } else {
+                totalAmount = `${totalAmount} (Collect on delivery)`;
+            }
+        }
         deliveryLocation = fullOrder.deliveryAddress || fullOrder.marketingDeliveryAddress || 'Selected Location';
         customerPhone = fullOrder.customerPhone || fullOrder.user?.phone || 'N/A';
     }
@@ -310,7 +372,7 @@ async function notifyDeliveryAgentAssignment(agentOrId, orderOrId, optionalOrder
                 if (task.deliveryLocation) deliveryLocation = task.deliveryLocation;
             }
         }
-    } catch(e) {
+    } catch (e) {
         console.error("Failed to fetch delivery task for agent notification", e);
         // taskIdForLink still has the caller-supplied value, so links will still work
     }
@@ -357,8 +419,8 @@ async function notifyDeliveryAgentAssignment(agentOrId, orderOrId, optionalOrder
         const crypto = require('crypto');
         const secret = process.env.JWT_SECRET || 'fallback_secret';
         const token = crypto.createHmac('sha256', secret)
-                            .update(taskIdForLink.toString() + agent.id.toString())
-                            .digest('hex');
+            .update(taskIdForLink.toString() + agent.id.toString())
+            .digest('hex');
         const backendUrl = process.env.BACKEND_URL || (process.env.BASE_URL ? process.env.BASE_URL.replace(/\/api$/, '') : 'https://comrades360.shop');
         quickAcceptUrl = `${backendUrl}/api/quick-action/accept?taskId=${taskIdForLink}&agentId=${agent.id}&token=${token}`;
         quickRejectUrl = `${backendUrl}/api/quick-action/reject?taskId=${taskIdForLink}&agentId=${agent.id}&token=${token}`;
@@ -411,6 +473,75 @@ async function notifyAdminTaskRejection(orderId, orderNumber, agentName, reason)
 }
 
 /**
+ * Resolve configured Mobile Money payment details for Cash on Delivery (Mobile Money / Pay to Rider).
+ * Priority: dedicated paybillOrTill on cash_on_delivery -> enabled mpesa_till -> enabled mpesa_paybill.
+ */
+async function resolveCodMobileMoneyDetails(order) {
+    if (!order) return null;
+    const isCodMobileMoney =
+        String(order.paymentType || '').toLowerCase() === 'cash_on_delivery' &&
+        String(order.paymentSubType || '').toLowerCase() === 'mpesa';
+    const amountDue = Number(order.total || 0);
+    if (!isCodMobileMoney || order.paymentConfirmed || amountDue <= 0) {
+        return null;
+    }
+
+    try {
+        const methods = await PaymentMethod.findAll({
+            where: { code: ['cash_on_delivery', 'mpesa_till', 'mpesa_paybill'] },
+            attributes: ['code', 'name', 'isEnabled', 'paybillOrTill', 'accountNumber', 'accountName']
+        });
+
+        const byCode = new Map(methods.map((m) => [m.code, m]));
+        const cod = byCode.get('cash_on_delivery');
+        const till = byCode.get('mpesa_till');
+        const paybill = byCode.get('mpesa_paybill');
+
+        const chosen =
+            (cod?.paybillOrTill ? cod : null) ||
+            (till?.isEnabled !== false && till?.paybillOrTill ? till : null) ||
+            (paybill?.isEnabled !== false && paybill?.paybillOrTill ? paybill : null);
+
+        if (!chosen?.paybillOrTill) return null;
+
+        const isPaybill = Boolean(chosen.accountNumber);
+        return {
+            methodName: chosen.name || (isPaybill ? 'M-Pesa Paybill' : 'M-Pesa Buy Goods Till'),
+            type: isPaybill ? 'paybill' : 'till',
+            number: String(chosen.paybillOrTill).trim(),
+            accountNumber: isPaybill ? String(chosen.accountNumber).trim() : null,
+            accountName: chosen.accountName ? String(chosen.accountName).trim() : 'COMRADES360',
+            amount: amountDue
+        };
+    } catch (err) {
+        console.warn('[resolveCodMobileMoneyDetails] Failed to load PaymentMethod config:', err.message);
+        return null;
+    }
+}
+
+function formatCodMobileMoneyInstructions(details, orderNumber) {
+    if (!details) return '';
+    const amountFormatted = Number(details.amount || 0).toLocaleString();
+    if (details.type === 'paybill') {
+        return [
+            `📱 Mobile Money Payment Details (Order #${orderNumber}):`,
+            `Paybill Number: ${details.number}`,
+            `Account Number: ${details.accountNumber}`,
+            `Account Name: ${details.accountName}`,
+            `Amount: KES ${amountFormatted}`,
+            `Please pay upon delivery/handover and confirm the recipient name shows ${details.accountName}.`
+        ].join('\n');
+    }
+    return [
+        `📱 Mobile Money Payment Details (Order #${orderNumber}):`,
+        `Lipa na M-Pesa -> Buy Goods Till: ${details.number}`,
+        `Account Name: ${details.accountName}`,
+        `Amount: KES ${amountFormatted}`,
+        `Please pay upon delivery/handover and confirm the recipient name shows ${details.accountName}.`
+    ].join('\n');
+}
+
+/**
  * Notify customer that the order has been placed (Structured receipt format)
  */
 async function notifyCustomerOrderPlaced(order, customer, itemsCount, itemNames, referralCode = null) {
@@ -418,22 +549,64 @@ async function notifyCustomerOrderPlaced(order, customer, itemsCount, itemNames,
     const name = customer?.name || order.customerName || 'Customer';
     const phone = customer?.phone || order.customerPhone;
     const customerInfo = `${name}${phone ? (', ' + phone) : ''}`;
-    const deliveryLocation = order.deliveryMethod === 'pick_station' 
-        ? (order.pickStation || 'N/A') 
+    const deliveryLocation = order.deliveryMethod === 'pick_station'
+        ? (order.pickStation || 'N/A')
         : (order.deliveryAddress || order.marketingDeliveryAddress || 'N/A');
 
     const deliveryFeeVal = Number(order.deliveryFee || 0);
     const deliveryFee = deliveryFeeVal > 0 ? deliveryFeeVal.toLocaleString() : '0';
     const paymentMethodLabel = `${order.paymentMethod || 'N/A'} - ${order.paymentType || 'N/A'}`;
+    const codMobileMoneyDetails = await resolveCodMobileMoneyDetails(order);
+    const paymentInstructions = formatCodMobileMoneyInstructions(codMobileMoneyDetails, order.orderNumber);
     const discountVal = Number(order.discountAmount || 0);
-    const preDiscountSubtotal = Number(order.total || 0) + discountVal - Number(order.deliveryFee || 0);
+    const voucherVal = Number(order.voucherAmount || 0);
+    const amountDueVal = Number(order.total || 0);
+    const actualOrderTotal = Number((amountDueVal + voucherVal).toFixed(2));
+    const preDiscountSubtotal = actualOrderTotal + discountVal - Number(order.deliveryFee || 0);
     const subtotal = preDiscountSubtotal.toLocaleString();
     const trackUrl = `${siteUrl}/track/${order.orderNumber}`;
 
-    // Build discount section for notifications
+    // Build discount & voucher sections for notifications
     let discountSection = '';
     if (discountVal > 0) {
         discountSection = `\n🎉 Promo Discount: - KES ${discountVal.toLocaleString()}${order.promoCode ? ` (Code: ${order.promoCode})` : ''}`;
+    }
+
+    let voucherSummaryBlock = '';
+    let voucherSection = '';
+    if (voucherVal > 0) {
+        const voucherLines = [
+            `🎟️ Paid by Voucher${order.voucherCode ? ` (${order.voucherCode})` : ''}: - KES ${voucherVal.toLocaleString()}`
+        ];
+
+        // Show remaining voucher credit ONLY if the voucher still has balance > 0
+        if (order.voucherCode) {
+            try {
+                const voucherRecord = await Voucher.findOne({
+                    where: { code: order.voucherCode },
+                    attributes: ['currentBalance']
+                });
+                const remainingVoucherCredit = Number(voucherRecord?.currentBalance || 0);
+                if (remainingVoucherCredit > 0) {
+                    voucherLines.push(`💳 Voucher Balance Remaining: KES ${remainingVoucherCredit.toLocaleString()}`);
+                }
+            } catch (vErr) {
+                console.warn('[notifyCustomerOrderPlaced] Could not fetch remaining voucher balance:', vErr.message);
+            }
+        }
+
+        if (order.paymentConfirmed || amountDueVal <= 0) {
+            voucherLines.push(
+                amountDueVal > 0
+                    ? `✅ Remaining Balance: KES ${amountDueVal.toLocaleString()} (Fully Paid)`
+                    : `✅ Balance Due on Delivery: KES 0 (Fully Paid by Voucher)`
+            );
+        } else {
+            voucherLines.push(`💵 Balance Due on Delivery: KES ${amountDueVal.toLocaleString()}`);
+        }
+
+        voucherSummaryBlock = voucherLines.join('\n');
+        voucherSection = `\n${voucherSummaryBlock}`;
     }
 
     // For guest customers (no account) on direct/marketing orders, include a signup link
@@ -443,12 +616,12 @@ async function notifyCustomerOrderPlaced(order, customer, itemsCount, itemNames,
     const signupUrl = isGuestCustomer && marketerRefCode
         ? `${siteUrl}/register?ref=${marketerRefCode}`
         : isGuestCustomer
-        ? `${siteUrl}/register`
-        : null;
+            ? `${siteUrl}/register`
+            : null;
 
     const defaultTemplate = signupUrl
-        ? `Hello {name}, your order #{orderNumber} has been placed successfully! 🛍️\n\nItems:\n{itemsList}\nDelivery Fee: KES {deliveryFee}${discountVal > 0 ? '\n{discountSection}' : ''}\n\n💰 Total to Pay: KES {total}\n\nPayment: {paymentMethod}\n\nDelivery Information:\nMethod: {deliveryMethod}\nLocation: {deliveryLocation}\n\n🔍 Track your order: {trackUrl}\n\n👤 Don't have an account yet? Create one to manage all your orders:\n{signupUrl}`
-        : `Hello {name}, your order #{orderNumber} has been placed successfully! 🛍️\n\nItems:\n{itemsList}\nDelivery Fee: KES {deliveryFee}${discountVal > 0 ? '\n{discountSection}' : ''}\n\n💰 Total to Pay: KES {total}\n\nPayment: {paymentMethod}\n\nDelivery Information:\nMethod: {deliveryMethod}\nLocation: {deliveryLocation}\n\nThank you for shopping with Comrades360! \n\nTrack your order here: {trackUrl}`;
+        ? `Hello {name}, your order #{orderNumber} has been placed successfully! 🛍️\n\nItems:\n{itemsList}\nDelivery Fee: KES {deliveryFee}${discountVal > 0 ? '{discountSection}' : ''}\n\nTotal: KES {total}${voucherVal > 0 ? '{voucherSection}' : ''}\n\nPayment: {paymentMethod}\n\nDelivery Information:\nMethod: {deliveryMethod}\nLocation: {deliveryLocation}\n\n🔍 Track your order: {trackUrl}\n\n👤 Don't have an account yet? Create one to manage all your orders:\n{signupUrl}`
+        : `Hello {name}, your order #{orderNumber} has been placed successfully! 🛍️\n\nItems:\n{itemsList}\nDelivery Fee: KES {deliveryFee}${discountVal > 0 ? '{discountSection}' : ''}\n\nTotal: KES {total}${voucherVal > 0 ? '{voucherSection}' : ''}\n\nPayment: {paymentMethod}\n\nDelivery Information:\nMethod: {deliveryMethod}\nLocation: {deliveryLocation}\n\nThank you for shopping with Comrades360! \n\nTrack your order here: {trackUrl}`;
 
 
     await sendCustomerNotificationAcrossChannels('orderPlaced', {
@@ -458,10 +631,14 @@ async function notifyCustomerOrderPlaced(order, customer, itemsCount, itemNames,
         subtotal,
         deliveryFee,
         discountSection,
-        total: order.total?.toLocaleString() || '0',
+        voucherSection,
+        voucherSummaryBlock,
+        total: actualOrderTotal.toLocaleString(),
+        amountDue: amountDueVal.toLocaleString(),
         paymentMethod: paymentMethodLabel,
         deliveryMethod,
         deliveryLocation,
+        paymentInstructions,
         trackUrl,
         signupUrl,
         phone: phone,
@@ -637,9 +814,15 @@ async function notifyCustomerMarketerCreated(userOrId, tempPassword, loginIdenti
     const customerName = user?.name || 'Customer';
     const userId = user?.id || userOrId;
 
-    const defaultTemplate = `HELLO {name}, Your Comrades360 Account has been successfully created by {marketerName}. \n\nYour temporary password is: {tempPassword}\n\nPlease login at {loginUrl} and change your password immediately to secure your account.\n\nWelcome to the Comrades360 family!`;
-    
-    const loginUrl = `${process.env.FRONTEND_URL || 'https://comrades360.shop'}/login`;
+    const verificationUrl = user?.customerVerificationToken
+        ? `${getFrontendUrl()}/verify-account?token=${user.customerVerificationToken}`
+        : null;
+
+    const defaultTemplate = verificationUrl
+        ? `Hello {name}, your Comrades360 account has been created by {marketerName}! 🎉\n\n✨ WELCOME TO COMRADES360 ✨\nYour premier marketplace for products, fast food, and services - all in one place!\n\n⚠️ IMPORTANT: VERIFY YOUR ACCOUNT WITHIN 30 DAYS\nClick here to verify:\n{verificationUrl}\n\n🔐 Your temporary password: {tempPassword}\n📱 Login here: {loginUrl}\n\n💡 What you can do on Comrades360:\n✅ Shop from verified sellers\n✅ Order delicious fast food\n✅ Book professional services\n✅ Track orders in real-time\n✅ Earn loyalty points\n\n⚠️ Note: Unverified accounts will be automatically deleted after 30 days.\n\nWelcome to the Comrades360 family! 🛍️`
+        : `Hello {name}, your Comrades360 account has been successfully created by {marketerName}! 🎉\n\n✨ WELCOME TO COMRADES360 ✨\nYour premier marketplace for products, fast food, and services - all in one place!\n\n🔐 Your temporary password: {tempPassword}\n📱 Login here: {loginUrl}\n\n💡 What you can do on Comrades360:\n✅ Shop from verified sellers\n✅ Order delicious fast food\n✅ Book professional services\n✅ Track orders in real-time\n✅ Earn loyalty points\n\nPlease change your password immediately after your first login to secure your account.\n\nWelcome to the Comrades360 family! 🛍️`;
+
+    const loginUrl = `${getFrontendUrl()}/login`;
 
     await sendCustomerNotificationAcrossChannels('WELCOME_MARKETER_CREATED', {
         name: customerName,
@@ -647,7 +830,8 @@ async function notifyCustomerMarketerCreated(userOrId, tempPassword, loginIdenti
         loginIdentifier,
         tempPassword,
         loginUrl,
-        title: 'Your Comrades360 Account! 🛍️',
+        verificationUrl: verificationUrl || loginUrl,
+        title: verificationUrl ? 'Verify Your Comrades360 Account! 🎉' : 'Your Comrades360 Account! 🛍️',
         type: 'success',
         defaultTemplate
     }, user || { id: userId });
@@ -675,15 +859,30 @@ async function notifyMarketerOrderPlaced(order, marketer, customerName, commissi
     if (!marketer || !order) return;
 
     const commission = commissionAmount || order.totalCommission || '0';
-    const total = order.total?.toLocaleString() || '0';
+    const voucherVal = Number(order.voucherAmount || 0);
+    const amountDueVal = Number(order.total || 0);
+    const actualOrderTotal = Number((amountDueVal + voucherVal).toFixed(2));
+    const total = actualOrderTotal.toLocaleString();
+    const voucherSummaryBlock = voucherVal > 0
+        ? [
+            `🎟️ Paid by Voucher${order.voucherCode ? ` (${order.voucherCode})` : ''}: - KES ${voucherVal.toLocaleString()}`,
+            order.paymentConfirmed || amountDueVal <= 0
+                ? (amountDueVal > 0
+                    ? `✅ Remaining Balance: KES ${amountDueVal.toLocaleString()} (Fully Paid)`
+                    : `✅ Balance Due on Delivery: KES 0 (Fully Paid by Voucher)`)
+                : `💵 Balance Due on Delivery: KES ${amountDueVal.toLocaleString()}`
+        ].join('\n')
+        : '';
 
-    const defaultTemplate = `Success! 🚀 You have successfully placed order #{orderNumber} for {customerName}.\n\nTotal Amount: KES {total}\nYour Commission: KES {commission}\nItems: {itemsCount}\n\nKeep growing your network on Comrades360!`;
+    const defaultTemplate = `Success! 🚀 You have successfully placed order #{orderNumber} for {customerName}.\n\nTotal Amount: KES {total}${voucherSummaryBlock ? '\n{voucherSection}' : ''}\nYour Commission: KES {commission}\nItems: {itemsCount}\n\nKeep growing your network on Comrades360!`;
 
     await sendCustomerNotificationAcrossChannels('marketerOrderPlaced', {
         name: marketer.name || 'Marketer',
         orderNumber: order.orderNumber,
         customerName: customerName || order.customerName || 'your customer',
         total,
+        voucherSection: voucherSummaryBlock,
+        voucherSummaryBlock,
         commission: Number(commission).toLocaleString(),
         itemsCount: order.items || order.itemsCount || 'the selected items',
         title: 'Order Placed Successfully! 🚀',
@@ -703,7 +902,7 @@ async function notifySellerStockEvent(product, type) {
     if (!seller && product.sellerId) {
         seller = await User.findByPk(product.sellerId);
     }
-    
+
     if (!seller) {
         logNotify(`ABORT: No seller found for product ${product.id} stock event.`);
         return;
@@ -712,7 +911,7 @@ async function notifySellerStockEvent(product, type) {
     const isOutOfStock = type === 'out_of_stock';
     const templateKey = isOutOfStock ? 'productOutOfStock' : 'productLowStock';
     const title = isOutOfStock ? '🚫 Product Out of Stock' : '⚠️ Low Stock Warning';
-    const defaultTemplate = isOutOfStock 
+    const defaultTemplate = isOutOfStock
         ? `🚨 Alert! Your product "{name}" is now OUT OF STOCK.\n\nIt has been automatically hidden from public listings to prevent overselling.\n\nPlease restock as soon as possible to resume sales.`
         : `⚠️ Warning: Your product "{name}" is running low on stock.\n\nCurrent stock: {stock}\nThreshold: {threshold}\n\nConsider restocking soon to avoid service interruption.`;
 
@@ -724,7 +923,7 @@ async function notifySellerStockEvent(product, type) {
         type: isOutOfStock ? 'warning' : 'info',
         defaultTemplate
     }, seller);
-    
+
     logNotify(`NOTIFIED: Seller ${seller.id} about ${type} for product ${product.id}`);
 }
 
@@ -763,7 +962,7 @@ async function notifyUserIdStatusUpdate(user, action, rejectionReason = null) {
 async function notifyCustomerOrderThankYou(order, type = 'all') {
     const name = order.User?.name || order.customerName || 'Customer';
     const orderNumber = order.orderNumber;
-    
+
     let suffix = '';
     if (type === 'fastfood') suffix = ' Hope you enjoyed your meal! 🍔';
     if (type === 'product') suffix = ' We hope you love your new purchase! 🛍️';
@@ -788,16 +987,17 @@ async function notifyCustomerOrderThankYou(order, type = 'all') {
 async function notifySellerOrderPlaced(order, seller, sellerAmount, itemsList) {
     if (!seller || !order) return;
 
-    const amount = sellerAmount || '0';
+    const numericAmount = Number(String(sellerAmount ?? '0').replace(/,/g, ''));
+    const formattedAmount = Number.isFinite(numericAmount) ? numericAmount.toLocaleString() : String(sellerAmount || '0');
     const orderNumber = order.orderNumber;
 
-    const defaultTemplate = `🛍️ New Order Received!\n\nHello {name}, you have a new order #{orderNumber}.\n\nItems: {itemsList}\nTotal Earning: KES {amount}\n\nPlease log in to your dashboard to confirm and prepare the items: {dashboardUrl}\n\nThank you for selling with Comrades360!`;
+    const defaultTemplate = `🛍️ New Order Received!\n\nHello {name}, you have a new order #{orderNumber}.\n\nItems:\n{itemsList}\nTotal Earning: KES {amount}\n\nPlease log in to your dashboard to confirm and prepare the items:\n{dashboardUrl}\n\nThank you for selling with Comrades360!`;
 
     await sendCustomerNotificationAcrossChannels('sellerOrderPlaced', {
         name: seller.businessName || seller.name || 'Seller',
         orderNumber,
         itemsList,
-        amount: Number(amount).toLocaleString(),
+        amount: formattedAmount,
         dashboardUrl: `${siteUrl}/dashboard-login?redirect=/seller/orders`,
         title: 'New Order Received! 🛍️',
         type: 'success',
@@ -851,7 +1051,7 @@ async function notifyCustomerReadyForCollection(order, agent) {
                 ]
             });
             if (found) fullOrder = found;
-        } catch(e) {
+        } catch (e) {
             console.error('Failed to fetch full order for collection notification', e);
         }
     }
@@ -880,6 +1080,205 @@ async function notifyCustomerReadyForCollection(order, agent) {
     }, { id: fullOrder.userId, name: fullOrder.customerName || fullOrder.user?.name, phone: fullOrder.customerPhone || fullOrder.user?.phone, email: fullOrder.customerEmail || fullOrder.user?.email }, fullOrder);
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// WALLET NOTIFICATIONS — Deposits & Withdrawals
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Notify customer that their deposit request was received (pending verification).
+ */
+async function notifyDepositRequested(userId, amount, paymentMethod, paymentReference) {
+    const user = await User.findByPk(userId, { attributes: ['id', 'name', 'phone', 'email'] });
+    if (!user) return;
+
+    const fmtAmount = Number(amount).toLocaleString('en-KE');
+    const methodLabel = (paymentMethod || 'M-Pesa').replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
+    const refLine = paymentReference ? `\nReference: ${paymentReference}` : '';
+    const walletUrl = `${getFrontendUrl()}/dashboard/wallet`;
+
+    const defaultTemplate =
+        `Hello {name}, your deposit request of KES {amount} via {method} has been received. ✅\n\n` +
+        `{refLine}` +
+        `Our team will verify and credit your wallet shortly.\n\n` +
+        `💼 View your wallet: {walletUrl}`;
+
+    await sendCustomerNotificationAcrossChannels('walletDepositRequested', {
+        name: user.name || 'Customer',
+        amount: fmtAmount,
+        method: methodLabel,
+        refLine: refLine ? refLine.trim() + '\n' : '',
+        walletUrl,
+        title: '📥 Deposit Request Received',
+        type: 'info',
+        defaultTemplate
+    }, user);
+}
+
+/**
+ * Notify customer that their deposit has been confirmed and balance credited.
+ */
+async function notifyDepositConfirmed(userId, creditedAmount, wasAdjusted, originalAmount) {
+    const user = await User.findByPk(userId, { attributes: ['id', 'name', 'phone', 'email'] });
+    if (!user) return;
+
+    const fmtCredited = Number(creditedAmount).toLocaleString('en-KE');
+    const walletUrl = `${getFrontendUrl()}/dashboard/wallet`;
+    const adjustNote = wasAdjusted
+        ? `\n⚠️ Note: Your deposit was adjusted from KES ${Number(originalAmount).toLocaleString('en-KE')} to KES ${fmtCredited} based on the verified payment amount.`
+        : '';
+
+    const defaultTemplate =
+        `Hello {name}, great news! 🎉\n\n` +
+        `Your deposit of KES {amount} has been verified and credited to your wallet.\n` +
+        `{adjustNote}\n` +
+        `💼 View your wallet balance: {walletUrl}`;
+
+    await sendCustomerNotificationAcrossChannels('walletDepositConfirmed', {
+        name: user.name || 'Customer',
+        amount: fmtCredited,
+        adjustNote,
+        walletUrl,
+        title: '✅ Deposit Confirmed',
+        type: 'success',
+        defaultTemplate
+    }, user);
+}
+
+/**
+ * Notify customer that their deposit request was rejected.
+ */
+async function notifyDepositRejected(userId, amount, reason) {
+    const user = await User.findByPk(userId, { attributes: ['id', 'name', 'phone', 'email'] });
+    if (!user) return;
+
+    const fmtAmount = Number(amount).toLocaleString('en-KE');
+    const reasonLine = reason ? `Reason: ${reason}` : 'Please contact support for details.';
+    const supportUrl = `${getFrontendUrl()}/dashboard/support`;
+
+    const defaultTemplate =
+        `Hello {name}, unfortunately your deposit request of KES {amount} has been rejected. ❌\n\n` +
+        `{reasonLine}\n\n` +
+        `If you believe this is an error, please contact our support team.\n` +
+        `🛟 Support: {supportUrl}`;
+
+    await sendCustomerNotificationAcrossChannels('walletDepositRejected', {
+        name: user.name || 'Customer',
+        amount: fmtAmount,
+        reasonLine,
+        supportUrl,
+        title: '❌ Deposit Request Rejected',
+        type: 'error',
+        defaultTemplate
+    }, user);
+}
+
+/**
+ * Notify customer that their withdrawal request was received.
+ */
+async function notifyWithdrawalRequested(userId, amount, fee, netAmount, paymentMethod) {
+    const user = await User.findByPk(userId, { attributes: ['id', 'name', 'phone', 'email'] });
+    if (!user) return;
+
+    const fmtAmount = Number(amount).toLocaleString('en-KE');
+    const fmtNet = Number(netAmount).toLocaleString('en-KE');
+    const methodLabel = paymentMethod === 'bank' ? 'Bank Transfer' : 'M-Pesa';
+    const feeLine = Number(fee) > 0
+        ? `Processing fee: KES ${Number(fee).toLocaleString('en-KE')}\nNet payout: KES ${fmtNet}`
+        : `No processing fee — net payout: KES ${fmtNet}`;
+    const walletUrl = `${getFrontendUrl()}/dashboard/wallet`;
+
+    const defaultTemplate =
+        `Hello {name}, your {method} withdrawal request for KES {amount} has been received. 📤\n\n` +
+        `{feeLine}\n\n` +
+        `We'll process this shortly. You'll be notified once the transfer is complete.\n\n` +
+        `💼 View your wallet: {walletUrl}`;
+
+    await sendCustomerNotificationAcrossChannels('walletWithdrawalRequested', {
+        name: user.name || 'Customer',
+        amount: fmtAmount,
+        method: methodLabel,
+        feeLine,
+        walletUrl,
+        title: '📤 Withdrawal Request Submitted',
+        type: 'info',
+        defaultTemplate
+    }, user);
+}
+
+/**
+ * Notify customer that their withdrawal has been approved and payment sent.
+ */
+async function notifyWithdrawalApproved(userId, amount, fee, confirmationReference) {
+    const user = await User.findByPk(userId, { attributes: ['id', 'name', 'phone', 'email'] });
+    if (!user) return;
+
+    const fmtAmount = Number(amount).toLocaleString('en-KE');
+    const netAmount = Math.max(0, Number(amount) - Number(fee || 0));
+    const fmtNet = netAmount.toLocaleString('en-KE');
+    const refLine = confirmationReference ? `\nPayment reference: ${confirmationReference}` : '';
+
+    const defaultTemplate =
+        `Hello {name}, your withdrawal of KES {amount} has been approved and processed! ✅\n\n` +
+        `Net amount sent to your account: KES {netAmount}\n` +
+        `{refLine}\n` +
+        `Please allow a few minutes for the funds to reflect in your account.`;
+
+    await sendCustomerNotificationAcrossChannels('walletWithdrawalApproved', {
+        name: user.name || 'Customer',
+        amount: fmtAmount,
+        netAmount: fmtNet,
+        refLine: refLine ? refLine.trim() : '',
+        title: '✅ Withdrawal Approved',
+        type: 'success',
+        defaultTemplate
+    }, user);
+}
+
+/**
+ * Notify customer that their withdrawal was rejected and amount refunded.
+ */
+async function notifyWithdrawalRejected(userId, amount, reason) {
+    const user = await User.findByPk(userId, { attributes: ['id', 'name', 'phone', 'email'] });
+    if (!user) return;
+
+    const fmtAmount = Number(amount).toLocaleString('en-KE');
+    const reasonLine = reason ? `Reason: ${reason}` : 'Please contact support for details.';
+    const walletUrl = `${getFrontendUrl()}/dashboard/wallet`;
+
+    const defaultTemplate =
+        `Hello {name}, your withdrawal request of KES {amount} has been rejected and the amount has been refunded to your wallet. ❌\n\n` +
+        `{reasonLine}\n\n` +
+        `💼 Your wallet has been restored. Check your balance here: {walletUrl}`;
+
+    await sendCustomerNotificationAcrossChannels('walletWithdrawalRejected', {
+        name: user.name || 'Customer',
+        amount: fmtAmount,
+        reasonLine,
+        walletUrl,
+        title: '❌ Withdrawal Rejected — Refunded',
+        type: 'error',
+        defaultTemplate
+    }, user);
+}
+
+/**
+ * Notify all admins about a new deposit or withdrawal event.
+ * Uses in-app only since admins monitor the dashboard.
+ */
+async function notifyAdminsWalletEvent(title, message) {
+    try {
+        const admins = await User.findAll({
+            where: { role: ['admin', 'super_admin', 'superadmin'] },
+            attributes: ['id']
+        });
+        await Promise.all(admins.map(admin =>
+            createNotification(admin.id, title, message, 'warning').catch(() => { })
+        ));
+    } catch (err) {
+        logNotify(`ADMIN_WALLET_NOTIFY_FAIL: ${err.message}`);
+    }
+}
+
 module.exports = {
     createNotification,
     notifyDeliveryAgentAssignment,
@@ -900,6 +1299,15 @@ module.exports = {
     notifyCustomerOrderCollected,
     notifySellerOrderEdited,
     notifyCustomerReadyForCollection,
+    // Wallet notifications
+    notifyDepositRequested,
+    notifyDepositConfirmed,
+    notifyDepositRejected,
+    notifyWithdrawalRequested,
+    notifyWithdrawalApproved,
+    notifyWithdrawalRejected,
+    notifyAdminsWalletEvent,
     logNotify,
-    sendCustomerNotificationAcrossChannels
+    sendCustomerNotificationAcrossChannels,
+    resolveCodMobileMoneyDetails
 };

@@ -52,7 +52,8 @@ const MarketerWallet = () => {
             toast({ title: 'Insufficient Balance', description: 'You cannot withdraw more than your available balance.', variant: 'destructive' });
             return;
         }
-        const minPayout = walletData.minPayout || 0;
+        const isCustomerWallet = paymentMethod === 'customer_wallet';
+        const minPayout = isCustomerWallet ? 10 : (walletData.minPayout || 0);
         if (minPayout > 0 && amount < minPayout) {
             toast({ title: 'Below Minimum', description: `Minimum withdrawal amount is KES ${minPayout}.`, variant: 'destructive' });
             return;
@@ -72,6 +73,8 @@ const MarketerWallet = () => {
 
         const paymentMeta = paymentMethod === 'mpesa'
             ? { method: 'mpesa', mpesaNumber }
+            : paymentMethod === 'customer_wallet'
+            ? { method: 'customer_wallet', details: 'Customer Shopping Wallet' }
             : { method: 'bank', bankName, accountNumber };
 
         setSubmitting(true);
@@ -327,7 +330,7 @@ const MarketerWallet = () => {
 
                                     {/* Payment Method */}
                                     <div>
-                                        <label className="block text-[10px] font-black text-gray-400 uppercase tracking-widest mb-2">Payment Method</label>
+                                        <label className="block text-[10px] font-black text-gray-400 uppercase tracking-widest mb-2">Withdrawal Destination</label>
                                         <select
                                             value={paymentMethod}
                                             onChange={(e) => {
@@ -338,10 +341,17 @@ const MarketerWallet = () => {
                                             }}
                                             className="w-full px-4 py-3 bg-gray-50 border border-gray-200 rounded-xl text-sm font-bold focus:outline-none focus:border-purple-500 transition-all"
                                         >
-                                            <option value="mpesa">M-Pesa</option>
+                                            <option value="mpesa">M-Pesa (Mobile Money)</option>
                                             <option value="bank">Bank Transfer</option>
+                                            <option value="customer_wallet">Customer Shopping Wallet (0 Fee · Instant)</option>
                                         </select>
                                     </div>
+
+                                    {paymentMethod === 'customer_wallet' && (
+                                        <div className="p-3 bg-purple-50 border border-purple-200 rounded-xl text-xs text-purple-900">
+                                            Funds will be transferred immediately to your Comrades360 Customer Shopping Wallet with <strong>0 withdrawal fees</strong>. You can use it right away for checkout.
+                                        </div>
+                                    )}
 
                                     {paymentMethod === 'mpesa' && (
                                         <div>

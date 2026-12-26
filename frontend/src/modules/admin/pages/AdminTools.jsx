@@ -7,7 +7,7 @@ import {
   FaBan, FaBullhorn, FaRedo, FaRobot, FaEdit, FaBell, FaUsers,
   FaTools, FaDatabase, FaWifi, FaTrash, FaServer, FaLock, FaEye,
   FaChartBar, FaFileExcel, FaHeartbeat, FaTimes, FaExternalLinkAlt, FaChevronRight,
-  FaCopy, FaEnvelopeOpenText, FaChartLine, FaCubes
+  FaCopy, FaEnvelopeOpenText, FaChartLine, FaCubes, FaGift
 } from 'react-icons/fa';
 import AdminForceVerifyModal from '@/modules/admin/components/UserManagementComponents/AdminForceVerifyModal';
 import AdminDirectCreateUserModal from '@/modules/admin/components/UserManagementComponents/AdminDirectCreateUserModal';
@@ -149,6 +149,10 @@ const TOOL_CATEGORIES = [
       {
         id: 'manual-payment', label: 'Manual Payment Confirmation', status: 'modal', modal: 'manualPayment',
         icon: <FaMoneyCheck />, desc: 'Mark a payment as paid when M-Pesa STK push fails but money was received.',
+      },
+      {
+        id: 'vouchers', label: 'Prepaid Vouchers', status: 'live', path: '/dashboard/vouchers',
+        icon: <FaGift />, desc: 'Create packages, manage issued stored-value vouchers, and track liabilities.',
       },
       {
         id: 'tx-search', label: 'Transaction Search', status: 'modal', modal: 'txSearch',

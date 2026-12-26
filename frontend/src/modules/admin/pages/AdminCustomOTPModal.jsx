@@ -7,7 +7,7 @@ export default function AdminCustomOTPModal({ isOpen, onClose, onSuccess }) {
   const [users, setUsers] = useState([]);
   const [selectedUser, setSelectedUser] = useState(null);
   const [generatedOtp, setGeneratedOtp] = useState('');
-  
+
   const [loadingSearch, setLoadingSearch] = useState(false);
   const [loadingSave, setLoadingSave] = useState(false);
   const [error, setError] = useState('');
@@ -28,7 +28,7 @@ export default function AdminCustomOTPModal({ isOpen, onClose, onSuccess }) {
     setLoadingSearch(true);
     setError('');
     try {
-      const res = await adminApi.getAllUsers({ 
+      const res = await adminApi.getAllUsers({
         search: searchTerm,
         limit: 10
       });
@@ -42,10 +42,10 @@ export default function AdminCustomOTPModal({ isOpen, onClose, onSuccess }) {
 
   const handleGenerateOTP = async () => {
     if (!selectedUser) return;
-    
+
     setLoadingSave(true);
     setError('');
-    
+
     try {
       const res = await adminApi.adminGenerateOTP({
         userId: selectedUser.id
@@ -62,7 +62,7 @@ export default function AdminCustomOTPModal({ isOpen, onClose, onSuccess }) {
   const copyToClipboard = () => {
     if (!generatedOtp) return;
     navigator.clipboard.writeText(generatedOtp);
-    alert('OTP copied to clipboard!');
+    showAlert('OTP copied to clipboard!', 'success');
   };
 
   const closeModal = () => {
@@ -116,7 +116,7 @@ export default function AdminCustomOTPModal({ isOpen, onClose, onSuccess }) {
                 />
                 {loadingSearch && (
                   <div className="absolute right-3 top-1/2 -translate-y-1/2">
-                     <div className="w-4 h-4 border-2 border-slate-500/30 border-t-slate-500 rounded-full animate-spin" />
+                    <div className="w-4 h-4 border-2 border-slate-500/30 border-t-slate-500 rounded-full animate-spin" />
                   </div>
                 )}
               </div>
@@ -127,11 +127,10 @@ export default function AdminCustomOTPModal({ isOpen, onClose, onSuccess }) {
                   <button
                     key={user.id}
                     onClick={() => setSelectedUser(user)}
-                    className={`flex items-center justify-between p-3 rounded-xl border-2 transition-all ${
-                      selectedUser?.id === user.id 
-                      ? 'border-slate-500 bg-slate-50 ring-2 ring-slate-500/10' 
-                      : 'border-gray-100 bg-white hover:border-gray-200'
-                    }`}
+                    className={`flex items-center justify-between p-3 rounded-xl border-2 transition-all ${selectedUser?.id === user.id
+                        ? 'border-slate-500 bg-slate-50 ring-2 ring-slate-500/10'
+                        : 'border-gray-100 bg-white hover:border-gray-200'
+                      }`}
                   >
                     <div className="flex items-center gap-3">
                       <div className={`w-9 h-9 rounded-full flex items-center justify-center text-lg ${selectedUser?.id === user.id ? 'bg-slate-700 text-white' : 'bg-gray-100 text-gray-400'}`}>
@@ -157,22 +156,22 @@ export default function AdminCustomOTPModal({ isOpen, onClose, onSuccess }) {
               <div className="space-y-1">
                 <p className="text-xs font-bold text-gray-400 uppercase tracking-widest">Verification Code for {selectedUser.name}</p>
                 <div className="flex items-center justify-center gap-4">
-                    <span className="text-5xl font-black text-slate-800 tracking-[0.2em]">{generatedOtp}</span>
+                  <span className="text-5xl font-black text-slate-800 tracking-[0.2em]">{generatedOtp}</span>
                 </div>
               </div>
 
               <div className="flex justify-center gap-3">
-                <button 
-                    onClick={copyToClipboard}
-                    className="flex items-center gap-2 px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl font-bold text-sm transition-colors"
+                <button
+                  onClick={copyToClipboard}
+                  className="flex items-center gap-2 px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl font-bold text-sm transition-colors"
                 >
-                    <FaClipboard /> Copy Code
+                  <FaClipboard /> Copy Code
                 </button>
-                <button 
-                    onClick={() => setGeneratedOtp('')}
-                    className="flex items-center gap-2 px-4 py-2 text-slate-500 hover:text-slate-700 font-bold text-sm transition-colors"
+                <button
+                  onClick={() => setGeneratedOtp('')}
+                  className="flex items-center gap-2 px-4 py-2 text-slate-500 hover:text-slate-700 font-bold text-sm transition-colors"
                 >
-                    Generate New
+                  Generate New
                 </button>
               </div>
 
@@ -182,10 +181,10 @@ export default function AdminCustomOTPModal({ isOpen, onClose, onSuccess }) {
             </div>
           ) : (
             <div className="bg-slate-50 p-4 rounded-xl border border-slate-100 space-y-3">
-                <div className="flex items-center gap-3">
-                    <FaKey className="text-slate-400" />
-                    <p className="text-xs font-medium text-slate-600">This tool manually overwrites the user's current OTP and displays it here. Useful if SMS/Email providers are down or delayed.</p>
-                </div>
+              <div className="flex items-center gap-3">
+                <FaKey className="text-slate-400" />
+                <p className="text-xs font-medium text-slate-600">This tool manually overwrites the user's current OTP and displays it here. Useful if SMS/Email providers are down or delayed.</p>
+              </div>
             </div>
           )}
         </div>
@@ -199,7 +198,7 @@ export default function AdminCustomOTPModal({ isOpen, onClose, onSuccess }) {
             >
               Cancel
             </button>
-            
+
             <button
               onClick={handleGenerateOTP}
               disabled={loadingSave || !selectedUser}
@@ -209,16 +208,16 @@ export default function AdminCustomOTPModal({ isOpen, onClose, onSuccess }) {
             </button>
           </div>
         )}
-        
+
         {generatedOtp && (
-            <div className="bg-gray-50 p-4 border-t border-gray-100 flex justify-center">
-                <button
-                    onClick={closeModal}
-                    className="px-8 py-2.5 text-sm font-bold text-white bg-slate-800 rounded-xl hover:bg-slate-900 transition-colors"
-                >
-                    Done
-                </button>
-            </div>
+          <div className="bg-gray-50 p-4 border-t border-gray-100 flex justify-center">
+            <button
+              onClick={closeModal}
+              className="px-8 py-2.5 text-sm font-bold text-white bg-slate-800 rounded-xl hover:bg-slate-900 transition-colors"
+            >
+              Done
+            </button>
+          </div>
         )}
       </div>
     </div>

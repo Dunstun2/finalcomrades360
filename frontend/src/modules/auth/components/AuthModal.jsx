@@ -47,7 +47,12 @@ export default function AuthModal() {
     };
 
     const handleLoginSuccess = (loggedInUser, options = {}) => {
-        const redirectTarget = location.state?.from?.pathname || '/';
+        const rawFrom = location.state?.from;
+        const redirectTarget = typeof rawFrom === 'string'
+            ? rawFrom
+            : rawFrom?.pathname
+                ? `${rawFrom.pathname}${rawFrom.search || ''}`
+                : '/';
         if (loggedInUser?.role === 'station_manager') {
             navigate('/station');
             return;

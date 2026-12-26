@@ -48,7 +48,14 @@ module.exports = (sequelize, DataTypes) => {
     sequelize,
     modelName: 'SubscriptionUsage',
     freezeTableName: true,
-    timestamps: true
+    timestamps: true,
+    indexes: [
+      {
+        unique: true,
+        fields: ['subscriptionId', 'featureCode'],
+        name: 'unique_subscription_usage_feature'
+      }
+    ]
   });
 
   return SubscriptionUsage;

@@ -24,13 +24,13 @@ export default function PaymentOptions() {
                 <Smartphone size={32} />
               </div>
               <div>
-                <h2 className="text-2xl font-bold text-gray-900 mb-2">M-Pesa Express (STK Push)</h2>
+                <h2 className="text-2xl font-bold text-gray-900 mb-2">M-Pesa Buy Goods (Till)</h2>
                 <p className="text-gray-600 mb-4">
-                  The fastest and most popular way to pay. Simply select M-Pesa at checkout, enter your Safaricom number, 
-                  and a prompt will appear on your phone to enter your PIN. No extra manual input required!
+                  Pay directly via Lipa na M-Pesa Buy Goods Till. Enter the till number on your phone, complete the payment, 
+                  and upload or enter your transaction confirmation. Safe, reliable, and verified.
                 </p>
                 <div className="bg-gray-50 border border-gray-200 p-4 rounded-lg text-sm text-gray-600">
-                  <span className="font-bold text-gray-800">Status:</span> Highly Recommended
+                  <span className="font-bold text-gray-800">Status:</span> Active & Supported
                 </div>
               </div>
             </div>

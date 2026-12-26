@@ -1,10 +1,19 @@
 const axios = require('axios');
 const africastalking = require('africastalking');
 const { sendWhatsAppCloud } = require('./metaWhatsAppService');
+const { stripWhatsAppFormatting } = require('./templateUtils');
 
 // State & Config caching
 let configCache = new Map();
 const CACHE_TTL = 300000; // 5 minutes
+
+const invalidateConfigCache = (key) => {
+    if (key) {
+        configCache.delete(key);
+    } else {
+        configCache.clear();
+    }
+};
 
 // WhatsApp Worker URL (Isolated PM2 process running on internal port)
 const WHATSAPP_WORKER_URL = process.env.WHATSAPP_WORKER_URL || 'http://127.0.0.1:5005';
@@ -25,9 +34,9 @@ const normalizePhone = (phone) => {
 /**
  * Retrieve Platform WhatsApp configuration from DB (cached)
  */
-const getWhatsAppConfig = async () => {
+const getWhatsAppConfig = async (forceRefresh = false) => {
     const now = Date.now();
-    if (configCache.has('whatsapp_config') && (now - configCache.get('whatsapp_config').timestamp < CACHE_TTL)) {
+    if (!forceRefresh && configCache.has('whatsapp_config') && (now - configCache.get('whatsapp_config').timestamp < CACHE_TTL)) {
         return configCache.get('whatsapp_config').value;
     }
     try {
@@ -48,13 +57,13 @@ const getWhatsAppConfig = async () => {
  * Public control function to check current WhatsApp status
  */
 const getWhatsAppStatus = async () => {
-    const dbConfig = await getWhatsAppConfig();
+    const dbConfig = await getWhatsAppConfig(true);
     const method = dbConfig?.method || 'local';
 
     if (method === 'cloud') {
         const hasCredentials = Boolean(
-            dbConfig?.metaAccessToken || 
-            process.env.META_WHATSAPP_TOKEN || 
+            dbConfig?.metaAccessToken ||
+            process.env.META_WHATSAPP_TOKEN ||
             process.env.WHATSAPP_CLOUD_TOKEN
         );
         return {
@@ -87,7 +96,7 @@ const getWhatsAppStatus = async () => {
  * Restart WhatsApp connection
  */
 const restartWhatsApp = async () => {
-    const dbConfig = await getWhatsAppConfig();
+    const dbConfig = await getWhatsAppConfig(true);
     if (dbConfig?.method === 'cloud') {
         return { success: true, message: 'Cloud API is stateless and does not need restart.' };
     }
@@ -105,7 +114,7 @@ const restartWhatsApp = async () => {
  * Logout and clear WhatsApp session
  */
 const logoutWhatsApp = async () => {
-    const dbConfig = await getWhatsAppConfig();
+    const dbConfig = await getWhatsAppConfig(true);
     if (dbConfig?.method === 'cloud') {
         return { success: true, message: 'Cloud API session managed via Meta Dashboard.' };
     }
@@ -123,7 +132,7 @@ const logoutWhatsApp = async () => {
  * Request 8-character Pairing Code for WhatsApp phone number
  */
 const requestPairingCode = async (phoneNumber) => {
-    const dbConfig = await getWhatsAppConfig();
+    const dbConfig = await getWhatsAppConfig(true);
     if (dbConfig?.method === 'cloud') {
         throw new Error('Pairing codes are only applicable for local WhatsApp service, not Cloud API.');
     }
@@ -176,6 +185,7 @@ const sendMessage = async (to, message, method = 'whatsapp') => {
  * SMS Dispatcher via Africa's Talking
  */
 const sendSms = async (to, message) => {
+    const cleanMessage = stripWhatsAppFormatting(message);
     let username = '';
     let apiKey = '';
     let from = '';
@@ -209,7 +219,7 @@ const sendSms = async (to, message) => {
     if (!from) from = (process.env.AFRICASTALKING_FROM || '').trim();
 
     if (!username || !apiKey) {
-        console.log(`⚠️ [SMS MOCK] Credentials missing. To: ${to}, Message: ${message}`);
+        console.log(`⚠️ [SMS MOCK] Credentials missing. To: ${to}, Message: ${cleanMessage}`);
         return { success: true, mock: true };
     }
 
@@ -219,7 +229,7 @@ const sendSms = async (to, message) => {
 
         const options = {
             to: [to],
-            message,
+            message: cleanMessage,
             enqueue: true
         };
 
@@ -234,4 +244,4 @@ const sendSms = async (to, message) => {
     }
 };
 
-module.exports = { sendMessage, getWhatsAppStatus, restartWhatsApp, logoutWhatsApp, requestPairingCode };
+module.exports = { sendMessage, getWhatsAppStatus, restartWhatsApp, logoutWhatsApp, requestPairingCode, invalidateConfigCache };

@@ -6,8 +6,11 @@ import { formatPrice } from '@/utils/currency';
 import { resolveImageUrl, FALLBACK_IMAGE } from '@/utils/imageUtils';
 import { ensureArray } from '@/utils/parsingUtils';
 import DeliveryAssignmentModal from '@/modules/delivery/components/DeliveryAssignmentModal';
+import { useAlert } from '@/hooks/useAlert';
+import AlertDialog from '@/shared/components/AlertDialog';
 
 export default function AdminReturnsList() {
+    const { showAlert, AlertDialog: AlertDialogComponent } = useAlert();
     const [returns, setReturns] = useState([]);
     const [loading, setLoading] = useState(true);
     const [statusFilter, setStatusFilter] = useState('all');
@@ -46,10 +49,10 @@ export default function AdminReturnsList() {
         try {
             setLoading(true);
             const res = await api.get('/returns/admin/all', {
-                params: { 
+                params: {
                     status: statusFilter !== 'all' ? statusFilter : undefined,
                     q: searchTerm || undefined
-                 }
+                }
             });
             setReturns(res.data);
         } catch (err) {
@@ -78,7 +81,10 @@ export default function AdminReturnsList() {
     };
 
     const handleAssignAgentLeg = async (returnId, leg) => {
-        if (!selectedLegAgent) { alert('Please select an agent.'); return; }
+        if (!selectedLegAgent) {
+            showAlert('Please select an agent.', 'warning');
+            return;
+        }
         try {
             setLegSubmitting(true);
             await api.post(`/returns/${returnId}/assign-agent-leg`, { leg, deliveryAgentId: selectedLegAgent });
@@ -86,7 +92,7 @@ export default function AdminReturnsList() {
             setAssigningLeg(null);
             setSelectedLegAgent('');
         } catch (err) {
-            alert('Assignment failed: ' + (err.response?.data?.error || err.message));
+            showAlert('Assignment failed: ' + (err.response?.data?.error || err.message), 'error');
         } finally {
             setLegSubmitting(false);
         }
@@ -98,7 +104,7 @@ export default function AdminReturnsList() {
             await api.post(`/returns/${returnId}/create-warehouse-to-seller-task`, {});
             await loadReturnLogistics(returnId);
         } catch (err) {
-            alert('Failed: ' + (err.response?.data?.error || err.message));
+            showAlert('Failed: ' + (err.response?.data?.error || err.message), 'error');
         } finally {
             setLegSubmitting(false);
         }
@@ -109,12 +115,12 @@ export default function AdminReturnsList() {
         try {
             setSubmitting(true);
             await api.post(`/returns/${selectedReturn.id}/approve`, { adminNotes });
-            alert('Return request approved. You can now assign an agent for pickup.');
+            showAlert('Return request approved. You can now assign an agent for pickup.', 'success');
             setIsApproveModalOpen(false);
             loadReturns();
             setSelectedReturn(null);
         } catch (err) {
-            alert('Approval failed: ' + (err.response?.data?.error || err.message));
+            showAlert('Approval failed: ' + (err.response?.data?.error || err.message), 'error');
         } finally {
             setSubmitting(false);
         }
@@ -125,12 +131,12 @@ export default function AdminReturnsList() {
         try {
             setSubmitting(true);
             await api.post(`/returns/${selectedReturn.id}/reject`, { adminNotes });
-            alert('Return request rejected');
+            showAlert('Return request rejected', 'info');
             setIsRejectModalOpen(false);
             loadReturns();
             setSelectedReturn(null);
         } catch (err) {
-            alert('Rejection failed: ' + (err.response?.data?.error || err.message));
+            showAlert('Rejection failed: ' + (err.response?.data?.error || err.message), 'error');
         } finally {
             setSubmitting(false);
         }
@@ -141,12 +147,12 @@ export default function AdminReturnsList() {
         try {
             setSubmitting(true);
             await api.post(`/returns/${selectedReturn.id}/assign-agent`, assignmentData);
-            alert('Agent assigned successfully');
+            showAlert('Agent assigned successfully', 'success');
             setIsAssignModalOpen(false);
             loadReturns();
             setSelectedReturn(null);
         } catch (err) {
-            alert('Assignment failed: ' + (err.response?.data?.error || err.message));
+            showAlert('Assignment failed: ' + (err.response?.data?.error || err.message), 'error');
         } finally {
             setSubmitting(false);
         }
@@ -157,10 +163,10 @@ export default function AdminReturnsList() {
         try {
             setSubmitting(true);
             await api.post(`/returns/${returnId}/unassign-agent`);
-            alert('Agent unassigned successfully');
+            showAlert('Agent unassigned successfully', 'success');
             loadReturns();
         } catch (err) {
-            alert('Unassignment failed: ' + (err.response?.data?.error || err.message));
+            showAlert('Unassignment failed: ' + (err.response?.data?.error || err.message), 'error');
         } finally {
             setSubmitting(false);
         }
@@ -171,17 +177,17 @@ export default function AdminReturnsList() {
         try {
             const inspectionNotes = prompt('Add inspection notes (optional):') || '';
             const ret = returns.find(r => r.id === returnId);
-            await api.post(`/returns/${returnId}/confirm-receipt`, { 
+            await api.post(`/returns/${returnId}/confirm-receipt`, {
                 inspectionNotes,
-                itemsStatus: ensureArray(ret.items).map(i => ({ 
-                    orderItemId: i.orderItemId, 
-                    status: 'completed' 
+                itemsStatus: ensureArray(ret.items).map(i => ({
+                    orderItemId: i.orderItemId,
+                    status: 'completed'
                 }))
             });
-            alert('Receipt confirmed at warehouse. Refund can now be processed.');
+            showAlert('Receipt confirmed at warehouse. Refund can now be processed.', 'success');
             loadReturns();
         } catch (err) {
-            alert('Confirmation failed: ' + (err.response?.data?.error || err.message));
+            showAlert('Confirmation failed: ' + (err.response?.data?.error || err.message), 'error');
         }
     };
 
@@ -189,16 +195,16 @@ export default function AdminReturnsList() {
         if (!selectedReturn) return;
         try {
             setSubmitting(true);
-            await api.post(`/returns/${selectedReturn.id}/refund`, { 
-                refundAmount, 
-                adminNotes 
+            await api.post(`/returns/${selectedReturn.id}/refund`, {
+                refundAmount,
+                adminNotes
             });
-            alert(`Refund of ${formatPrice(refundAmount)} processed successfully to customer wallet.`);
+            showAlert(`Refund of ${formatPrice(refundAmount)} processed successfully to customer wallet.`, 'success');
             setIsRefundModalOpen(false);
             loadReturns();
             setSelectedReturn(null);
         } catch (err) {
-            alert('Refund failed: ' + (err.response?.data?.error || err.message));
+            showAlert('Refund failed: ' + (err.response?.data?.error || err.message), 'error');
         } finally {
             setSubmitting(false);
         }
@@ -225,7 +231,7 @@ export default function AdminReturnsList() {
         return `px-2 py-0.5 rounded text-[9px] font-black uppercase tracking-tighter border ${statuses[status] || 'bg-gray-50 text-gray-500 border-gray-100'}`;
     };
 
-    const filteredReturns = returns.filter(r => 
+    const filteredReturns = returns.filter(r =>
         r.order?.orderNumber?.toLowerCase().includes(searchTerm.toLowerCase()) ||
         r.user?.name?.toLowerCase().includes(searchTerm.toLowerCase())
     );
@@ -250,15 +256,15 @@ export default function AdminReturnsList() {
                 <div className="flex flex-wrap items-center gap-2">
                     <div className="relative">
                         <FaSearch className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 h-3 w-3" />
-                        <input 
-                            type="text" 
-                            placeholder="Search Order # or Customer..." 
+                        <input
+                            type="text"
+                            placeholder="Search Order # or Customer..."
                             className="bg-white border border-gray-200 rounded-xl pl-9 pr-4 py-2 text-xs font-bold focus:ring-2 focus:ring-blue-500 outline-none w-64 shadow-sm"
                             value={searchTerm}
                             onChange={(e) => setSearchTerm(e.target.value)}
                         />
                     </div>
-                    <select 
+                    <select
                         value={statusFilter}
                         onChange={(e) => setStatusFilter(e.target.value)}
                         className="bg-white border border-gray-200 rounded-xl px-4 py-2 text-xs font-black uppercase tracking-wider focus:ring-2 focus:ring-blue-500 outline-none shadow-sm cursor-pointer"
@@ -335,7 +341,7 @@ export default function AdminReturnsList() {
                                                         <FaMapMarkerAlt className="text-blue-500 h-2.5 w-2.5" />
                                                         {ret.pickupMethod === 'drop_off' ? 'Drop-off' : 'Agent Pickup'}
                                                     </div>
-                                                    
+
                                                     {/* Logistics Details */}
                                                     {ret.pickupMethod === 'drop_off' ? (
                                                         <div className="text-[9px] font-bold text-gray-500 flex items-center gap-1">
@@ -348,7 +354,7 @@ export default function AdminReturnsList() {
                                                         </div>
                                                     )}
 
-                                                     {activeTask ? (
+                                                    {activeTask ? (
                                                         <div className="flex items-center gap-1.5 text-[9px] font-bold text-blue-600 bg-blue-50 px-2 py-0.5 rounded border border-blue-100 w-fit mt-1">
                                                             <FaTruck className="h-2 w-2" />
                                                             {activeTask.deliveryAgent ? activeTask.deliveryAgent.name : activeTask.deliveryAgentId ? `Agent ID: ${activeTask.deliveryAgentId}` : 'Awaiting agent'}
@@ -363,7 +369,7 @@ export default function AdminReturnsList() {
                                             </td>
                                             <td className="px-6 py-4 text-right">
                                                 <div className="flex items-center justify-end gap-1.5">
-                                                    <button 
+                                                    <button
                                                         onClick={() => setSelectedReturn(ret)}
                                                         className="p-2 text-gray-400 hover:text-blue-600 hover:bg-blue-50 rounded-xl transition-all"
                                                         title="View Details"
@@ -373,7 +379,7 @@ export default function AdminReturnsList() {
 
                                                     {/* Assignment Actions */}
                                                     {!activeTask && (ret.status === 'approved' || ret.status === 'at_pick_station') && (
-                                                        <button 
+                                                        <button
                                                             onClick={() => { setSelectedReturn(ret); setIsAssignModalOpen(true); }}
                                                             className="p-2 text-indigo-600 hover:bg-indigo-50 rounded-xl transition-all"
                                                             title="Assign Agent"
@@ -384,14 +390,14 @@ export default function AdminReturnsList() {
 
                                                     {activeTask && (
                                                         <div className="flex gap-1">
-                                                            <button 
+                                                            <button
                                                                 onClick={() => { setSelectedReturn(ret); setIsAssignModalOpen(true); }}
                                                                 className="p-2 text-indigo-600 hover:bg-indigo-50 rounded-xl transition-all"
                                                                 title="Reassign Agent"
                                                             >
                                                                 <FaUserPlus className="h-4 w-4 text-blue-500" />
                                                             </button>
-                                                            <button 
+                                                            <button
                                                                 onClick={() => handleUnassignAgent(ret.id)}
                                                                 className="p-2 text-red-500 hover:bg-red-50 rounded-xl transition-all"
                                                                 title="Cancel Assignment"
@@ -400,16 +406,16 @@ export default function AdminReturnsList() {
                                                             </button>
                                                         </div>
                                                     )}
-                                                    
+
                                                     {ret.status === 'pending' && (
                                                         <div className="flex gap-1">
-                                                            <button 
+                                                            <button
                                                                 onClick={() => { setSelectedReturn(ret); setIsApproveModalOpen(true); }}
                                                                 className="px-3 py-1.5 bg-indigo-600 text-white text-[9px] font-black uppercase tracking-widest rounded-lg hover:bg-indigo-700 shadow-sm shadow-indigo-100 active:scale-95 transition-all"
                                                             >
                                                                 Approve
                                                             </button>
-                                                            <button 
+                                                            <button
                                                                 onClick={() => { setSelectedReturn(ret); setIsRejectModalOpen(true); }}
                                                                 className="px-3 py-1.5 bg-white text-red-600 text-[9px] font-black uppercase tracking-widest rounded-lg hover:bg-red-50 border border-red-100 active:scale-95 transition-all"
                                                             >
@@ -419,7 +425,7 @@ export default function AdminReturnsList() {
                                                     )}
 
                                                     {ret.status === 'item_collected' && (
-                                                        <button 
+                                                        <button
                                                             onClick={() => handleConfirmReceipt(ret.id)}
                                                             className="px-3 py-1.5 bg-purple-600 text-white text-[9px] font-black uppercase tracking-widest rounded-lg hover:bg-purple-700 shadow-sm shadow-purple-100 flex items-center gap-1.5"
                                                         >
@@ -428,11 +434,11 @@ export default function AdminReturnsList() {
                                                     )}
 
                                                     {ret.status === 'item_received' && (
-                                                        <button 
-                                                            onClick={() => { 
-                                                                setSelectedReturn(ret); 
+                                                        <button
+                                                            onClick={() => {
+                                                                setSelectedReturn(ret);
                                                                 setRefundAmount(calculateReturnTotal(ret));
-                                                                setIsRefundModalOpen(true); 
+                                                                setIsRefundModalOpen(true);
                                                             }}
                                                             className="px-3 py-1.5 bg-emerald-600 text-white text-[9px] font-black uppercase tracking-widest rounded-lg hover:bg-emerald-700 shadow-sm shadow-emerald-100 flex items-center gap-1.5"
                                                         >
@@ -507,9 +513,9 @@ export default function AdminReturnsList() {
                                     <div className="grid grid-cols-2 gap-2">
                                         {ensureArray(selectedReturn.images).map((img, idx) => (
                                             <div key={idx} className="aspect-square bg-gray-100 rounded-xl overflow-hidden border border-gray-100 group relative">
-                                                <img 
-                                                    src={resolveImageUrl(img)} 
-                                                    alt="Evidence" 
+                                                <img
+                                                    src={resolveImageUrl(img)}
+                                                    alt="Evidence"
                                                     className="w-full h-full object-cover cursor-zoom-in group-hover:scale-110 transition-transform"
                                                     onClick={() => window.open(resolveImageUrl(img), '_blank')}
                                                 />
@@ -552,7 +558,7 @@ export default function AdminReturnsList() {
                                             </div>
                                         )}
                                     </div>
-                                    
+
                                     {/* Active Agent Tracking (old single-leg) */}
                                     {selectedReturn.order?.deliveryTasks?.find(t => t.deliveryType?.includes('to_warehouse') && t.status !== 'completed')?.deliveryAgent && (
                                         <div className="mt-2 pt-3 border-t border-blue-200 flex items-center gap-3">
@@ -586,7 +592,7 @@ export default function AdminReturnsList() {
 
                                 const colorMap = {
                                     orange: { bg: 'bg-orange-50', border: 'border-orange-100', icon: 'bg-orange-100 text-orange-600', badge: 'bg-orange-100 text-orange-700', btn: 'bg-orange-600 hover:bg-orange-700 text-white', title: 'text-orange-900' },
-                                    blue:   { bg: 'bg-blue-50',   border: 'border-blue-100',   icon: 'bg-blue-100 text-blue-600',   badge: 'bg-blue-100 text-blue-700',   btn: 'bg-blue-600 hover:bg-blue-700 text-white',   title: 'text-blue-900' },
+                                    blue: { bg: 'bg-blue-50', border: 'border-blue-100', icon: 'bg-blue-100 text-blue-600', badge: 'bg-blue-100 text-blue-700', btn: 'bg-blue-600 hover:bg-blue-700 text-white', title: 'text-blue-900' },
                                     purple: { bg: 'bg-purple-50', border: 'border-purple-100', icon: 'bg-purple-100 text-purple-600', badge: 'bg-purple-100 text-purple-700', btn: 'bg-purple-600 hover:bg-purple-700 text-white', title: 'text-purple-900' }
                                 };
 
@@ -726,11 +732,11 @@ export default function AdminReturnsList() {
                         </div>
                         <h3 className="text-xl font-black text-gray-900 uppercase text-center mb-2">Approve Return</h3>
                         <p className="text-xs text-gray-500 text-center mb-8 font-bold uppercase tracking-tight">This will authorize the return and prepare the pickup task.</p>
-                        
+
                         <div className="space-y-4">
                             <div>
                                 <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest block mb-1.5 ml-1">Internal Review Notes</label>
-                                <textarea 
+                                <textarea
                                     value={adminNotes}
                                     onChange={(e) => setAdminNotes(e.target.value)}
                                     className="w-full bg-gray-50 border border-gray-100 rounded-2xl p-4 text-xs font-bold focus:ring-2 focus:ring-indigo-500 outline-none min-h-[120px] shadow-inner transition-all"
@@ -740,14 +746,14 @@ export default function AdminReturnsList() {
                         </div>
 
                         <div className="flex flex-col gap-2 mt-8">
-                            <button 
+                            <button
                                 onClick={handleApprove}
                                 disabled={submitting}
                                 className="w-full py-4 bg-indigo-600 text-white text-xs font-black uppercase tracking-widest rounded-2xl hover:bg-indigo-700 shadow-xl shadow-indigo-100 active:scale-[0.98] transition-all disabled:opacity-50"
                             >
                                 {submitting ? 'Processing Approval...' : 'Confirm Approval'}
                             </button>
-                            <button 
+                            <button
                                 onClick={() => setIsApproveModalOpen(false)}
                                 className="w-full py-4 text-gray-400 text-[10px] font-black uppercase tracking-widest hover:text-gray-600 transition-colors"
                             >
@@ -767,11 +773,11 @@ export default function AdminReturnsList() {
                         </div>
                         <h3 className="text-xl font-black text-gray-900 uppercase text-center mb-2">Process Refund</h3>
                         <p className="text-xs text-gray-500 text-center mb-8 font-bold uppercase tracking-tight">Funds will be credited to the customer's wallet.</p>
-                        
+
                         <div className="space-y-4">
                             <div>
                                 <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest block mb-1.5 ml-1">Refund Amount (UGX)</label>
-                                <input 
+                                <input
                                     type="number"
                                     value={refundAmount}
                                     onChange={(e) => setRefundAmount(e.target.value)}
@@ -780,7 +786,7 @@ export default function AdminReturnsList() {
                             </div>
                             <div>
                                 <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest block mb-1.5 ml-1">Notes to Customer</label>
-                                <textarea 
+                                <textarea
                                     value={adminNotes}
                                     onChange={(e) => setAdminNotes(e.target.value)}
                                     className="w-full bg-gray-50 border border-gray-100 rounded-2xl p-4 text-xs font-bold focus:ring-2 focus:ring-emerald-500 outline-none min-h-[100px] shadow-inner"
@@ -790,14 +796,14 @@ export default function AdminReturnsList() {
                         </div>
 
                         <div className="flex flex-col gap-2 mt-8">
-                            <button 
+                            <button
                                 onClick={handleRefund}
                                 disabled={submitting || !refundAmount}
                                 className="w-full py-4 bg-emerald-600 text-white text-xs font-black uppercase tracking-widest rounded-2xl hover:bg-emerald-700 shadow-xl shadow-emerald-100 active:scale-[0.98] transition-all disabled:opacity-50"
                             >
                                 {submitting ? 'Processing Refund...' : 'Confirm & Send Ugandan Shillings'}
                             </button>
-                            <button 
+                            <button
                                 onClick={() => setIsRefundModalOpen(false)}
                                 className="w-full py-4 text-gray-400 text-[10px] font-black uppercase tracking-widest hover:text-gray-600"
                             >
@@ -824,9 +830,9 @@ export default function AdminReturnsList() {
                     <div className="bg-white rounded-3xl w-full max-w-sm p-6 shadow-2xl">
                         <h3 className="text-xl font-black text-red-600 uppercase mb-4">Reject Return</h3>
                         <p className="text-xs text-gray-600 mb-4 font-medium">Please provide a reason. This will be visible to the customer.</p>
-                        
+
                         <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest block mb-1">Rejection Reason</label>
-                        <textarea 
+                        <textarea
                             value={adminNotes}
                             onChange={(e) => setAdminNotes(e.target.value)}
                             className="w-full bg-gray-50 border border-gray-100 rounded-xl p-4 text-xs font-medium focus:ring-2 focus:ring-red-500 outline-none min-h-[100px]"
@@ -835,13 +841,13 @@ export default function AdminReturnsList() {
                         />
 
                         <div className="flex gap-2 mt-6">
-                            <button 
+                            <button
                                 onClick={() => setIsRejectModalOpen(false)}
                                 className="flex-1 py-3 bg-gray-100 text-gray-600 text-xs font-black uppercase tracking-widest rounded-xl hover:bg-gray-200"
                             >
                                 Cancel
                             </button>
-                            <button 
+                            <button
                                 onClick={handleReject}
                                 disabled={submitting || !adminNotes}
                                 className="flex-1 py-3 bg-red-600 text-white text-xs font-black uppercase tracking-widest rounded-xl hover:bg-red-700 shadow-lg shadow-red-100 active:scale-95 transition-all"
@@ -852,6 +858,7 @@ export default function AdminReturnsList() {
                     </div>
                 </div>
             )}
+            <AlertDialogComponent />
         </div>
     );
 }

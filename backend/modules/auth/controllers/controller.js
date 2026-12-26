@@ -1,23 +1,23 @@
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const { v4: uuidv4 } = require('uuid');
-const { User, Referral, Order, LoginHistory, Warehouse, PickupStation, Otp } = require('../../../database/models.registry');
+const { User, Referral, Order, LoginHistory, Warehouse, PickupStation, Otp, FastFoodWorker } = require('../../../database/models.registry');
 const { generateUniqueReferralCode } = require('../../../utils/referralUtils');
 const { Op } = require('sequelize');
 const crypto = require('crypto');
 const { OAuth2Client } = require('google-auth-library');
 const googleClient = new OAuth2Client(); // Audience verified in method
 
-const { isValidEmail, normalizeKenyanPhone } = require('../../../middleware/validators');
+const { isValidEmail, normalizeKenyanPhone, getKenyanPhoneVariants } = require('../../../middleware/validators');
 const { sendEmail } = require('../../../utils/mailer');
 const { sanitizeUserPayload } = require('../../../utils/userUtils');
 
-const { 
-  sendMessage 
+const {
+  sendMessage
 } = require('../../../utils/messageService');
-const { 
-  notifyCustomerMarketerCreated, 
-  notifyCustomerGoogleSignup 
+const {
+  notifyCustomerMarketerCreated,
+  notifyCustomerGoogleSignup
 } = require('../../../utils/notificationHelpers');
 const { getDynamicMessage, getEnabledChannels } = require('../../../utils/templateUtils');
 const { mirrorOtpToSocket } = require('../../../utils/otpUtils');
@@ -25,6 +25,38 @@ const { mirrorOtpToSocket } = require('../../../utils/otpUtils');
 // Helper to strip placeholders so frontend forms show empty fields
 // DEPRECATED: Moved to shared utils/userUtils.js
 // const sanitizeUserPayload = (userData) => { ... }
+
+/**
+ * Ensure users with an active FastFoodWorker assignment always carry
+ * both 'customer' and 'fastfood_worker' in their roles array.
+ */
+const syncFastFoodWorkerRole = async (user, logPrefix = '[authController]') => {
+  if (!user || typeof user.update !== 'function' || !user.id || String(user.id).startsWith('station-')) {
+    return;
+  }
+  try {
+    const isWorker = await FastFoodWorker.count({ where: { userId: user.id, isActive: true } });
+    if (isWorker <= 0) return;
+
+    const roles = Array.isArray(user.roles) ? [...user.roles] : [];
+    let changed = false;
+    if (!roles.includes('fastfood_worker')) {
+      roles.push('fastfood_worker');
+      changed = true;
+    }
+    if (!roles.includes('customer')) {
+      roles.push('customer');
+      changed = true;
+    }
+    if (changed) {
+      await user.update({ roles });
+      user.roles = roles;
+      console.log(`${logPrefix} Synced roles for User ${user.id}:`, roles);
+    }
+  } catch (err) {
+    console.warn(`${logPrefix} Error syncing fastfood_worker role:`, err.message);
+  }
+};
 
 /**
  * Link guest orders to a newly created user account
@@ -39,11 +71,11 @@ const linkGuestOrders = async (userId, email, phone) => {
 
     const [updatedCount] = await Order.update(
       { userId },
-      { 
-        where: { 
-          userId: null, 
-          [Op.or]: conditions 
-        } 
+      {
+        where: {
+          userId: null,
+          [Op.or]: conditions
+        }
       }
     );
 
@@ -108,19 +140,22 @@ const register = async (req, res, next) => {
     if (isMarketerRegistration && req.user) {
       const userRole = String(req.user.role || '').toLowerCase().replace(/[^a-z0-9]/g, '');
       const userRoles = Array.isArray(req.user.roles) ? req.user.roles.map(r => String(r).toLowerCase().replace(/[^a-z0-9]/g, '')) : [userRole];
-      if (userRole === 'marketer' || userRole === 'admin' || userRole === 'superadmin' || 
-          userRoles.includes('marketer') || userRoles.includes('admin') || userRoles.includes('superadmin')) {
+      if (userRole === 'marketer' || userRole === 'admin' || userRole === 'superadmin' ||
+        userRoles.includes('marketer') || userRoles.includes('admin') || userRoles.includes('superadmin')) {
         validatedIsMarketerRegistration = true;
       }
     }
 
-    // Check if user already exists
+    // Check if user already exists (match email case-insensitively and phone across Kenyan formats)
     const existingCriteria = [];
-    if (email) existingCriteria.push({ email });
-    if (normalizedPhone) existingCriteria.push({ phone: normalizedPhone });
+    if (email) existingCriteria.push({ email: email.trim().toLowerCase() });
+    if (normalizedPhone) {
+      const phoneVariants = getKenyanPhoneVariants(phone || normalizedPhone);
+      existingCriteria.push({ phone: { [Op.in]: phoneVariants.length > 0 ? phoneVariants : [normalizedPhone] } });
+    }
     const existingUser = await User.findOne({ where: { [Op.or]: existingCriteria } });
     if (existingUser) {
-      const message = validatedIsMarketerRegistration 
+      const message = validatedIsMarketerRegistration
         ? `Customer "${existingUser.name}" is already registered in our system.`
         : 'An account with this email or phone already exists.';
       return res.status(409).json({ message });
@@ -159,6 +194,17 @@ const register = async (req, res, next) => {
     const hashedPassword = await bcrypt.hash(tempPassword, 10);
     const userReferralCode = await generateUniqueReferralCode();
 
+    // Generate verification token for marketer-created accounts
+    let verificationToken = null;
+    let verificationExpiry = null;
+    let verificationStatus = 'none';
+
+    if (validatedIsMarketerRegistration) {
+      verificationToken = crypto.randomBytes(32).toString('hex');
+      verificationExpiry = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000); // 30 days
+      verificationStatus = 'pending';
+    }
+
     // Create the User!
     const newUser = await User.create({
       name: displayName,
@@ -171,7 +217,11 @@ const register = async (req, res, next) => {
       roles: [],
       emailVerified: !!email,
       phoneVerified: !!normalizedPhone,
-      mustChangePassword: validatedIsMarketerRegistration ? true : false
+      mustChangePassword: validatedIsMarketerRegistration ? true : false,
+      customerVerificationStatus: verificationStatus,
+      customerVerificationToken: verificationToken,
+      customerVerificationExpiry: verificationExpiry,
+      createdByMarketerId: validatedIsMarketerRegistration ? req.user.id : null
     });
 
     // Link past guest orders to this new account
@@ -203,7 +253,7 @@ const register = async (req, res, next) => {
     // Auto-login after registration
     const token = jwt.sign(
       { id: newUser.id, role: newUser.role, roles: newUser.roles, email: newUser.email },
-      process.env.JWT_SECRET || 'your-secret-key',
+      process.env.JWT_SECRET || (() => { throw new Error('JWT_SECRET not configured'); })(),
       { expiresIn: '1d' }
     );
 
@@ -220,10 +270,10 @@ const register = async (req, res, next) => {
 };
 
 const login = async (req, res, next) => {
-  // Support both 'identifier' (new) and 'email' (backward compatibility)
-  const { identifier, email, password: rawPassword } = req.body;
+  // Support 'identifier' (new), 'email', and 'phone'
+  const { identifier, email, phone: bodyPhone, password: rawPassword } = req.body;
   const password = typeof rawPassword === 'string' ? rawPassword.trim() : rawPassword;
-  const loginIdentifier = identifier || email;
+  const loginIdentifier = String(identifier || email || bodyPhone || '').trim();
 
   console.log(`[authController] Login attempt for identifier: ${loginIdentifier}`);
 
@@ -236,41 +286,87 @@ const login = async (req, res, next) => {
   }
 
   try {
-    // Detect if identifier is email or phone number
-    let whereClause;
     const isEmail = isValidEmail(loginIdentifier);
+    let user = null;
 
     if (isEmail) {
-      console.log('[authController] Identifier detected as email');
-      whereClause = { email: loginIdentifier };
+      const lookupKey = loginIdentifier.toLowerCase().trim();
+      console.log(`[authController] Step 1: Querying User by email: ${lookupKey}`);
+      user = await User.findOne({
+        where: { email: lookupKey },
+        attributes: { exclude: ['emailVerificationToken', 'emailChangeToken', 'phoneOtp'] },
+        paranoid: false // Allow finding soft-deleted users
+      });
+
+      // Fallback: check FastFoodWorker if not found in User table
+      if (!user) {
+        console.log(`[authController] Checking FastFoodWorker by email: ${lookupKey}`);
+        const worker = await FastFoodWorker.findOne({ where: { email: lookupKey } });
+        if (worker && worker.userId) {
+          user = await User.findByPk(worker.userId, {
+            attributes: { exclude: ['emailVerificationToken', 'emailChangeToken', 'phoneOtp'] },
+            paranoid: false
+          });
+          if (user && (!user.email || user.email.startsWith('noemail_'))) {
+            try {
+              await user.update({ email: lookupKey });
+              user.email = lookupKey;
+            } catch (syncErr) {
+              console.warn('[authController] Failed to sync user email from worker:', syncErr.message);
+            }
+          }
+        }
+      }
     } else {
-      // Try to normalize as phone number
-      const normalizedPhone = normalizeKenyanPhone(loginIdentifier);
-      if (normalizedPhone) {
-        console.log('[authController] Identifier detected as phone number, normalized:', normalizedPhone);
-        whereClause = { phone: normalizedPhone };
-      } else {
-        console.log('[authController] Identifier is neither valid email nor phone');
-        return res.status(401).json({
-          success: false,
-          message: 'Invalid email/phone or password.'
+      // Multi-format phone variants (local 07/01, international +254/254, 9-digit, raw)
+      const phoneVariants = getKenyanPhoneVariants(loginIdentifier);
+      console.log(`[authController] Step 1: Querying User by phone variants:`, phoneVariants);
+
+      if (phoneVariants.length > 0) {
+        user = await User.findOne({
+          where: {
+            phone: { [Op.in]: phoneVariants }
+          },
+          attributes: { exclude: ['emailVerificationToken', 'emailChangeToken', 'phoneOtp'] },
+          paranoid: false
         });
+      }
+
+      // Fallback: check FastFoodWorker table if not found directly in User table
+      if (!user && phoneVariants.length > 0) {
+        console.log(`[authController] Phone not found in User table, checking FastFoodWorker table...`);
+        const worker = await FastFoodWorker.findOne({
+          where: {
+            phone: { [Op.in]: phoneVariants }
+          }
+        });
+
+        if (worker && worker.userId) {
+          console.log(`[authController] FastFoodWorker matched for phone, resolving User ID: ${worker.userId}`);
+          user = await User.findByPk(worker.userId, {
+            attributes: { exclude: ['emailVerificationToken', 'emailChangeToken', 'phoneOtp'] },
+            paranoid: false
+          });
+
+          if (user) {
+            // Self-heal: sync phone to User record if user had placeholder or empty phone
+            const normalized = normalizeKenyanPhone(loginIdentifier) || worker.phone;
+            if (!user.phone || user.phone.startsWith('nophone_')) {
+              try {
+                await user.update({ phone: normalized });
+                user.phone = normalized;
+                console.log(`[authController] Self-healed User ${user.id} phone to: ${normalized}`);
+              } catch (syncErr) {
+                console.warn('[authController] Could not sync user phone from worker:', syncErr.message);
+              }
+            }
+          }
+        }
       }
     }
 
-    // Find user by email or phone
-    const lookupKey = isEmail ? loginIdentifier.trim().toLowerCase() : loginIdentifier.trim();
-    console.log(`[authController-v2] Step 1: Querying User by ${isEmail ? 'email' : 'phone'}: ${lookupKey}`);
-    
-    console.log(`[authController] Step 2: Executing findOne with paranoid: false...`);
-    const user = await User.findOne({
-      where: isEmail ? { email: lookupKey } : { phone: lookupKey },
-      attributes: { exclude: ['emailVerificationToken', 'emailChangeToken', 'phoneOtp'] },
-      paranoid: false // Allow finding soft-deleted users
-    });
-    
     if (!user) {
-      console.log(`[authController] ❌ User Not Found even with paranoid:false: ${lookupKey}`);
+      console.log(`[authController] ❌ User Not Found: ${loginIdentifier}`);
       return res.status(401).json({
         success: false,
         message: 'Invalid email/phone or password.'
@@ -286,7 +382,6 @@ const login = async (req, res, next) => {
         message: 'Your account is currently blocked/archived. Please contact the administrator at support@comrades360.com or 0757588395 to regain access.'
       });
     }
-    console.log(`[authController] ✅ User Found: ${user.email} (ID: ${user.id})`);
 
     // Check if email is verified (skip if placeholder)
     const isPlaceholderEmail = user.email && user.email.startsWith('noemail_');
@@ -309,12 +404,15 @@ const login = async (req, res, next) => {
       });
     }
 
+    // Self-heal/sync worker role: if user is an active fastfood worker, ensure 'fastfood_worker' is in roles
+    await syncFastFoodWorkerRole(user, '[authController.login]');
+
     // Verify password
     console.log('[authController] Step 4: Comparing password...');
     const isMatch = await bcrypt.compare(password, user.password);
-    
+
     if (!isMatch) {
-      console.log(`[authController] ❌ Password Mismatch for: ${user.email}`);
+      console.log(`[authController] ❌ Password Mismatch for: ${user.email || user.phone}`);
 
       // Record failed login attempt (Backgrounded)
       const ipAddress = req.ip || req.connection.remoteAddress;
@@ -341,7 +439,7 @@ const login = async (req, res, next) => {
 
       return res.status(401).json({
         success: false,
-        message: 'Invalid email or password.'
+        message: 'Invalid email/phone or password.'
       });
     }
 
@@ -354,7 +452,7 @@ const login = async (req, res, next) => {
         roles: user.roles || [],
         email: user.email
       },
-      process.env.JWT_SECRET || 'your-secret-key',
+      process.env.JWT_SECRET || (() => { throw new Error('JWT_SECRET not configured'); })(),
       { expiresIn: '1d' }
     );
     console.log('[authController] Step 7: JWT Signed.');
@@ -372,7 +470,7 @@ const login = async (req, res, next) => {
           const geoip = require('geoip-lite');
           const geo = geoip ? geoip.lookup(ipAddress) : null;
           if (geo) location = `${geo.city || ''}, ${geo.region || ''}, ${geo.country || ''}`.replace(/^, |, $/g, '');
-        } catch (geoErr) {}
+        } catch (geoErr) { }
         await LoginHistory.create({
           userId: user.id,
           ipAddress,
@@ -395,7 +493,7 @@ const login = async (req, res, next) => {
     delete rawUser.emailVerificationToken;
     delete rawUser.emailChangeToken;
     delete rawUser.phoneOtp;
-    
+
     const cleanUser = sanitizeUserPayload(rawUser);
 
     console.log(`[authController] Login Success return 200 for role: ${cleanUser.role}`);
@@ -462,7 +560,7 @@ const stationLogin = async (req, res, next) => {
           stationType: 'warehouse',
           stationId: warehouse.id
         },
-        process.env.JWT_SECRET || 'your-secret-key',
+        process.env.JWT_SECRET || (() => { throw new Error('JWT_SECRET not configured'); })(),
         { expiresIn: '1d' }
       );
 
@@ -517,7 +615,7 @@ const stationLogin = async (req, res, next) => {
         stationType: 'pickup_station',
         stationId: pickupStation.id
       },
-      process.env.JWT_SECRET || 'your-secret-key',
+      process.env.JWT_SECRET || (() => { throw new Error('JWT_SECRET not configured'); })(),
       { expiresIn: '1d' }
     );
 
@@ -544,19 +642,23 @@ const stationLogin = async (req, res, next) => {
 };
 
 // Return authenticated user based on JWT
-const me = (req, res) => {
+const me = async (req, res) => {
   try {
     if (!req.user) {
       return res.status(401).json({ message: 'Not authenticated' });
     }
+
+    // Self-heal/sync worker role if user is an active fastfood worker
+    await syncFastFoodWorkerRole(req.user, '[authController.me]');
+
     const userData = typeof req.user.toJSON === 'function' ? req.user.toJSON() : { ...req.user };
     delete userData.password;
     delete userData.emailChangeToken;
     delete userData.phoneOtp;
-    
+
     // Use the sanitizer!
     const cleanUser = sanitizeUserPayload(userData);
-    
+
     res.status(200).json(cleanUser);
   } catch (error) {
     res.status(500).json({ message: 'Server error fetching profile.', error: error.message });
@@ -647,8 +749,10 @@ const sendRegistrationOtp = async (req, res, next) => {
   }
 
   try {
-    // Check if a user already exists with this contact
-    const whereClause = email ? { email } : { phone: normalizedPhone };
+    // Check if a user already exists with this contact (check phone variants too)
+    const whereClause = email
+      ? { email: email.trim().toLowerCase() }
+      : { phone: { [Op.in]: getKenyanPhoneVariants(phone || normalizedPhone) } };
     const existingUser = await User.findOne({ where: whereClause });
     if (existingUser) {
       return res.status(409).json({ success: false, message: 'An account with this detail already exists.' });
@@ -669,9 +773,9 @@ const sendRegistrationOtp = async (req, res, next) => {
     const cleanOtp = String(otp).trim();
     // WebOTP format: The last line must be @domain #otp
     const message = await getDynamicMessage(
-        'registrationOtp', 
-        `Your Comrades360 registration code is: ${cleanOtp}. Expires in ${minutes} mins.\n\n@comrades360.shop #${cleanOtp}`, 
-        { otp: cleanOtp, minutes }
+      'registrationOtp',
+      `Your Comrades360 registration code is: ${cleanOtp}. Expires in ${minutes} mins.\n\n@comrades360.shop #${cleanOtp}`,
+      { otp: cleanOtp, minutes }
     );
 
     const channels = await getEnabledChannels('registrationOtp');
@@ -686,7 +790,7 @@ const sendRegistrationOtp = async (req, res, next) => {
       sendMessage(normalizedPhone, message, method)
         .catch(err => console.error(`[authController] Background ${method.toUpperCase()} error:`, err));
     }
-    
+
     // Mirror OTP to socket for auto-prefill (SMS, WhatsApp, or Email)
     if (socketId || email || normalizedPhone) {
       const contact = email || normalizedPhone;
@@ -756,15 +860,20 @@ const googleAuth = async (req, res, next) => {
     const userAgent = req.headers['user-agent'] || 'Unknown';
 
     if (user) {
+      // Sync fastfood_worker role before generating JWT
+      await syncFastFoodWorkerRole(user, '[googleAuth]');
+
       // User exists - generate token and send response IMMEDIATELY
       console.log('[googleAuth] Generating JWT for user ID:', user.id);
       const jwtToken = jwt.sign(
-        { id: user.id,
+        {
+          id: user.id,
           role: user.role,
           roles: user.roles || [],
           email: user.email,
-          tokenVersion: user.tokenVersion },
-        process.env.JWT_SECRET || 'your-secret-key',
+          tokenVersion: user.tokenVersion
+        },
+        process.env.JWT_SECRET || (() => { throw new Error('JWT_SECRET not configured'); })(),
         { expiresIn: '1d' }
       );
 
@@ -804,57 +913,57 @@ const googleAuth = async (req, res, next) => {
 
     // User not found -> Auto-create user for seamless "Continue with Google" experience
     console.log('[googleAuth] Creating new user for Google email:', email);
-      const publicId = uuidv4();
-      const tempPassword = crypto.randomBytes(4).toString('hex');
-      const hashedPassword = await bcrypt.hash(tempPassword, 10);
-      const userReferralCode = await generateUniqueReferralCode();
-      const displayName = name || email.split('@')[0];
+    const publicId = uuidv4();
+    const tempPassword = crypto.randomBytes(4).toString('hex');
+    const hashedPassword = await bcrypt.hash(tempPassword, 10);
+    const userReferralCode = await generateUniqueReferralCode();
+    const displayName = name || email.split('@')[0];
 
-      const newUser = await User.create({
-        name: displayName,
-        email: email,
-        phone: `nophone_${publicId}`,
-        password: hashedPassword,
-        publicId,
-        referralCode: userReferralCode,
-        roles: [],
-        emailVerified: true,
-        profileImage: picture,
-      });
+    const newUser = await User.create({
+      name: displayName,
+      email: email,
+      phone: `nophone_${publicId}`,
+      password: hashedPassword,
+      publicId,
+      referralCode: userReferralCode,
+      roles: [],
+      emailVerified: true,
+      profileImage: picture,
+    });
 
-      const jwtToken = jwt.sign(
-        { id: newUser.id, role: newUser.role, roles: newUser.roles, email: newUser.email },
-        process.env.JWT_SECRET || 'your-secret-key',
-        { expiresIn: '1d' }
-      );
+    const jwtToken = jwt.sign(
+      { id: newUser.id, role: newUser.role, roles: newUser.roles, email: newUser.email },
+      process.env.JWT_SECRET || (() => { throw new Error('JWT_SECRET not configured'); })(),
+      { expiresIn: '1d' }
+    );
 
-      const rawUser = newUser.toJSON();
-      delete rawUser.password;
+    const rawUser = newUser.toJSON();
+    delete rawUser.password;
 
-      setImmediate(async () => {
-        try {
-          await LoginHistory.create({
-            userId: newUser.id, ipAddress, browser: 'GoogleRegistration', os: 'Unknown', device: 'Unknown', location: 'Unknown', status: 'success'
-          });
-        } catch (err) {
-          console.error('[authController] Google registration history failed:', err);
-        }
-      });
+    setImmediate(async () => {
+      try {
+        await LoginHistory.create({
+          userId: newUser.id, ipAddress, browser: 'GoogleRegistration', os: 'Unknown', device: 'Unknown', location: 'Unknown', status: 'success'
+        });
+      } catch (err) {
+        console.error('[authController] Google registration history failed:', err);
+      }
+    });
 
-      // Link past guest orders to this new account
-      setImmediate(() => {
-        linkGuestOrders(newUser.id, email, null);
-      });
+    // Link past guest orders to this new account
+    setImmediate(() => {
+      linkGuestOrders(newUser.id, email, null);
+    });
 
-      return res.status(201).json({
-        success: true,
-        message: 'Registration successful.',
-        token: jwtToken,
-        user: {
-          ...sanitizeUserPayload(rawUser),
-          mustChangePassword: false
-        }
-      });
+    return res.status(201).json({
+      success: true,
+      message: 'Registration successful.',
+      token: jwtToken,
+      user: {
+        ...sanitizeUserPayload(rawUser),
+        mustChangePassword: false
+      }
+    });
   } catch (error) {
     next(error);
   }
@@ -886,6 +995,138 @@ const forceChangePassword = async (req, res, next) => {
     res.status(500).json({ success: false, message: 'Internal server error.' });
   }
 };
+/**
+ * Verify customer account created by marketer
+ */
+const verifyCustomerAccount = async (req, res, next) => {
+  try {
+    const { token } = req.body;
+
+    if (!token) {
+      return res.status(400).json({
+        success: false,
+        message: 'Verification token is required.'
+      });
+    }
+
+    // Find user by verification token
+    const user = await User.findOne({
+      where: {
+        customerVerificationToken: token,
+        customerVerificationStatus: 'pending'
+      }
+    });
+
+    if (!user) {
+      return res.status(404).json({
+        success: false,
+        message: 'Invalid or expired verification token.'
+      });
+    }
+
+    // Check if token has expired
+    if (user.customerVerificationExpiry && new Date() > new Date(user.customerVerificationExpiry)) {
+      // Mark as expired but don't delete yet (cron job will handle cleanup)
+      await user.update({
+        customerVerificationStatus: 'expired'
+      });
+
+      return res.status(400).json({
+        success: false,
+        message: 'Your verification link has expired. The account will be deleted within 24 hours. Please contact the marketer who created your account.'
+      });
+    }
+
+    // Verify the account
+    await user.update({
+      customerVerificationStatus: 'verified',
+      customerVerificationToken: null,
+      customerVerificationExpiry: null
+    });
+
+    console.log(`[verifyCustomerAccount] Customer ${user.id} verified successfully`);
+
+    res.json({
+      success: true,
+      message: 'Your account has been verified successfully! You can now log in.',
+      user: {
+        id: user.id,
+        name: user.name,
+        email: user.email.includes('@placeholder.local') ? null : user.email,
+        phone: user.phone.startsWith('nophone_') ? null : user.phone
+      }
+    });
+  } catch (error) {
+    console.error('[verifyCustomerAccount] Error:', error);
+    next(error);
+  }
+};
+
+/**
+ * Resend verification link to customer
+ */
+const resendCustomerVerification = async (req, res, next) => {
+  try {
+    const userId = req.user.id;
+
+    const user = await User.findByPk(userId);
+
+    if (!user) {
+      return res.status(404).json({
+        success: false,
+        message: 'User not found.'
+      });
+    }
+
+    if (user.customerVerificationStatus !== 'pending') {
+      return res.status(400).json({
+        success: false,
+        message: 'This account does not require verification or has already been verified.'
+      });
+    }
+
+    // Check if token has expired
+    if (user.customerVerificationExpiry && new Date() > new Date(user.customerVerificationExpiry)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Your verification period has expired. Please contact support.'
+      });
+    }
+
+    // Generate new token
+    const newToken = crypto.randomBytes(32).toString('hex');
+    await user.update({
+      customerVerificationToken: newToken
+    });
+
+    // Get marketer who created this account
+    let marketerName = 'Comrades360 Team';
+    if (user.createdByMarketerId) {
+      const marketer = await User.findByPk(user.createdByMarketerId);
+      if (marketer) {
+        marketerName = marketer.name;
+      }
+    }
+
+    // Resend notification
+    const email = !user.email.includes('@placeholder.local') ? user.email : null;
+    const phone = !user.phone.startsWith('nophone_') ? user.phone : null;
+    const loginIdentifier = email || phone;
+
+    if (loginIdentifier) {
+      const { notifyCustomerMarketerCreated } = require('../../../utils/notificationHelpers');
+      await notifyCustomerMarketerCreated(user, '[Use your password]', loginIdentifier, marketerName);
+    }
+
+    res.json({
+      success: true,
+      message: 'Verification link has been resent to your email/phone.'
+    });
+  } catch (error) {
+    console.error('[resendCustomerVerification] Error:', error);
+    next(error);
+  }
+};
 
 module.exports = {
   register,
@@ -895,5 +1136,7 @@ module.exports = {
   verifyPassword,
   sendRegistrationOtp,
   googleAuth,
-  forceChangePassword
+  forceChangePassword,
+  verifyCustomerAccount,
+  resendCustomerVerification
 };

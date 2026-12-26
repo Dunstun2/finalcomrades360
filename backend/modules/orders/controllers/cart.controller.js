@@ -3,6 +3,28 @@ const { Op } = require('sequelize');
 const { calculateItemCommission } = require('../../../utils/commissionUtils');
 const { isFastFoodOpen } = require('../../../utils/fastFoodUtils');
 
+const normalizeNullableText = (val) => {
+  if (val === undefined || val === null) return null;
+  const str = String(val).trim();
+  return str === '' ? null : str;
+};
+
+const buildNullableTextMatch = (val) => {
+  const normalized = normalizeNullableText(val);
+  return normalized === null ? { [Op.or]: [null, ''] } : normalized;
+};
+
+const normalizeNullableInt = (val) => {
+  const normalized = normalizeNullableText(val);
+  if (normalized === null) return null;
+  const parsed = parseInt(normalized, 10);
+  return Number.isNaN(parsed) ? null : parsed;
+};
+
+const buildProductItemTypeMatch = () => ({
+  [Op.or]: ['product', '', null]
+});
+
 const parseMaybeJson = (value, fallback) => {
   if (value === null || value === undefined || value === '') return fallback;
   if (typeof value === 'object') return value;
@@ -73,10 +95,13 @@ const buildFastFoodSellerQuantityMap = (items = []) => {
   return quantities;
 };
 
-const calculateGroupedDeliveryFee = (items = []) => {
+const calculateGroupedDeliveryFee = (items = [], platformConfig = {}) => {
   let totalDeliveryFee = 0;
   const sellerQuantities = buildFastFoodSellerQuantityMap(items);
   const sellerFees = new Map();
+
+  // Import the fastfood worker notifier for delivery fee calculation
+  const { calculateFastFoodDeliveryFee } = require('../../../utils/fastfoodWorkerNotifier');
 
   items
     .filter((item) => item.itemType === 'fastfood')
@@ -84,11 +109,18 @@ const calculateGroupedDeliveryFee = (items = []) => {
       const sellerKey = getFastFoodSellerKey(item);
       const sellerToken = sellerKey === null ? `fastfood:${item.fastFoodId || item.id}` : `fastfood:${sellerKey}`;
       if (!sellerFees.has(sellerToken)) {
-        // PRIORITIZE LIVE DATA: Use item.fastFood.deliveryFee if available
-        const liveFee = item.fastFood?.deliveryFee !== undefined && item.fastFood?.deliveryFee !== null 
-          ? Number(item.fastFood.deliveryFee) 
-          : Number(item.deliveryFee || 0);
-        sellerFees.set(sellerToken, liveFee);
+        let deliveryFee = 0;
+
+        if (item.fastFood) {
+          deliveryFee = calculateFastFoodDeliveryFee(item.fastFood, {
+            ...platformConfig,
+            defaultDeliveryFee: Number(item.fastFood.deliveryFee || 0)
+          }, item);
+        } else {
+          deliveryFee = Number(item.deliveryFee || 0);
+        }
+
+        sellerFees.set(sellerToken, deliveryFee);
       }
     });
 
@@ -101,12 +133,14 @@ const calculateGroupedDeliveryFee = (items = []) => {
 
       if (sellerFees.has(sellerToken)) {
         const sellerQty = sellerQuantities.get(sellerToken) || 0;
+        // Apply incremental fee based on quantity
         totalDeliveryFee += calculateFastFoodSellerIncrementalFee(sellerFees.get(sellerToken), sellerQty);
         sellerFees.delete(sellerToken);
       }
       return;
     }
 
+    // Regular products and services - use standard calculation
     let unitFee = 0;
     if (item.itemType === 'service' && item.service) {
       unitFee = Number(item.service.deliveryFee || 0);
@@ -153,20 +187,24 @@ const mergeCart = async (req, res) => {
       // OR better, we just re-use the find logic.
       // Let's keep it simple: We use the re-calculate logic effectively by checking existence.
 
+      const normalizedVariantId = normalizeNullableText(item.variantId);
+      const normalizedComboId = normalizeNullableText(item.comboId);
+      const normalizedBatchId = normalizeNullableInt(item.batchId);
+
       const query = { userId, cartType };
       if (type === 'fastfood') {
         query.fastFoodId = fastFoodId;
         query.itemType = 'fastfood';
-        query.variantId = item.variantId || null;
-        query.comboId = item.comboId || null;
-        query.batchId = item.batchId || null;
+        query.variantId = buildNullableTextMatch(normalizedVariantId);
+        query.comboId = buildNullableTextMatch(normalizedComboId);
+        query.batchId = normalizedBatchId;
       } else if (type === 'service') {
         query.serviceId = serviceId;
         query.itemType = 'service';
       } else {
         query.productId = productId;
-        query.itemType = 'product';
-        query.variantId = item.variantId || null;
+        query.itemType = buildProductItemTypeMatch();
+        query.variantId = buildNullableTextMatch(normalizedVariantId);
       }
 
       const existingItem = await Cart.findOne({ where: query, transaction: t });
@@ -199,9 +237,9 @@ const mergeCart = async (req, res) => {
           productId: type === 'product' ? productId : null,
           fastFoodId: type === 'fastfood' ? fastFoodId : null,
           serviceId: type === 'service' ? serviceId : null,
-          variantId: item.variantId || null,
-          comboId: item.comboId || null,
-          batchId: item.batchId || null,
+          variantId: normalizedVariantId,
+          comboId: normalizedComboId,
+          batchId: normalizedBatchId,
           quantity: quantity,
           price: item.price,
           total: item.total || (item.price * quantity),
@@ -255,11 +293,12 @@ const getCartDataInternal = async (userId, cartType = 'personal') => {
           'id', 'name', 'mainImage', 'preparationTimeMinutes', 'displayPrice', 'basePrice', 'discountPrice', 'discountPercentage',
           'vendor', 'isAvailable', 'availabilityMode', 'availableFrom', 'availableTo',
           'availabilityDays', 'isActive', 'approved',
-          'deliveryFee', 'marketingEnabled', 'marketingCommission', 'marketingCommissionType',
+          'deliveryFee', 'preparationType', 'readyQuantity', 'prepareOnOrderDeliveryFee', 'readyToOrderDeliveryFee',
+          'marketingEnabled', 'marketingCommission', 'marketingCommissionType',
           'sizeVariants', 'comboOptions'
         ],
         include: [
-          { model: User, as: 'vendorDetail', attributes: ['id', 'name', 'businessName'] },
+          { model: User, as: 'vendorDetail', attributes: ['id', 'name', 'businessName', 'fastFoodDeliveryFee'] },
           { model: User, as: 'creator', attributes: ['id', 'name', 'businessName'] }
         ]
       },
@@ -338,7 +377,7 @@ const getCartDataInternal = async (userId, cartType = 'personal') => {
       if (itemDetails) {
         const itemName = itemDetails.name || itemDetails.title || 'Unknown Item';
         item.setDataValue('itemName', itemName);
-        
+
         let itemImage = null;
         if (item.itemType === 'fastfood') {
           itemImage = itemDetails.mainImage || (Array.isArray(itemDetails.galleryImages) ? itemDetails.galleryImages[0] : null);
@@ -353,7 +392,7 @@ const getCartDataInternal = async (userId, cartType = 'personal') => {
       // ── RESOLVE ROBUST SELLER BUSINESS NAME ───────────────────────────────
       let sellerUser = null;
       const type = (item.itemType || '').toLowerCase().trim();
-      
+
       // Try mapping based on item type first
       if (type === 'fastfood') {
         sellerUser = item.fastFood?.vendorDetail;
@@ -366,25 +405,25 @@ const getCartDataInternal = async (userId, cartType = 'personal') => {
       // Exhaustive fallback: if primary mapping failed, try other associations 
       // (safeguard against data mismatches in itemType)
       if (!sellerUser) {
-        sellerUser = item.product?.seller || 
-                     item.fastFood?.vendorDetail || 
-                     item.service?.provider ||
-                     item.product?.addedByUser || 
-                     item.fastFood?.creator || 
-                     item.service?.creator;
+        sellerUser = item.product?.seller ||
+          item.fastFood?.vendorDetail ||
+          item.service?.provider ||
+          item.product?.addedByUser ||
+          item.fastFood?.creator ||
+          item.service?.creator;
       }
 
       // Priority: 1. Business Name (non-empty), 2. Personal Name, 3. Default
-      const businessName = (sellerUser?.businessName && typeof sellerUser.businessName === 'string') 
-        ? sellerUser.businessName.trim() 
+      const businessName = (sellerUser?.businessName && typeof sellerUser.businessName === 'string')
+        ? sellerUser.businessName.trim()
         : null;
-      
+
       const personalName = (sellerUser?.name && typeof sellerUser.name === 'string')
         ? sellerUser.name.trim()
         : null;
 
       const sellerBusinessName = businessName || personalName || 'Direct Seller';
-      
+
       // DIAGNOSTIC LOG (to backend console for user monitoring)
       if (sellerBusinessName === 'Direct Seller') {
         console.warn(`[CART_ENRICH] Failed to resolve business name for item ${item.id} (Type: ${type}). SellerUser found: ${!!sellerUser}`);
@@ -411,10 +450,13 @@ const getCartDataInternal = async (userId, cartType = 'personal') => {
       totalCommission += currentCommission;
 
       if (item.itemType === 'fastfood') {
-        // PRIORITIZE LIVE DATA: Use fastFood model's fee if it exists
-        const lineDeliveryFee = item.fastFood?.deliveryFee !== null && item.fastFood?.deliveryFee !== undefined 
-          ? Number(item.fastFood.deliveryFee) 
-          : Number(item.deliveryFee || 0);
+        // PRIORITIZE ADMIN-SET SELLER PROFILE FEE -> LIVE ITEM FEE -> STORED CART FEE
+        const vendorProfileFee = item.fastFood?.vendorDetail?.fastFoodDeliveryFee;
+        const lineDeliveryFee = vendorProfileFee !== null && vendorProfileFee !== undefined
+          ? Number(vendorProfileFee)
+          : (item.fastFood?.deliveryFee !== null && item.fastFood?.deliveryFee !== undefined
+            ? Number(item.fastFood.deliveryFee)
+            : Number(item.deliveryFee || 0));
         item.setDataValue('deliveryFee', lineDeliveryFee);
       } else {
         // Derive unit fee from joined data for robustness
@@ -435,7 +477,17 @@ const getCartDataInternal = async (userId, cartType = 'personal') => {
     }
   });
 
-  totalDeliveryFee = calculateGroupedDeliveryFee(validItems);
+  let systemRouteFee = 0;
+  try {
+    const { PlatformConfig } = require('../../../database/models.registry');
+    const routeFeesConfig = await PlatformConfig.findOne({ where: { key: 'delivery_route_fees' } });
+    if (routeFeesConfig) {
+      const parsed = typeof routeFeesConfig.value === 'string' ? JSON.parse(routeFeesConfig.value) : routeFeesConfig.value;
+      systemRouteFee = Number(parsed?.seller_to_customer?.fee || 0);
+    }
+  } catch (e) { }
+
+  totalDeliveryFee = calculateGroupedDeliveryFee(validItems, { systemDeliveryFee: systemRouteFee });
 
   const summary = {
     subtotal,
@@ -451,13 +503,14 @@ const getCartDataInternal = async (userId, cartType = 'personal') => {
 const addToCart = async (req, res) => {
   try {
     const userId = req.user.id;
-    let { productId, fastFoodId, serviceId, quantity = 1, type = 'product', cartType = 'personal', variantId, comboId, batchId } = req.body;
+    let { productId, fastFoodId, serviceId, quantity = 1, type = 'product', cartType = 'personal', variantId, comboId, batchId, preparationChoice } = req.body;
 
     console.log('🛒 [CART DEBUG] addToCart Request - VERIFY_CART_FIX_V2_ACTIVE:', {
       userId,
       userRole: req.user.role,
       isVerified: req.user.isVerified,
-      body: req.body
+      body: req.body,
+      preparationChoice // Log the customer's section choice
     });
 
     const isFastFood = type === 'fastfood';
@@ -612,7 +665,7 @@ const addToCart = async (req, res) => {
         if (variant) {
           price = Number(variant.discountPrice || variant.displayPrice || variant.basePrice || price);
           // Use the effective variant ID for the cart record
-          variantId = effectiveVariantId; 
+          variantId = effectiveVariantId;
         } else {
           console.warn(`⚠️ [CART DEBUG] Product variant ${effectiveVariantId} not found for product ${itemDetails.id}`);
         }
@@ -640,20 +693,24 @@ const addToCart = async (req, res) => {
 
     console.log('💰 [CART DEBUG] Calculated values:', { price, quantity: parsedQuantity, total, itemDeliveryFee, totalDeliveryFee, itemCommission });
 
+    const normalizedVariantId = normalizeNullableText(variantId);
+    const normalizedComboId = normalizeNullableText(comboId);
+    const normalizedBatchId = normalizeNullableInt(batchId);
+
     const query = { userId, cartType };
     if (isFastFood) {
       query.fastFoodId = parsedId;
       query.itemType = 'fastfood';
-      query.variantId = variantId || null;
-      query.comboId = comboId || null;
-      query.batchId = batchId || null;
+      query.variantId = buildNullableTextMatch(normalizedVariantId);
+      query.comboId = buildNullableTextMatch(normalizedComboId);
+      query.batchId = normalizedBatchId;
     } else if (isService) {
       query.serviceId = parsedId;
       query.itemType = 'service';
     } else {
       query.productId = parsedId;
-      query.itemType = 'product';
-      query.variantId = variantId || null;
+      query.itemType = buildProductItemTypeMatch();
+      query.variantId = buildNullableTextMatch(normalizedVariantId);
     }
 
     const existingCartItem = await Cart.findOne({ where: query });
@@ -663,11 +720,11 @@ const addToCart = async (req, res) => {
       // This ensures that clicking "Add to Cart" multiple times actually adds more items.
       const newQuantity = existingCartItem.quantity + parsedQuantity;
       const unitPrice = Number(existingCartItem.price);
-      
+
       // Recalculate totals and commissions
       const newTotal = unitPrice * newQuantity;
       const newItemCommission = calculateItemCommission(itemDetails, unitPrice, newQuantity);
-      
+
       // Delivery fee logic alignment: Fastfood is once per seller, others are per-item
       const unitDeliveryFee = Number(itemDetails.deliveryFee || 0);
       const newDeliveryFee = isFastFood ? unitDeliveryFee : unitDeliveryFee * newQuantity;
@@ -683,7 +740,7 @@ const addToCart = async (req, res) => {
 
       const cartData = await getCartDataInternal(userId, cartType);
 
-      return res.json({
+      return res.status(200).json({
         success: true,
         message: 'Quantity updated in cart',
         items: cartData.items,
@@ -701,9 +758,10 @@ const addToCart = async (req, res) => {
         itemCommission,
         cartType,
         itemType: isFastFood ? 'fastfood' : (isService ? 'service' : 'product'),
-        variantId: variantId || null,
-        comboId: comboId || null,
-        batchId: batchId || null
+        variantId: normalizedVariantId,
+        comboId: normalizedComboId,
+        batchId: normalizedBatchId,
+        preparationChoice: preparationChoice || null // Store customer's section choice
       };
 
       if (isFastFood) {
@@ -720,7 +778,7 @@ const addToCart = async (req, res) => {
 
       const cartData = await getCartDataInternal(userId, cartType);
 
-      return res.status(201).json({
+      return res.status(200).json({
         success: true,
         message: 'Item added to cart successfully',
         // Return full cart data to update frontend immediately
@@ -793,19 +851,18 @@ const updateCartItem = async (req, res) => {
     if (isFastFood) {
       query.fastFoodId = productId;
       query.itemType = 'fastfood';
-      query.variantId = variantId || null;
-      query.comboId = comboId || null;
-      query.batchId = batchId || null;
+      query.variantId = buildNullableTextMatch(variantId);
+      query.comboId = buildNullableTextMatch(comboId);
     } else if (isService) {
       query.serviceId = productId;
       query.itemType = 'service';
     } else {
       query.productId = productId;
-      query.itemType = 'product';
-      query.variantId = variantId || null;
+      query.itemType = buildProductItemTypeMatch();
+      query.variantId = buildNullableTextMatch(variantId);
     }
 
-    const { FastFood, Service } = require('../../../database/models.registry');
+    const { Cart, Product, FastFood, Service } = require('../../../database/models.registry');
 
     const cartItem = await Cart.findOne({
       where: query,
@@ -935,29 +992,76 @@ const removeFromCart = async (req, res) => {
   try {
     const userId = req.user.id;
     const { productId } = req.params; // logic id
-    const { type = 'product', cartType = 'personal', variantId, comboId, batchId } = req.query; // Pass type and cartType in query param for DELETE
+    const { type = 'product', cartType = 'personal', variantId, comboId, batchId, cartItemId } = req.query;
 
-    const isFastFood = type === 'fastfood';
-    const query = { userId, cartType };
+    const parsedCartItemId = normalizeNullableInt(cartItemId);
+    const parsedItemId = normalizeNullableInt(productId);
+    const normalizedType = String(type || 'product').toLowerCase().trim();
+    const isFastFood = normalizedType === 'fastfood';
 
-    if (isFastFood) {
-      query.fastFoodId = parseInt(productId);
-      query.itemType = 'fastfood';
-      query.variantId = variantId || null;
-      query.comboId = comboId || null;
-      query.batchId = batchId || null;
-    } else if (type === 'service') {
-      query.serviceId = parseInt(productId);
-      query.itemType = 'service';
-    } else {
-      query.productId = parseInt(productId);
-      query.itemType = 'product';
-      query.variantId = variantId || null;
+    let cartItem = null;
+
+    // Preferred: remove exact row by Cart primary key (scoped to authenticated user)
+    if (parsedCartItemId) {
+      cartItem = await Cart.findOne({
+        where: { id: parsedCartItemId, userId }
+      });
     }
 
-    const cartItem = await Cart.findOne({ where: query });
+    if (!cartItem && parsedItemId) {
+      const query = { userId, cartType };
+
+      if (isFastFood) {
+        query.fastFoodId = parsedItemId;
+        query.itemType = 'fastfood';
+        query.variantId = buildNullableTextMatch(variantId);
+        query.comboId = buildNullableTextMatch(comboId);
+        query.batchId = normalizeNullableInt(batchId);
+      } else if (normalizedType === 'service') {
+        query.serviceId = parsedItemId;
+        query.itemType = 'service';
+      } else {
+        query.productId = parsedItemId;
+        query.itemType = buildProductItemTypeMatch();
+        query.variantId = buildNullableTextMatch(variantId);
+      }
+
+      cartItem = await Cart.findOne({ where: query });
+
+      // Fallback: if a product row has a stale/synthetic variantId (e.g. '0-0') and is the only
+      // row for that product in the user's cart scope, remove that exact row instead of returning 404.
+      if (!cartItem && !isFastFood && normalizedType !== 'service') {
+        const sameProductItems = await Cart.findAll({
+          where: {
+            userId,
+            cartType,
+            productId: parsedItemId,
+            itemType: buildProductItemTypeMatch()
+          }
+        });
+        if (sameProductItems.length === 1) {
+          cartItem = sameProductItems[0];
+        }
+      }
+    }
 
     if (!cartItem) {
+      const existingRows = await Cart.findAll({
+        where: { userId },
+        attributes: ['id', 'productId', 'fastFoodId', 'serviceId', 'itemType', 'cartType', 'variantId', 'comboId', 'batchId']
+      });
+      console.warn('[removeFromCart] Item not found in cart:', {
+        userId,
+        productId,
+        type,
+        cartType,
+        variantId,
+        comboId,
+        batchId,
+        cartItemId,
+        existingCount: existingRows.length,
+        existing: existingRows.map((r) => r.toJSON())
+      });
       return res.status(404).json({
         success: false,
         message: 'Item not found in cart'
@@ -988,7 +1092,7 @@ const setFastFoodOrderBatch = async (req, res) => {
 
     if (batchId === null || batchId === '') {
       const { Cart } = require('../../../database/models.registry');
-      await Cart.update({ batchId: null }, { 
+      await Cart.update({ batchId: null }, {
         where: { userId, cartType, itemType: 'fastfood' }
       });
       return res.json({
@@ -1067,19 +1171,27 @@ const setFastFoodOrderBatch = async (req, res) => {
 };
 
 
-// Clear entire cart
+// Clear entire cart (optionally scoped to 'products' or 'fastfood')
 const clearCart = async (req, res) => {
   try {
     const userId = req.user.id;
-    const { cartType = 'personal' } = req.query;
+    const { cartType = 'personal', scope } = req.query;
 
-    await Cart.destroy({
-      where: { userId, cartType }
-    });
+    const where = { userId, cartType };
+    if (scope === 'fastfood') {
+      where.itemType = 'fastfood';
+    } else if (scope === 'products') {
+      where.itemType = {
+        [Op.or]: [{ [Op.ne]: 'fastfood' }, null]
+      };
+    }
+
+    const deletedCount = await Cart.destroy({ where });
 
     res.json({
       success: true,
-      message: 'Cart cleared successfully'
+      message: 'Cart cleared successfully',
+      deletedCount
     });
   } catch (error) {
     console.error('Error clearing cart:', error);

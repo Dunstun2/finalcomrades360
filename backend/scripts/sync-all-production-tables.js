@@ -21,13 +21,16 @@ async function syncAllProductionTables() {
     const existingTableNames = existingTables.map(t => Object.values(t)[0]);
     console.log(`📊 Found ${existingTableNames.length} existing tables\n`);
     
-    // Get all model names
-    const modelNames = Object.keys(models).filter(key => 
-      models[key] && 
-      typeof models[key] === 'object' && 
-      models[key].tableName &&
-      !['sequelize', 'Sequelize', 'Op'].includes(key)
-    );
+    // Get all model names (Sequelize v6 models are ES6 classes -> typeof === 'function')
+    const seenTables = new Set();
+    const modelNames = Object.keys(models).filter(key => {
+      const m = models[key];
+      if (!m || !['function', 'object'].includes(typeof m) || !m.tableName || !m.rawAttributes) return false;
+      if (['sequelize', 'Sequelize', 'Op'].includes(key)) return false;
+      if (seenTables.has(m.tableName)) return false;
+      seenTables.add(m.tableName);
+      return true;
+    });
     
     console.log(`📋 Found ${modelNames.length} models to sync\n`);
     console.log('='.repeat(80));
@@ -59,7 +62,7 @@ async function syncAllProductionTables() {
           syncResults.push({ table: tableName, status: 'created', changes: ['table created'] });
         } else {
           // Get current columns
-          const [currentColumns] = await sequelize.query(`DESCRIBE ${tableName}`);
+          const [currentColumns] = await sequelize.query(`DESCRIBE \`${tableName}\``);
           const currentColumnNames = currentColumns.map(c => c.Field);
           
           // Sync with alter to add missing columns
@@ -67,7 +70,7 @@ async function syncAllProductionTables() {
           await model.sync({ alter: true });
           
           // Check what changed
-          const [newColumns] = await sequelize.query(`DESCRIBE ${tableName}`);
+          const [newColumns] = await sequelize.query(`DESCRIBE \`${tableName}\``);
           const newColumnNames = newColumns.map(c => c.Field);
           
           const addedColumns = newColumnNames.filter(c => !currentColumnNames.includes(c));
@@ -153,7 +156,7 @@ async function syncAllProductionTables() {
     
     for (const tableName of criticalTables) {
       try {
-        const [rows] = await sequelize.query(`SELECT COUNT(*) as count FROM ${tableName}`);
+        const [rows] = await sequelize.query(`SELECT COUNT(*) as count FROM \`${tableName}\``);
         console.log(`  ✅ ${tableName}: ${rows[0].count} records`);
       } catch (err) {
         console.log(`  ❌ ${tableName}: ${err.message}`);

@@ -170,8 +170,8 @@ const getHomepageBatchData = async (req, res) => {
   const isMarketing = req.query.marketing === 'true';
 
   try {
-    // FORCE CACHE BUST FROM V8 -> V9
-    const cacheKey = `homepage:batch:v9:${isMarketing ? 'marketing' : 'standard'}`;
+    // FORCE CACHE BUST FROM V9 -> V10
+    const cacheKey = `homepage:batch:v10:${isMarketing ? 'marketing' : 'standard'}`;
     const ignoreCache = req.query.ignoreCache === 'true';
     const cachedData = ignoreCache ? null : await cacheService.get(cacheKey);
     if (cachedData) {
@@ -337,35 +337,79 @@ const getHomepageBatchData = async (req, res) => {
 
     const fetchFastFoodData = async () => {
       try {
-        const whereClause = { isActive: true, approved: true };
+        const whereClause = {
+          [Op.or]: [
+            { approved: true },
+            { status: { [Op.in]: ['approved', 'active'] } },
+            { reviewStatus: { [Op.in]: ['approved', 'active'] } }
+          ]
+        };
 
         if (isMarketing) {
           whereClause.marketingEnabled = true;
           whereClause.marketingCommission = { [Op.gt]: 1 };
-          // No isAvailable check
         } else {
-          whereClause.isAvailable = true;
+          // Match FastFoodSection browseAll=true visibility (show open and closed kitchens)
+          whereClause.isActive = true;
         }
 
-        const [items, totalCount] = await Promise.all([
+        const READY_PREP_TYPES = ['ready', 'ready_to_order', 'ready_food'];
+        const BOTH_PREP_TYPES = ['both', 'flexible'];
+
+        const [items, totalCount, readyCount, madeToOrderCount] = await Promise.all([
           FastFood.findAll({
             where: whereClause,
             attributes: [
-              'id', 'name', 'basePrice', 'displayPrice', 'mainImage', 'ratings',
-              'vendor', 'isFeatured', 'isActive', 'isAvailable',
+              'id', 'name', 'category', 'basePrice', 'displayPrice', 'mainImage', 'ratings',
+              'vendor', 'isFeatured', 'isBoosted', 'isActive', 'isAvailable',
+              'availabilityMode', 'availabilityDays', 'availableFrom', 'availableTo',
               'dietaryTags', 'kitchenVendor', 'vendorLocation', 'updatedAt',
               'discountPercentage', 'discountPrice', 'deliveryFee', 'marketingCommission', 'marketingCommissionType', 'marketingEnabled',
-              'categoryId', 'subcategoryId', 'status'
+              'categoryId', 'subcategoryId', 'status',
+              'preparationType', 'readyQuantity', 'preparationTimeMinutes'
+            ],
+            include: [
+              { model: User, as: 'vendorDetail', attributes: ['id', 'name', 'businessName', 'fastFoodDeliveryFee'] }
             ],
             order: [['createdAt', 'DESC']],
             limit: 48
           }),
-          FastFood.count({ where: whereClause })
+          FastFood.count({ where: whereClause }),
+          FastFood.count({
+            where: {
+              [Op.and]: [
+                whereClause,
+                {
+                  [Op.or]: [
+                    { preparationType: { [Op.in]: READY_PREP_TYPES } },
+                    { preparationType: { [Op.in]: BOTH_PREP_TYPES } },
+                    {
+                      preparationType: { [Op.notIn]: READY_PREP_TYPES },
+                      readyQuantity: { [Op.gt]: 0 }
+                    }
+                  ]
+                }
+              ]
+            }
+          }),
+          FastFood.count({
+            where: {
+              [Op.and]: [
+                whereClause,
+                {
+                  [Op.or]: [
+                    { preparationType: null },
+                    { preparationType: { [Op.notIn]: READY_PREP_TYPES } }
+                  ]
+                }
+              ]
+            }
+          })
         ]);
-        return { items, totalCount };
+        return { items, totalCount, readyCount, madeToOrderCount };
       } catch (err) {
         console.error('[HomepageBatch] FastFood query failed:', err.message);
-        return { items: [], totalCount: 0 };
+        return { items: [], totalCount: 0, readyCount: 0, madeToOrderCount: 0 };
       }
     };
 
@@ -459,7 +503,7 @@ const getHomepageBatchData = async (req, res) => {
             const rawLoc = p.bannerLocation;
             let locs = Array.isArray(rawLoc) ? rawLoc : [rawLoc];
             if (typeof rawLoc === 'string') {
-              try { const parsed = JSON.parse(rawLoc); if (Array.isArray(parsed)) locs = parsed; } catch {}
+              try { const parsed = JSON.parse(rawLoc); if (Array.isArray(parsed)) locs = parsed; } catch { }
             }
             const cleanLocs = locs.map(s => String(s || '').toLowerCase().trim()).filter(Boolean);
             return cleanLocs.length === 0 || cleanLocs.includes('homepage') || cleanLocs.includes('all');
@@ -490,13 +534,18 @@ const getHomepageBatchData = async (req, res) => {
           items = items.filter(matchesHomepage);
 
           const result = [];
-          for (const p of items) {
-            const populatedItems = await populatePromo(p);
-            const isFallback = p.isSystem || !!p.customImageUrl || !!p.videoUrl;
-            if (populatedItems.length > 0 || isFallback) {
-              result.push({ ...p.toJSON(), products: populatedItems });
-            }
-          }
+          // Run all populatePromo calls in parallel instead of serially (was N+1 sequential queries)
+          const populatedResults = await Promise.all(
+            items.map(async (p) => {
+              const populatedItems = await populatePromo(p);
+              const isFallback = p.isSystem || !!p.customImageUrl || !!p.videoUrl;
+              if (populatedItems.length > 0 || isFallback) {
+                return { ...p.toJSON(), products: populatedItems };
+              }
+              return null;
+            })
+          );
+          populatedResults.filter(Boolean).forEach(r => result.push(r));
 
           // Step 2: If no active promotions, fall back to isDefault banners
           // Default banners are not subject to date expiry — they show whenever no paid promos are active
@@ -521,13 +570,17 @@ const getHomepageBatchData = async (req, res) => {
               defaultItems = defaultItems.filter(matchesHomepage);
             }
 
-            for (const p of defaultItems) {
-              const populatedItems = await populatePromo(p);
-              const isFallback = p.isSystem || p.isDefault || !!p.customImageUrl || !!p.videoUrl;
-              if (populatedItems.length > 0 || isFallback) {
-                result.push({ ...p.toJSON(), products: populatedItems });
-              }
-            }
+            const defaultResults = await Promise.all(
+              defaultItems.map(async (p) => {
+                const populatedItems = await populatePromo(p);
+                const isFallback = p.isSystem || p.isDefault || !!p.customImageUrl || !!p.videoUrl;
+                if (populatedItems.length > 0 || isFallback) {
+                  return { ...p.toJSON(), products: populatedItems };
+                }
+                return null;
+              })
+            );
+            defaultResults.filter(Boolean).forEach(r => result.push(r));
           }
 
           return result;
@@ -634,6 +687,14 @@ const getHomepageBatchData = async (req, res) => {
     const fastFood = fastFoodRes.items.map(item => {
       try {
         const plain = item.get ? item.get({ plain: true }) : item;
+        // Prioritize admin-set seller profile fastFoodDeliveryFee
+        const vendorFee = plain.vendorDetail?.fastFoodDeliveryFee;
+        if (vendorFee !== null && vendorFee !== undefined) {
+          const numericVendorFee = Number(vendorFee);
+          if (Number.isFinite(numericVendorFee) && numericVendorFee >= 0) {
+            plain.deliveryFee = numericVendorFee;
+          }
+        }
         // Map FastFood prices for consistency
         plain.price = plain.discountPrice || plain.displayPrice || plain.basePrice || 0;
         plain.displayPrice = plain.displayPrice || plain.basePrice || 0;
@@ -668,7 +729,12 @@ const getHomepageBatchData = async (req, res) => {
       pagination: {
         totalProducts: productsRes.totalCount,
         totalServices: servicesRes.totalCount,
-        totalFastFood: fastFoodRes.totalCount
+        totalFastFood: fastFoodRes.totalCount,
+        fastFoodCounts: {
+          total: fastFoodRes.totalCount,
+          ready: fastFoodRes.readyCount || 0,
+          madeToOrder: fastFoodRes.madeToOrderCount || 0
+        }
       }
     };
 

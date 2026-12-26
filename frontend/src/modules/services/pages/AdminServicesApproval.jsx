@@ -30,15 +30,15 @@ const AdminServicesApproval = () => {
 
   const approveService = async (serviceId) => {
     setApproving(prev => ({ ...prev, [serviceId]: true }));
-    
+
     try {
       await serviceApi.approveService(serviceId);
       // Remove the approved service from the list
       setPendingServices(prev => prev.filter(service => service.id !== serviceId));
-      alert('Service approved successfully!');
+      showAlert('Service approved successfully!', 'success');
     } catch (error) {
       console.error('Error approving service:', error);
-      alert(error.response?.data?.error || 'Failed to approve service');
+      showAlert(error.response?.data?.error || 'Failed to approve service', 'error');
     } finally {
       setApproving(prev => ({ ...prev, [serviceId]: false }));
     }
@@ -46,15 +46,15 @@ const AdminServicesApproval = () => {
 
   const suspendService = async (serviceId) => {
     setApproving(prev => ({ ...prev, [serviceId]: true }));
-    
+
     try {
       await serviceApi.suspendService(serviceId, 'Requires modification');
       // Remove the suspended service from the pending list
       setPendingServices(prev => prev.filter(service => service.id !== serviceId));
-      alert('Service suspended successfully!');
+      showAlert('Service suspended successfully!', 'success');
     } catch (error) {
       console.error('Error suspending service:', error);
-      alert(error.response?.data?.error || 'Failed to suspend service');
+      showAlert(error.response?.data?.error || 'Failed to suspend service', 'error');
     } finally {
       setApproving(prev => ({ ...prev, [serviceId]: false }));
     }
@@ -127,7 +127,7 @@ const AdminServicesApproval = () => {
               <div className="flex items-start justify-between mb-4">
                 <div className="flex-1">
                   <h3 className="text-lg font-semibold text-gray-900 mb-2">{service.title}</h3>
-                  
+
                   {/* Service Details */}
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
                     <div>
@@ -190,7 +190,7 @@ const AdminServicesApproval = () => {
                   <FaEye className="mr-2" />
                   View Details
                 </button>
-                
+
                 <button
                   onClick={() => suspendService(service.id)}
                   disabled={approving[service.id]}
@@ -199,7 +199,7 @@ const AdminServicesApproval = () => {
                   <FaTimesCircle className="mr-2" />
                   {approving[service.id] ? 'Processing...' : 'Suspend'}
                 </button>
-                
+
                 <button
                   onClick={() => approveService(service.id)}
                   disabled={approving[service.id]}
@@ -213,6 +213,7 @@ const AdminServicesApproval = () => {
           ))}
         </div>
       )}
+      <AlertDialogComponent />
     </div>
   );
 };

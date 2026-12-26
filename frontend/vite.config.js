@@ -149,6 +149,11 @@ export default defineConfig(({ mode }) => ({
             return 'page-admin-subscriptions';
           }
 
+          // ── Vouchers (prepaid stored-value system) ────────────────────────
+          if (id.includes('/modules/vouchers/')) {
+            return 'page-vouchers';
+          }
+
           // ── Admin: remaining pages & tools ────────────────────────────────
           if (id.includes('/modules/admin/') || id.includes('/pages/dashboard/')) {
             return 'page-admin';

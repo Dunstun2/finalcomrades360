@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const {
     getAllFastFoods,
+    getFastFoodCounts,
     getFastFoodById,
     createFastFood,
     updateFastFood,
@@ -26,10 +27,14 @@ const uploadFastFood = uploadProductMedia.fields([
     { name: 'galleryImages', maxCount: 5 }
 ]);
 
+// Route for true database meal counts (All, Ready to Eat, Prepared on Order)
+router.get('/counts', optionalAuth, getFastFoodCounts);
+
 router.route('/')
     .get(optionalAuth, getAllFastFoods)
-    .post(protect, checkSellerProfile, uploadFastFood, compressUploadedImages, createFastFood); // Add protect/authorize if needed
+    .post(protect, checkSellerProfile, uploadFastFood, compressUploadedImages, createFastFood);
 
+// --- VENDOR ROUTES ---
 router.get('/vendor/me', protect, getVendorFastFoods);
 router.get('/vendor/:vendorId', protect, getVendorFastFoods);
 
@@ -37,15 +42,6 @@ router.get('/vendor/:vendorId', protect, getVendorFastFoods);
 router.get('/deleted', protect, getDeletedFastFoods);
 router.post('/restore/:id', protect, restoreFastFood);
 router.delete('/permanent/:id', protect, permanentlyDeleteFastFood);
-
-router.put('/:id/boost', protect, toggleFastFoodBoost);
-router.put('/:id/feature', protect, toggleFastFoodFeature);
-
-router.route('/:id')
-    .get(optionalAuth, getFastFoodById)
-    .put(protect, checkSellerProfile, uploadFastFood, compressUploadedImages, updateFastFood) // For full updates with files
-    .patch(protect, updateFastFood) // For simple field updates (bulk operations) - NO file upload middleware
-    .delete(protect, deleteFastFood); // Add protect/authorize if needed
 
 // --- REVIEWS ---
 const {
@@ -55,7 +51,6 @@ const {
     updateReviewStatus,
     deleteReview
 } = require('../controllers/review.controller');
-// const { protect, authorize } = require('../../../middleware/auth'); // Removed duplicate
 
 // Public: Get reviews for item
 router.get('/reviews/item/:fastFoodId', getPublicReviews);
@@ -72,14 +67,32 @@ router.delete('/reviews/admin/:id', protect, authorize('admin', 'superadmin'), d
 // --- PLATFORM CONFIG (HERO SETTINGS) ---
 const { getConfig, updateConfig } = require('../../platform/controllers/config.controller');
 
-// Public (or authenticated admins for non-public keys): Get Hero Config
+// Public: Get Hero Config
 router.get('/config/:key', optionalAuth, getConfig);
 
 // Admin/Super Admin: Update Config
 router.post('/config/:key', protect, authorize('admin', 'super_admin', 'superadmin'), updateConfig);
 
 
-// --- PICKUP POINTS ---
+// --- WORKER MANAGEMENT (must be before /:id wildcard) ---
+const workerController = require('../controllers/workerController');
+
+// Seller: Manage Workers
+router.post('/workers', protect, checkSellerProfile, workerController.createWorker);
+router.get('/workers', protect, checkSellerProfile, workerController.getSellerWorkers);
+router.get('/workers/all', protect, authorize('admin', 'super_admin', 'superadmin'), workerController.getSellerWorkers); // Admin: All workers
+router.put('/workers/:workerId', protect, checkSellerProfile, workerController.updateWorker);
+router.delete('/workers/:workerId', protect, checkSellerProfile, workerController.deleteWorker);
+
+// Worker: Dashboard & Orders
+router.get('/worker/dashboard', protect, workerController.getWorkerDashboard);
+router.get('/worker/orders', protect, workerController.getWorkerOrders);
+router.post('/worker/orders/:orderItemId/accept', protect, workerController.acceptOrder);
+router.post('/worker/orders/:orderItemId/packed', protect, workerController.markOrderPacked);
+router.patch('/worker/:fastFoodId/availability', protect, workerController.toggleFastFoodAvailability);
+
+
+// --- PICKUP POINTS (must be before /:id wildcard) ---
 const {
     getPickupPoints,
     getAdminPickupPoints,
@@ -96,6 +109,18 @@ router.get('/pickup-points/admin/all', protect, authorize('admin', 'superadmin')
 router.post('/pickup-points', protect, authorize('admin', 'superadmin'), createPickupPoint);
 router.put('/pickup-points/:id', protect, authorize('admin', 'superadmin'), updatePickupPoint);
 router.delete('/pickup-points/:id', protect, authorize('admin', 'superadmin'), deletePickupPoint);
+
+
+// --- ITEM-SPECIFIC ROUTES (/:id wildcard - must be LAST) ---
+router.put('/:id/boost', protect, toggleFastFoodBoost);
+router.put('/:id/feature', protect, toggleFastFoodFeature);
+router.get('/:fastFoodId/workers', protect, checkSellerProfile, workerController.getFastFoodWorkers);
+
+router.route('/:id')
+    .get(optionalAuth, getFastFoodById)
+    .put(protect, checkSellerProfile, uploadFastFood, compressUploadedImages, updateFastFood)
+    .patch(protect, updateFastFood)
+    .delete(protect, deleteFastFood);
 
 
 module.exports = router;

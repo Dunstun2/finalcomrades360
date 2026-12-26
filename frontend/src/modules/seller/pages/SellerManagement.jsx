@@ -222,13 +222,55 @@ export default function SellerManagement() {
                 <SellerProfileModal
                     seller={profileSeller}
                     onClose={() => setProfileSeller(null)}
+                    onUpdated={(updatedFee) => {
+                        setProfileSeller((prev) => prev ? { ...prev, fastFoodDeliveryFee: updatedFee } : prev);
+                        loadSellers();
+                    }}
                 />
             )}
         </div>
     );
 }
 
-function SellerProfileModal({ seller, onClose }) {
+function SellerProfileModal({ seller, onClose, onUpdated }) {
+    const [feeInput, setFeeInput] = useState(
+        seller?.fastFoodDeliveryFee !== null && seller?.fastFoodDeliveryFee !== undefined
+            ? String(seller.fastFoodDeliveryFee)
+            : ''
+    );
+    const [savingFee, setSavingFee] = useState(false);
+
+    useEffect(() => {
+        setFeeInput(
+            seller?.fastFoodDeliveryFee !== null && seller?.fastFoodDeliveryFee !== undefined
+                ? String(seller.fastFoodDeliveryFee)
+                : ''
+        );
+    }, [seller]);
+
+    const handleSaveDeliveryFee = async () => {
+        const trimmed = String(feeInput).trim();
+        const nextFee = trimmed === '' ? null : Number(trimmed);
+        if (nextFee !== null && (Number.isNaN(nextFee) || nextFee < 0)) {
+            toast.error('Please enter a valid non-negative delivery fee (or leave blank).');
+            return;
+        }
+        try {
+            setSavingFee(true);
+            await adminApi.updateUser(seller.id, { fastFoodDeliveryFee: nextFee });
+            toast.success(
+                nextFee === null
+                    ? 'Fast Food delivery fee cleared (falls back to default).'
+                    : `Fast Food delivery fee updated to KES ${nextFee.toLocaleString()}.`
+            );
+            if (onUpdated) onUpdated(nextFee);
+        } catch (err) {
+            toast.error(err.response?.data?.message || 'Failed to update seller delivery fee.');
+        } finally {
+            setSavingFee(false);
+        }
+    };
+
     return (
         <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/50 backdrop-blur-sm p-4">
             <div className="bg-white rounded-2xl shadow-2xl w-full max-w-2xl max-h-[90vh] overflow-y-auto animate-in fade-in slide-in-from-bottom-4 duration-300">
@@ -265,6 +307,44 @@ function SellerProfileModal({ seller, onClose }) {
                             <InfoRow label="Business Address" value={seller.businessAddress || 'N/A'} />
                             <InfoRow label="Location" value={`${seller.businessCounty || '--'}, ${seller.businessTown || '--'}`} />
                             <InfoRow label="ID Status" value={seller.nationalIdStatus} highlight />
+                            <InfoRow
+                                label="Fast Food Delivery Fee"
+                                value={
+                                    seller.fastFoodDeliveryFee !== null && seller.fastFoodDeliveryFee !== undefined
+                                        ? Number(seller.fastFoodDeliveryFee) === 0
+                                            ? 'Free Delivery (KES 0)'
+                                            : `KES ${Number(seller.fastFoodDeliveryFee).toLocaleString()}`
+                                        : 'Not set (uses default)'
+                                }
+                            />
+                        </div>
+                    </div>
+
+                    <div className="bg-orange-50/70 border border-orange-200 rounded-xl p-4 space-y-3">
+                        <div>
+                            <h4 className="text-sm font-bold text-gray-900">Fast Food Home Delivery Fee (Admin Only)</h4>
+                            <p className="text-xs text-gray-600 mt-0.5">
+                                Set once for this vendor. Automatically applies to all Fast Food items sold by {seller.businessName || seller.name}. Sellers cannot edit this fee.
+                            </p>
+                        </div>
+                        <div className="flex flex-col sm:flex-row gap-2">
+                            <input
+                                type="number"
+                                min="0"
+                                step="1"
+                                value={feeInput}
+                                onChange={(e) => setFeeInput(e.target.value)}
+                                placeholder="e.g. 50 (or 0 for free delivery)"
+                                className="flex-1 px-3 py-2 border border-orange-300 rounded-lg bg-white text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-orange-500"
+                            />
+                            <button
+                                type="button"
+                                onClick={handleSaveDeliveryFee}
+                                disabled={savingFee}
+                                className="px-4 py-2 bg-orange-600 text-white text-sm font-bold rounded-lg hover:bg-orange-700 disabled:opacity-50 transition-colors"
+                            >
+                                {savingFee ? 'Saving...' : 'Save Delivery Fee'}
+                            </button>
                         </div>
                     </div>
 

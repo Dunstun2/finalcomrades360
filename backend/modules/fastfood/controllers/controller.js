@@ -1,5 +1,15 @@
 const { FastFood, User, Category, Subcategory, Cart, DeletedFastFood, sequelize } = require('../../../database/models.registry');
-const { Subscription, Plan, PlanBenefit, Feature } = require('../../../database/models.registry');
+const { Subscription, Plan, Benefit, Feature } = require('../../../database/models.registry');
+const cacheService = require('../../../scripts/services/cacheService');
+
+const invalidateHomepageBatchCache = async () => {
+    try {
+        await cacheService.delPattern('homepage:*');
+    } catch (e) {
+        console.error('[FastFoodController] Cache invalidation failed:', e.message);
+    }
+};
+
 const { Op } = require('sequelize');
 const fs = require('fs');
 const path = require('path');
@@ -41,61 +51,206 @@ const normalizeDeliveryFee = (rawValue) => {
     return Number(parsed.toFixed(2));
 };
 
-const syncApprovedSellerDeliveryFee = async ({ vendorId, deliveryFee, sourceItemId = null }) => {
-    if (!vendorId || deliveryFee === null) {
+const syncApprovedSellerDeliveryFee = async ({ vendorId, deliveryFee, sourceItemId = null, fastFoodId = null }) => {
+    const targetId = fastFoodId || sourceItemId;
+    if (!targetId || deliveryFee === null) {
         return;
     }
 
     try {
-        // 1. Get IDs of approved fast foods for this vendor first
-        // This avoids the correlated subquery in the Cart update which is slow in MySQL/MariaDB
-        const approvedItems = await FastFood.findAll({
-            where: {
-                vendor: vendorId,
-                [Op.or]: [
-                    { approved: true },
-                    { reviewStatus: 'approved' },
-                    { hasBeenApproved: true }
-                ]
-            },
-            attributes: ['id'],
-            raw: true
-        });
-
-        const approvedIds = approvedItems.map(item => item.id);
-        if (approvedIds.length === 0) return;
-
-        // 2. Update FastFood delivery fees in one go
-        // Skip sourceItemId if provided (it was already updated by the caller)
-        const updateWhere = { id: { [Op.in]: approvedIds } };
-        if (sourceItemId) {
-            updateWhere.id = { [Op.in]: approvedIds.filter(id => id !== sourceItemId) };
-        }
-        
-        if (updateWhere.id[Op.in].length > 0) {
-            await FastFood.update({ deliveryFee }, { where: updateWhere });
-        }
-
-        // 3. Update Cart items using the pre-fetched IDs
-        // This is much faster than a subquery in MySQL and prevents long-running locks
+        // FastFood items have independent delivery fees (especially prepare-on-order vs ready-to-order).
+        // Only sync the delivery fee for this specific fast food item into active cart items.
         await Cart.update(
             { deliveryFee },
-            { 
-                where: { 
+            {
+                where: {
                     itemType: 'fastfood',
-                    fastFoodId: { [Op.in]: approvedIds }
-                } 
+                    fastFoodId: targetId
+                }
             }
         );
     } catch (error) {
-        console.error('[syncApprovedSellerDeliveryFee] Background sync failed:', error.message);
+        console.error('[syncApprovedSellerDeliveryFee] Cart fee update failed:', error.message);
+    }
+};
+
+const READY_PREP_TYPES = ['ready', 'ready_to_order', 'ready_food'];
+const BOTH_PREP_TYPES = ['both', 'flexible'];
+
+const getPrepFilterCondition = (preparationType) => {
+    const normPrep = String(preparationType || '').toLowerCase().trim();
+    if (normPrep === 'ready') {
+        return {
+            [Op.or]: [
+                { preparationType: { [Op.in]: READY_PREP_TYPES } },
+                { preparationType: { [Op.in]: BOTH_PREP_TYPES } },
+                {
+                    preparationType: { [Op.notIn]: READY_PREP_TYPES },
+                    readyQuantity: { [Op.gt]: 0 }
+                }
+            ]
+        };
+    }
+    if (normPrep === 'both') {
+        return {
+            [Op.or]: [
+                { preparationType: { [Op.in]: BOTH_PREP_TYPES } },
+                {
+                    preparationType: { [Op.notIn]: READY_PREP_TYPES },
+                    readyQuantity: { [Op.gt]: 0 }
+                }
+            ]
+        };
+    }
+    if (normPrep === 'made_to_order') {
+        return {
+            [Op.or]: [
+                { preparationType: null },
+                { preparationType: { [Op.notIn]: READY_PREP_TYPES } }
+            ]
+        };
+    }
+    return null;
+};
+
+// Helper to build standardized where clause for FastFood queries
+const buildFastFoodWhereClause = (query = {}, user = null) => {
+    const { category, subcategoryId, vendor, search, minPrice, maxPrice, isFeatured, includeInactive, preparationType } = query;
+
+    // Check if user is admin/superadmin with robust normalization
+    const userRole = String(user?.role || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+    const isSuperAdmin = userRole === 'superadmin';
+    const isPrivileged = userRole === 'admin' || isSuperAdmin;
+
+    // Check if explicit public view is requested
+    const isPublicView = query.view === 'public';
+    const isPublicBrowse = !isPrivileged || isPublicView;
+
+    // browseAll=true: show all approved items regardless of isAvailable (includes closed shops)
+    const isBrowseAll = query.browseAll === 'true';
+    const isMarketing = query.marketing === 'true';
+
+    const where = {};
+
+    if (isPublicBrowse) {
+        if (!isMarketing) {
+            where.isActive = true;
+        }
+
+        where[Op.or] = [
+            { approved: true },
+            { status: { [Op.in]: ['approved', 'active'] } },
+            { reviewStatus: { [Op.in]: ['approved', 'active'] } }
+        ];
+
+        if (!isMarketing && !isBrowseAll) {
+            where.isAvailable = true;
+        }
+    } else {
+        if (includeInactive === 'false') {
+            where.isActive = true;
+            where.isAvailable = true;
+        }
+    }
+
+    if (category && category !== 'all') where.category = category;
+    if (subcategoryId && subcategoryId !== 'all') where.subcategoryId = subcategoryId;
+    if (vendor) where.vendor = vendor;
+    if (isFeatured) where.isFeatured = isFeatured === 'true';
+    if (preparationType) {
+        const prepCondition = getPrepFilterCondition(preparationType);
+        if (prepCondition) {
+            where[Op.and] = [...(where[Op.and] || []), prepCondition];
+        }
+    }
+
+    if (isMarketing) {
+        where.marketingEnabled = true;
+        where.marketingCommission = { [Op.gt]: 1 };
+    }
+
+    if (search) {
+        const searchCondition = {
+            [Op.or]: [
+                { name: { [Op.like]: `%${search}%` } },
+                { shortDescription: { [Op.like]: `%${search}%` } }
+            ]
+        };
+
+        if (where[Op.or]) {
+            const existingOr = where[Op.or];
+            delete where[Op.or];
+            where[Op.and] = [
+                ...(where[Op.and] || []),
+                { [Op.or]: existingOr },
+                searchCondition
+            ];
+        } else {
+            where[Op.or] = searchCondition[Op.or];
+        }
+    }
+
+    if (minPrice || maxPrice) {
+        where.basePrice = {};
+        if (minPrice) where.basePrice[Op.gte] = minPrice;
+        if (maxPrice) where.basePrice[Op.lte] = maxPrice;
+    }
+
+    return where;
+};
+
+// Helper to calculate total, ready, and made-to-order meal counts directly from database
+const getFastFoodCountsHelper = async (baseWhere = {}) => {
+    const countsWhere = { ...baseWhere };
+    delete countsWhere.preparationType;
+
+    const [total, ready, madeToOrder] = await Promise.all([
+        FastFood.count({ where: countsWhere }),
+        FastFood.count({
+            where: {
+                [Op.and]: [
+                    countsWhere,
+                    getPrepFilterCondition('ready')
+                ]
+            }
+        }),
+        FastFood.count({
+            where: {
+                [Op.and]: [
+                    countsWhere,
+                    getPrepFilterCondition('made_to_order')
+                ]
+            }
+        })
+    ]);
+
+    return {
+        total,
+        ready,
+        madeToOrder
+    };
+};
+
+// @route   GET /api/fastfood/counts
+// @desc    Get true database meal counts (total, ready, made_to_order)
+exports.getFastFoodCounts = async (req, res) => {
+    try {
+        const whereClause = buildFastFoodWhereClause({ ...req.query, preparationType: undefined }, req.user);
+        const counts = await getFastFoodCountsHelper(whereClause);
+        res.status(200).json({
+            success: true,
+            counts
+        });
+    } catch (error) {
+        console.error('❌ [getFastFoodCounts] CRASH:', error);
+        res.status(500).json({ success: false, message: error.message });
     }
 };
 
 // Get all fast food items
 exports.getAllFastFoods = async (req, res) => {
     try {
-        const { category, subcategoryId, vendor, search, limit, page, minPrice, maxPrice, isFeatured, userLat, userLng, sortBy = 'createdAt', includeInactive, preparationType } = req.query;
+        const { limit, page, userLat, userLng, sortBy = 'createdAt' } = req.query;
 
         console.log(`🔍 [getAllFastFoods] Request: page=${page}, limit=${limit}, sortBy=${sortBy}`);
 
@@ -112,8 +267,11 @@ exports.getAllFastFoods = async (req, res) => {
             dbSortBy = 'createdAt';
         }
 
+        const whereClause = buildFastFoodWhereClause(req.query, req.user);
+        const countsWhereClause = buildFastFoodWhereClause({ ...req.query, preparationType: undefined }, req.user);
+
         const queryOptions = {
-            where: {},
+            where: whereClause,
             // Use provided sort unless it's 'distance', then fall back to createdAt for DB query
             order: [[dbSortBy === 'distance' ? 'createdAt' : dbSortBy, 'DESC']],
             // Include review status fields explicitly
@@ -122,98 +280,18 @@ exports.getAllFastFoods = async (req, res) => {
             }
         };
 
-        // Check if user is admin/superadmin with robust normalization
         const userRole = String(req.user?.role || '').toLowerCase().replace(/[^a-z0-9]/g, '');
         const isSuperAdmin = userRole === 'superadmin';
         const isPrivileged = userRole === 'admin' || isSuperAdmin;
-
-        // Check if explicit public view is requested
         const isPublicView = req.query.view === 'public';
         const isPublicBrowse = !isPrivileged || isPublicView;
-
-        // browseAll=true: show all approved items regardless of isAvailable (includes closed shops)
-        const isBrowseAll = req.query.browseAll === 'true';
-
-        // Strict filters for public-facing queries
-        // MODIFIED: If marketing=true is passed, allow viewing items regardless of isActive/isAvailable
-        // so marketers can pre-share approved items that may not be currently "open"
-        const isMarketing = req.query.marketing === 'true';
-
-        if (isPublicBrowse) {
-            // In marketing mode: skip isActive requirement (marketers can share approved-but-closed items)
-            if (!isMarketing) {
-                queryOptions.where.isActive = true;
-            }
-
-            // Allow items that are either approved via the boolean OR have status/reviewStatus 'approved'/'active'
-            queryOptions.where[Op.or] = [
-                { approved: true },
-                { status: { [Op.in]: ['approved', 'active'] } },
-                { reviewStatus: { [Op.in]: ['approved', 'active'] } }
-            ];
-
-            // browseAll mode: skip isAvailable filter so closed-shop items are visible
-            // Only enforce availability for regular shoppers (not marketers, not browseAll)
-            if (!isMarketing && !isBrowseAll) {
-                queryOptions.where.isAvailable = true;
-            }
-        } else {
-            // Admin can see all items, optionally filter inactive
-            if (includeInactive === 'false') {
-                queryOptions.where.isActive = true;
-                queryOptions.where.isAvailable = true;
-            }
-        }
-
-        if (category) queryOptions.where.category = category;
-        if (subcategoryId) queryOptions.where.subcategoryId = subcategoryId;
-        if (vendor) queryOptions.where.vendor = vendor;
-        if (isFeatured) queryOptions.where.isFeatured = isFeatured === 'true';
-        if (preparationType && ['ready', 'made_to_order'].includes(preparationType)) {
-            queryOptions.where.preparationType = preparationType;
-        }
-
-        // Fix: If in marketing mode, explicitly filter for marketing-enabled items
-        // This ensures the pagination returns relevant items, not just the newest items that might not have marketing enabled.
-        if (isMarketing) {
-            queryOptions.where.marketingEnabled = true;
-            // Also ensure we only fetch items with commission > 1 as requested
-            queryOptions.where.marketingCommission = { [Op.gt]: 1 };
-        }
-
-        if (search) {
-            const searchCondition = {
-                [Op.or]: [
-                    { name: { [Op.like]: `%${search}%` } },
-                    { shortDescription: { [Op.like]: `%${search}%` } }
-                ]
-            };
-
-            if (queryOptions.where[Op.or]) {
-                // If we already have an Op.or (for approval), we must wrap both in an Op.and
-                const existingOr = queryOptions.where[Op.or];
-                delete queryOptions.where[Op.or];
-                queryOptions.where[Op.and] = [
-                    { [Op.or]: existingOr },
-                    searchCondition
-                ];
-            } else {
-                queryOptions.where[Op.or] = searchCondition[Op.or];
-            }
-        }
-
-        if (minPrice || maxPrice) {
-            queryOptions.where.basePrice = {};
-            if (minPrice) queryOptions.where.basePrice[Op.gte] = minPrice;
-            if (maxPrice) queryOptions.where.basePrice[Op.lte] = maxPrice;
-        }
 
         // Include vendor details
         queryOptions.include = [
             {
                 model: User,
                 as: 'vendorDetail',
-                attributes: ['id', 'name', 'email', 'phone', 'businessName']
+                attributes: ['id', 'name', 'email', 'phone', 'businessName', 'fastFoodDeliveryFee']
             }
         ];
 
@@ -225,18 +303,21 @@ exports.getAllFastFoods = async (req, res) => {
         }
 
         console.log('🔍 [getAllFastFoods] Executing DB Query...');
-        const { count, rows: fastFoodsRaw } = await FastFood.findAndCountAll(queryOptions);
-        console.log(`✅ [getAllFastFoods] DB Success: Found ${count} items`);
+        const [counts, { count, rows: fastFoodsRaw }] = await Promise.all([
+            getFastFoodCountsHelper(countsWhereClause),
+            FastFood.findAndCountAll(queryOptions)
+        ]);
+        console.log(`✅ [getAllFastFoods] DB Success: Found ${count} items. True DB Counts:`, counts);
 
         // --- SMART SORTING & PAGINATION ---
         // For public views, we want to show OPEN kitchens first. 
         // Since "open" status is dynamic (time-based), we fetch all matching items, 
         // calculate status in memory, sort, and then paginate.
-        
+
         // Convert to plain objects and add distance + open status
         let fastFoods = fastFoodsRaw.map(item => {
             const plain = item.get({ plain: true });
-            
+
             // Add distance if coordinates provided
             if (userLat && userLng && plain.vendorLat && plain.vendorLng) {
                 plain.distance = calculateDistance(
@@ -251,7 +332,16 @@ exports.getAllFastFoods = async (req, res) => {
 
             // Add open status
             plain.isOpen = isFastFoodOpen(plain);
-            
+
+            // Prioritize admin-set seller profile delivery fee when configured
+            if (plain.vendorDetail?.fastFoodDeliveryFee !== null && plain.vendorDetail?.fastFoodDeliveryFee !== undefined) {
+                const vendorFee = normalizeDeliveryFee(plain.vendorDetail.fastFoodDeliveryFee);
+                if (vendorFee !== null) {
+                    plain.deliveryFee = vendorFee;
+                    plain.deliveryFeeType = vendorFee === 0 ? 'free' : 'flat';
+                }
+            }
+
             return plain;
         });
 
@@ -288,8 +378,12 @@ exports.getAllFastFoods = async (req, res) => {
         const requestedLimit = limit ? parseInt(limit) : null;
         const requestedPage = page ? parseInt(page) : 1;
 
+        const requestedOffset = req.query.offset !== undefined && req.query.offset !== ''
+            ? Math.max(0, parseInt(req.query.offset, 10) || 0)
+            : null;
+
         if (requestedLimit) {
-            const start = (requestedPage - 1) * requestedLimit;
+            const start = requestedOffset !== null ? requestedOffset : (requestedPage - 1) * requestedLimit;
             const end = start + requestedLimit;
             paginatedData = fastFoods.slice(start, end);
         }
@@ -304,6 +398,7 @@ exports.getAllFastFoods = async (req, res) => {
             totalCount: totalCount,
             totalPages: totalPages,
             currentPage: requestedPage,
+            counts: counts,
             data: paginatedData
         });
     } catch (error) {
@@ -320,7 +415,7 @@ exports.getFastFoodById = async (req, res) => {
                 {
                     model: User,
                     as: 'vendorDetail',
-                    attributes: ['id', 'name', 'email', 'phone', 'businessName']
+                    attributes: ['id', 'name', 'email', 'phone', 'businessName', 'fastFoodDeliveryFee']
                 }
             ]
         });
@@ -333,14 +428,14 @@ exports.getFastFoodById = async (req, res) => {
         const userRole = String(req.user?.role || '').toLowerCase().replace(/[^a-z0-9]/g, '');
         const isSuperAdmin = userRole === 'superadmin';
         const isPrivileged = userRole === 'admin' || isSuperAdmin;
-        
+
         // Fix: Robust type comparison and remove non-existent sellerId field
         const isOwner = req.user && String(req.user.id) === String(fastFood.vendor);
 
         // Fix: Align visibility logic with getAllFastFoods (allow status='active' or reviewStatus='approved'/'active')
         const isLive = (
-            fastFood.approved || 
-            ['approved', 'active'].includes(fastFood.status) || 
+            fastFood.approved ||
+            ['approved', 'active'].includes(fastFood.status) ||
             ['approved', 'active'].includes(fastFood.reviewStatus)
         ) && fastFood.isActive && fastFood.isAvailable;
 
@@ -351,7 +446,16 @@ exports.getFastFoodById = async (req, res) => {
             return res.status(404).json({ success: false, message: 'Fast food item not found or not currently active' });
         }
 
-        res.status(200).json({ success: true, data: fastFood });
+        const plainFastFood = fastFood.get ? fastFood.get({ plain: true }) : fastFood;
+        if (plainFastFood.vendorDetail?.fastFoodDeliveryFee !== null && plainFastFood.vendorDetail?.fastFoodDeliveryFee !== undefined) {
+            const vendorFee = normalizeDeliveryFee(plainFastFood.vendorDetail.fastFoodDeliveryFee);
+            if (vendorFee !== null) {
+                plainFastFood.deliveryFee = vendorFee;
+                plainFastFood.deliveryFeeType = vendorFee === 0 ? 'free' : 'flat';
+            }
+        }
+
+        res.status(200).json({ success: true, data: plainFastFood });
     } catch (error) {
         res.status(500).json({ success: false, message: error.message });
     }
@@ -378,13 +482,25 @@ exports.createFastFood = async (req, res, next) => {
             }
         });
 
-        if (createData.preparationType && ['ready', 'made_to_order'].includes(createData.preparationType)) {
-            // Valid
+        const normalizedCreatePrep = String(createData.preparationType || '').toLowerCase().trim();
+        if (normalizedCreatePrep === 'ready' || normalizedCreatePrep === 'ready_to_order' || normalizedCreatePrep === 'ready_food') {
+            createData.preparationType = 'ready';
+        } else if (normalizedCreatePrep === 'both' || normalizedCreatePrep === 'flexible') {
+            createData.preparationType = 'both';
+            if (createData.readyQuantity === null || createData.readyQuantity === undefined || Number(createData.readyQuantity) <= 0) {
+                createData.readyQuantity = 5;
+            }
         } else {
             createData.preparationType = 'made_to_order';
+            if (createData.readyQuantity === '' || createData.readyQuantity === undefined) {
+                createData.readyQuantity = null;
+            }
         }
         if (createData.preparationType === 'ready' && (createData.preparationTimeMinutes === null || createData.preparationTimeMinutes === undefined || createData.preparationTimeMinutes === '')) {
             createData.preparationTimeMinutes = 5;
+        }
+        if (createData.preparationType === 'both' && (createData.preparationTimeMinutes === null || createData.preparationTimeMinutes === undefined || createData.preparationTimeMinutes === '')) {
+            createData.preparationTimeMinutes = 20;
         }
 
         // Ensure subcategoryId is an integer or null
@@ -507,12 +623,23 @@ exports.createFastFood = async (req, res, next) => {
                     });
                 }
 
+                // Prefer admin-configured seller profile delivery fee when present
+                const targetVendorId = createData.vendor || req.user.id;
+                const feeVendorProfile = await User.findByPk(targetVendorId, {
+                    attributes: ['id', 'fastFoodDeliveryFee']
+                });
+                const sellerProfileFee = normalizeDeliveryFee(feeVendorProfile?.fastFoodDeliveryFee);
+                if (sellerProfileFee !== null) {
+                    createData.deliveryFee = sellerProfileFee;
+                    createData.deliveryFeeType = sellerProfileFee === 0 ? 'free' : 'flat';
+                }
+
                 // VALIDATION: deliveryFee must be set before approval
                 // null = not set, 0 = free delivery, >0 = fee amount
                 if (createData.deliveryFee === undefined || createData.deliveryFee === null || createData.deliveryFee === '') {
                     return res.status(400).json({
                         success: false,
-                        message: 'Delivery Fee is required before approval. Set to 0 for free delivery or specify the fee amount.'
+                        message: 'Delivery Fee is required before approval. Set Fast Food Delivery Fee on the seller profile or specify the fee amount.'
                     });
                 }
 
@@ -541,7 +668,17 @@ exports.createFastFood = async (req, res, next) => {
                 createData.vendor = req.user.id;
             }
         } else {
-            // Regular Sellers / Vendors
+            // Regular Sellers / Vendors cannot set deliveryFee directly; inherit admin-assigned seller fee if set
+            delete createData.deliveryFee;
+            delete createData.deliveryFeeType;
+            const sellerProfile = await User.findByPk(req.user.id, {
+                attributes: ['id', 'fastFoodDeliveryFee']
+            });
+            const sellerProfileFee = normalizeDeliveryFee(sellerProfile?.fastFoodDeliveryFee);
+            if (sellerProfileFee !== null) {
+                createData.deliveryFee = sellerProfileFee;
+                createData.deliveryFeeType = sellerProfileFee === 0 ? 'free' : 'flat';
+            }
             createData.approved = false;
             createData.reviewStatus = 'pending';
             createData.status = 'pending'; // SYNC: Set status to pending
@@ -554,76 +691,76 @@ exports.createFastFood = async (req, res, next) => {
 
         // --- Subscription Limit Check: max_products (applies to meals too) ---
         if (!isPrivileged && !isDraft) {
-          try {
-            const vendorId = createData.vendor;
-            const activeSubs = await Subscription.findAll({
-              where: { userId: vendorId, status: ['Active', 'Trial'] },
-              include: [{ model: Plan, as: 'plan', include: [{ model: PlanBenefit, as: 'benefits', include: [{ model: Feature, as: 'feature' }] }] }]
-            });
-
-            let maxProductsLimit = null;
-            for (const sub of activeSubs) {
-              if (sub.plan?.type !== 'seller') continue;
-              const maxProdBenefit = (sub.plan.benefits || []).find(b => b.feature?.code === 'max_products');
-              if (maxProdBenefit) {
-                const limitVal = maxProdBenefit.value?.limit;
-                if (limitVal && limitVal > 0) {
-                  maxProductsLimit = Math.max(maxProductsLimit || 0, limitVal);
-                }
-              }
-            }
-
-            if (maxProductsLimit !== null) {
-              const currentCount = await FastFood.count({ where: { vendor: vendorId, reviewStatus: { [Op.ne]: 'deleted' } } });
-              if (currentCount >= maxProductsLimit) {
-                return res.status(403).json({
-                  success: false,
-                  code: 'PRODUCT_LIMIT_REACHED',
-                  message: `Your subscription plan allows a maximum of ${maxProductsLimit} items. You currently have ${currentCount}. Please upgrade your plan.`
+            try {
+                const vendorId = createData.vendor;
+                const activeSubs = await Subscription.findAll({
+                    where: { userId: vendorId, status: ['Active', 'Trial'] },
+                    include: [{ model: Plan, as: 'plan', include: [{ model: Benefit, as: 'benefits', include: [{ model: Feature, as: 'feature' }] }] }]
                 });
-              }
-            }
-            // --- Subscription Limit Check: max_categories ---
-            let maxCategoriesLimit = null;
-            for (const sub of activeSubs) {
-              if (sub.plan?.type !== 'seller') continue;
-              const maxCatBenefit = (sub.plan.benefits || []).find(b => b.feature?.code === 'max_categories');
-              if (maxCatBenefit) {
-                const limitVal = maxCatBenefit.value?.limit;
-                if (limitVal && limitVal > 0) {
-                  maxCategoriesLimit = Math.max(maxCategoriesLimit || 0, limitVal);
+
+                let maxProductsLimit = null;
+                for (const sub of activeSubs) {
+                    if (sub.plan?.type !== 'seller') continue;
+                    const maxProdBenefit = (sub.plan.benefits || []).find(b => b.feature?.code === 'max_products');
+                    if (maxProdBenefit) {
+                        const limitVal = maxProdBenefit.value?.limit;
+                        if (limitVal && limitVal > 0) {
+                            maxProductsLimit = Math.max(maxProductsLimit || 0, limitVal);
+                        }
+                    }
                 }
-              }
+
+                if (maxProductsLimit !== null) {
+                    const currentCount = await FastFood.count({ where: { vendor: vendorId, reviewStatus: { [Op.ne]: 'deleted' } } });
+                    if (currentCount >= maxProductsLimit) {
+                        return res.status(403).json({
+                            success: false,
+                            code: 'PRODUCT_LIMIT_REACHED',
+                            message: `Your subscription plan allows a maximum of ${maxProductsLimit} items. You currently have ${currentCount}. Please upgrade your plan.`
+                        });
+                    }
+                }
+                // --- Subscription Limit Check: max_categories ---
+                let maxCategoriesLimit = null;
+                for (const sub of activeSubs) {
+                    if (sub.plan?.type !== 'seller') continue;
+                    const maxCatBenefit = (sub.plan.benefits || []).find(b => b.feature?.code === 'max_categories');
+                    if (maxCatBenefit) {
+                        const limitVal = maxCatBenefit.value?.limit;
+                        if (limitVal && limitVal > 0) {
+                            maxCategoriesLimit = Math.max(maxCategoriesLimit || 0, limitVal);
+                        }
+                    }
+                }
+
+                if (maxCategoriesLimit !== null && createData.categoryId) {
+                    const distinctCats = await Product.findAll({
+                        where: { sellerId: vendorId, status: { [Op.ne]: 'deleted' } },
+                        attributes: [[sequelize.fn('DISTINCT', sequelize.col('categoryId')), 'categoryId']],
+                        raw: true
+                    });
+                    const distinctFoodCats = await FastFood.findAll({
+                        where: { vendor: vendorId, reviewStatus: { [Op.ne]: 'deleted' } },
+                        attributes: [[sequelize.fn('DISTINCT', sequelize.col('categoryId')), 'categoryId']],
+                        raw: true
+                    });
+
+                    const activeCategories = new Set([
+                        ...distinctCats.map(c => c.categoryId),
+                        ...distinctFoodCats.map(c => c.categoryId)
+                    ].filter(Boolean));
+
+                    if (!activeCategories.has(Number(createData.categoryId)) && activeCategories.size >= maxCategoriesLimit) {
+                        return res.status(403).json({
+                            success: false,
+                            code: 'CATEGORY_LIMIT_REACHED',
+                            message: `Your subscription plan allows a maximum of ${maxCategoriesLimit} categories. You are already listing items in ${activeCategories.size} categories. Please upgrade your plan.`
+                        });
+                    }
+                }
+            } catch (limitCheckErr) {
+                console.warn('[createFastFood] Subscription limit checks failed (non-blocking):', limitCheckErr.message);
             }
-
-            if (maxCategoriesLimit !== null && createData.categoryId) {
-              const distinctCats = await Product.findAll({
-                where: { sellerId: vendorId, status: { [Op.ne]: 'deleted' } },
-                attributes: [[sequelize.fn('DISTINCT', sequelize.col('categoryId')), 'categoryId']],
-                raw: true
-              });
-              const distinctFoodCats = await FastFood.findAll({
-                where: { vendor: vendorId, reviewStatus: { [Op.ne]: 'deleted' } },
-                attributes: [[sequelize.fn('DISTINCT', sequelize.col('categoryId')), 'categoryId']],
-                raw: true
-              });
-
-              const activeCategories = new Set([
-                ...distinctCats.map(c => c.categoryId),
-                ...distinctFoodCats.map(c => c.categoryId)
-              ].filter(Boolean));
-
-              if (!activeCategories.has(Number(createData.categoryId)) && activeCategories.size >= maxCategoriesLimit) {
-                return res.status(403).json({
-                  success: false,
-                  code: 'CATEGORY_LIMIT_REACHED',
-                  message: `Your subscription plan allows a maximum of ${maxCategoriesLimit} categories. You are already listing items in ${activeCategories.size} categories. Please upgrade your plan.`
-                });
-              }
-            }
-          } catch (limitCheckErr) {
-            console.warn('[createFastFood] Subscription limit checks failed (non-blocking):', limitCheckErr.message);
-          }
         }
 
         // Price Standardization Logic
@@ -670,10 +807,14 @@ exports.createFastFood = async (req, res, next) => {
 
         const newItem = await FastFood.create(createData);
 
-        // Respond immediately — don't block on delivery-fee sync or cache
+        if (newItem.approved || newItem.reviewStatus === 'approved') {
+            await invalidateHomepageBatchCache();
+        }
+
+        // Respond after cache bust so realtime listeners fetch fresh data immediately
         res.status(201).json({ success: true, data: newItem });
 
-        // Background: sync delivery fee across all vendor items + bust cache
+        // Background: sync delivery fee across all vendor items
         if (newItem.approved || newItem.reviewStatus === 'approved') {
             setImmediate(async () => {
                 try {
@@ -681,16 +822,10 @@ exports.createFastFood = async (req, res, next) => {
                     await syncApprovedSellerDeliveryFee({
                         vendorId: newItem.vendor,
                         deliveryFee: canonicalDeliveryFee,
-                        sourceItemId: newItem.id
+                        fastFoodId: newItem.id
                     });
                 } catch (e) {
                     console.error('[createFastFood] Background delivery-fee sync failed:', e.message);
-                }
-                try {
-                    const cacheService = require('../../../scripts/services/cacheService');
-                    await cacheService.delPattern('homepage:*');
-                } catch (e) {
-                    console.error('[createFastFood] Background cache invalidation failed:', e.message);
                 }
             });
         }
@@ -703,19 +838,21 @@ exports.createFastFood = async (req, res, next) => {
 exports.updateFastFood = async (req, res, next) => {
     try {
         console.log(`[updateFastFood] Starting update for item ID: ${req.params.id} by user: ${req.user.id}`);
-        
+
         // Prepare update data early to avoid TDZ (Temporal Dead Zone) in production
         const updateData = { ...req.body };
-        
+
         const fastFood = await FastFood.findByPk(req.params.id);
         if (!fastFood) {
             return res.status(404).json({ success: false, message: 'Fast food item not found' });
         }
 
-        // Check ownership or privileged role
-        const userRole = String(req.user?.role || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-        const isSuperAdmin = userRole === 'superadmin';
-        const isPrivileged = userRole === 'admin' || isSuperAdmin;
+        // Check ownership or privileged role (check both role and roles array)
+        const normalizeRole = (r) => String(r || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+        const userRole = normalizeRole(req.user?.role || '');
+        const userRoles = Array.isArray(req.user?.roles) ? req.user.roles.map(normalizeRole) : [userRole];
+        const isSuperAdmin = userRole === 'superadmin' || userRoles.includes('superadmin');
+        const isPrivileged = userRole === 'admin' || userRoles.includes('admin') || isSuperAdmin;
         if (!isPrivileged && fastFood.vendor !== req.user.id) {
             return res.status(403).json({ success: false, message: 'Not authorized to update this item' });
         }
@@ -726,9 +863,19 @@ exports.updateFastFood = async (req, res, next) => {
         // CRITICAL: Protect vendor ownership
         if (updateData.vendorId || updateData.vendor) {
             if (isPrivileged) {
-                console.log(`👤 [updateFastFood] Admin modifying vendor (current: ${fastFood.vendor}, new: ${updateData.vendor || updateData.vendorId})`);
-                if (updateData.vendorId) updateData.vendor = parseInt(updateData.vendorId, 10);
-                if (updateData.vendor) updateData.vendor = parseInt(updateData.vendor, 10);
+                const targetVendor = parseInt(updateData.vendorId || updateData.vendor, 10);
+                if (targetVendor && targetVendor !== fastFood.vendor) {
+                    // Prevent accidental overwriting of seller's food item by admin's user ID during general edits
+                    if (targetVendor === req.user.id && !req.body.reassignVendor) {
+                        console.log(`ℹ️ [updateFastFood] Preserving original vendor ${fastFood.vendor} (ignoring default fallback to admin ID ${req.user.id})`);
+                        updateData.vendor = fastFood.vendor;
+                    } else {
+                        console.log(`👤 [updateFastFood] Admin modifying vendor (current: ${fastFood.vendor}, new: ${targetVendor})`);
+                        updateData.vendor = targetVendor;
+                    }
+                } else if (targetVendor) {
+                    updateData.vendor = targetVendor;
+                }
             } else {
                 console.warn(`⚠️ [updateFastFood] Unauthorized attempt to modify vendor detected! Ignoring.`);
                 delete updateData.vendorId;
@@ -742,15 +889,43 @@ exports.updateFastFood = async (req, res, next) => {
 
         // Parse numeric fields properly
         ['basePrice', 'displayPrice', 'discountPrice', 'discountPercentage', 'preparationTimeMinutes', 'deliveryTimeEstimateMinutes', 'minOrderQty', 'maxOrderQty', 'marketingCommission', 'marketingDuration', 'vendorLat', 'vendorLng', 'dailyLimit', 'readyQuantity'].forEach(field => {
-            if (updateData[field] !== undefined && updateData[field] !== '') {
-                updateData[field] = (field === 'discountPrice' || field === 'displayPrice') ? Math.round(parseFloat(updateData[field])) : parseFloat(updateData[field]);
-            } else if (updateData[field] === '') {
+            if (updateData[field] !== undefined && updateData[field] !== '' && updateData[field] !== null) {
+                const parsed = (field === 'discountPrice' || field === 'displayPrice') ? Math.round(parseFloat(updateData[field])) : parseFloat(updateData[field]);
+                updateData[field] = Number.isNaN(parsed) ? null : parsed;
+            } else if (updateData[field] === '' || updateData[field] === null) {
                 updateData[field] = null;
             }
         });
 
-        if (updateData.preparationType && ['ready', 'made_to_order'].includes(updateData.preparationType)) {
-            // Valid
+        if (updateData.preparationType !== undefined) {
+            const normalizedPrep = String(updateData.preparationType || '').toLowerCase().trim();
+            if (normalizedPrep === 'ready' || normalizedPrep === 'ready_to_order' || normalizedPrep === 'ready_food') {
+                updateData.preparationType = 'ready';
+            } else if (normalizedPrep === 'both' || normalizedPrep === 'flexible') {
+                updateData.preparationType = 'both';
+                const hasIncomingQty = updateData.readyQuantity !== undefined && updateData.readyQuantity !== null && Number(updateData.readyQuantity) > 0;
+                const hasExistingQty = Number(fastFood.readyQuantity || 0) > 0;
+                if (!hasIncomingQty && !hasExistingQty) {
+                    updateData.readyQuantity = 5;
+                } else if (!hasIncomingQty && hasExistingQty && updateData.readyQuantity === undefined) {
+                    updateData.readyQuantity = fastFood.readyQuantity;
+                }
+            } else if (normalizedPrep === 'made_to_order' || normalizedPrep === 'cook_on_order' || normalizedPrep === 'prepare_on_order') {
+                updateData.preparationType = 'made_to_order';
+                if (updateData.readyQuantity === undefined) {
+                    updateData.readyQuantity = null;
+                }
+            } else {
+                delete updateData.preparationType;
+            }
+        }
+
+        if (updateData.preparationTimeMinutes === null || ((updateData.preparationType === 'ready' || updateData.preparationType === 'both') && updateData.preparationTimeMinutes === undefined && !fastFood.preparationTimeMinutes)) {
+            updateData.preparationTimeMinutes = fastFood.preparationTimeMinutes || (updateData.preparationType === 'ready' ? 5 : 20);
+        }
+
+        if (updateData.marketingDuration !== undefined && (!updateData.marketingDuration || Number(updateData.marketingDuration) < 1)) {
+            updateData.marketingDuration = fastFood.marketingDuration && fastFood.marketingDuration >= 1 ? fastFood.marketingDuration : 30;
         }
 
         // Ensure subcategoryId is an integer or null
@@ -852,18 +1027,41 @@ exports.updateFastFood = async (req, res, next) => {
         // Status & Approval Workflow logic for update
         const isDraft = ['1', 'true', true].includes((req.body.draft ?? '').toString().toLowerCase());
 
+        if (!isPrivileged) {
+            // Sellers cannot set or alter fast food delivery fee (admin-only on seller profile)
+            delete updateData.deliveryFee;
+            delete updateData.deliveryFeeType;
+        }
+
         if (isPrivileged) {
             if (!isDraft) {
                 // VALIDATION: displayPrice must be set before approval (only if we are approving or it is already approved)
                 // We only run this validation if the item is GOING TO BE approved or IS approved.
                 const newApprovalStatus = updateData.approved !== undefined ? updateData.approved : fastFood.approved;
 
-                if (newApprovalStatus === true) {
+                // Only run full approval location/pricing validation if approving for the first time or if pricing/location actually changed
+                const isFirstTimeApproval = updateData.approved === true && fastFood.approved !== true;
+                const priceChangedForValidation = (
+                    (updateData.basePrice !== undefined && !Number.isNaN(parseFloat(updateData.basePrice)) && parseFloat(updateData.basePrice) !== parseFloat(fastFood.basePrice)) ||
+                    (updateData.displayPrice !== undefined && !Number.isNaN(parseFloat(updateData.displayPrice)) && parseFloat(updateData.displayPrice) !== parseFloat(fastFood.displayPrice || 0))
+                );
+                const locationChangedForValidation = (
+                    updateData.vendorLocation !== undefined && String(updateData.vendorLocation || '').trim() !== String(fastFood.vendorLocation || '').trim()
+                );
+                const isModifyingPricingOrLocation = priceChangedForValidation || locationChangedForValidation;
+
+                if (newApprovalStatus === true && (isFirstTimeApproval || isModifyingPricingOrLocation)) {
                     const finalDisplayPriceForValidation = updateData.displayPrice !== undefined ? parseFloat(updateData.displayPrice) : parseFloat(fastFood.displayPrice || 0);
                     const finalBasePriceForValidation = updateData.basePrice !== undefined ? parseFloat(updateData.basePrice) : parseFloat(fastFood.basePrice || 0);
-                    const finalDeliveryFeeForValidation = updateData.deliveryFee !== undefined
-                        ? normalizeDeliveryFee(updateData.deliveryFee)
-                        : normalizeDeliveryFee(fastFood.deliveryFee);
+                    const feeVendorProfile = await User.findByPk(fastFood.vendor, {
+                        attributes: ['id', 'fastFoodDeliveryFee']
+                    });
+                    const sellerProfileFee = normalizeDeliveryFee(feeVendorProfile?.fastFoodDeliveryFee);
+                    const finalDeliveryFeeForValidation = sellerProfileFee !== null
+                        ? sellerProfileFee
+                        : (updateData.deliveryFee !== undefined
+                            ? normalizeDeliveryFee(updateData.deliveryFee)
+                            : normalizeDeliveryFee(fastFood.deliveryFee));
 
                     if (!finalDisplayPriceForValidation || finalDisplayPriceForValidation <= 0) {
                         return res.status(400).json({
@@ -908,6 +1106,9 @@ exports.updateFastFood = async (req, res, next) => {
                     }
 
                     updateData.deliveryFee = finalDeliveryFeeForValidation;
+                    if (finalDeliveryFeeForValidation !== null) {
+                        updateData.deliveryFeeType = finalDeliveryFeeForValidation === 0 ? 'free' : 'flat';
+                    }
                 }
 
                 // CONDITIONAL APPROVAL: Only update these if explicitly provided in the request
@@ -952,16 +1153,24 @@ exports.updateFastFood = async (req, res, next) => {
         }
 
         // Apply wasAlreadyLive check to protect approved items from demotion
-        const wasAlreadyLive = fastFood.approved === true && 
-                               (fastFood.status === 'approved' || fastFood.status === 'active') && 
-                               fastFood.reviewStatus === 'approved';
+        const wasAlreadyLive = fastFood.approved === true &&
+            (fastFood.status === 'approved' || fastFood.status === 'active') &&
+            fastFood.reviewStatus === 'approved';
 
         // Check if any price or discount field has actually changed compared to the database values
+        const numChanged = (nextVal, prevVal) => {
+            if (nextVal === undefined || nextVal === null || nextVal === '') return false;
+            const nNext = parseFloat(nextVal);
+            const nPrev = parseFloat(prevVal);
+            if (Number.isNaN(nNext)) return false;
+            if (Number.isNaN(nPrev)) return true;
+            return nNext !== nPrev;
+        };
         const hasPriceChanged = (
-            (updateData.basePrice !== undefined && parseFloat(updateData.basePrice) !== parseFloat(fastFood.basePrice)) ||
-            (updateData.displayPrice !== undefined && parseFloat(updateData.displayPrice) !== parseFloat(fastFood.displayPrice)) ||
-            (updateData.discountPercentage !== undefined && parseInt(updateData.discountPercentage, 10) !== parseInt(fastFood.discountPercentage, 10)) ||
-            (updateData.discountPrice !== undefined && parseFloat(updateData.discountPrice) !== parseFloat(fastFood.discountPrice))
+            numChanged(updateData.basePrice, fastFood.basePrice) ||
+            numChanged(updateData.displayPrice, fastFood.displayPrice) ||
+            numChanged(updateData.discountPercentage, fastFood.discountPercentage) ||
+            numChanged(updateData.discountPrice, fastFood.discountPrice)
         );
 
         if (isDraft) {
@@ -1053,7 +1262,7 @@ exports.updateFastFood = async (req, res, next) => {
             // ...
             const fieldsToTrack = [
                 'name', 'shortDescription', 'description', 'category', 'subcategoryId',
-                'basePrice', 'displayPrice', 'preparationTimeMinutes', 'ingredients', 'tags',
+                'basePrice', 'displayPrice', 'preparationType', 'readyQuantity', 'preparationTimeMinutes', 'ingredients', 'tags',
                 'deliveryTimeEstimateMinutes', 'deliveryFee', 'deliveryFeeType', 'deliveryAreaLimits', 'deliveryCoverageZones',
                 'vendorLocation', 'vendorLat', 'vendorLng', 'kitchenVendor',
                 'isActive', 'isAvailable', 'availabilityMode', 'availabilityDays',
@@ -1120,7 +1329,7 @@ exports.updateFastFood = async (req, res, next) => {
         const newFiles = [];
         if (updateData.mainImage) newFiles.push(updateData.mainImage);
         else if (fastFood.mainImage) newFiles.push(fastFood.mainImage);
-        
+
         if (updateData.galleryImages && Array.isArray(updateData.galleryImages)) {
             newFiles.push(...updateData.galleryImages);
         } else if (fastFood.galleryImages && Array.isArray(fastFood.galleryImages)) {
@@ -1141,27 +1350,23 @@ exports.updateFastFood = async (req, res, next) => {
             deleteFiles(filesToDelete);
         }
 
-        // Respond immediately — don't wait for vendor-wide sync or cache
+        // Clear homepage cache before responding so WebSocket realtime refreshes get live data immediately
+        await invalidateHomepageBatchCache();
+
         res.status(200).json({ success: true, data: fastFood });
 
-        // Background: heavy vendor-wide delivery-fee sync + cache invalidation
+        // Background: heavy vendor-wide delivery-fee sync
         setImmediate(async () => {
             try {
                 if (shouldSyncSellerDeliveryFee) {
                     await syncApprovedSellerDeliveryFee({
                         vendorId: fastFood.vendor,
                         deliveryFee: normalizeDeliveryFee(updateData.deliveryFee),
-                        sourceItemId: fastFood.id
+                        fastFoodId: fastFood.id
                     });
                 }
             } catch (e) {
                 console.error('[updateFastFood] Background delivery-fee sync failed:', e.message);
-            }
-            try {
-                const cacheService = require('../../../scripts/services/cacheService');
-                await cacheService.delPattern('homepage:*');
-            } catch (e) {
-                console.error('[updateFastFood] Background cache invalidation failed:', e.message);
             }
         });
     } catch (error) {
@@ -1245,6 +1450,8 @@ exports.deleteFastFood = async (req, res) => {
             isAvailable: false
         });
 
+        await invalidateHomepageBatchCache();
+
         res.status(200).json({ success: true, message: 'Fast food item moved to recycle bin' });
     } catch (error) {
         console.error('Delete error:', error);
@@ -1256,7 +1463,7 @@ exports.deleteFastFood = async (req, res) => {
 exports.getVendorFastFoods = async (req, res) => {
     try {
         console.log('🔍 getVendorFastFoods HIT');
-        console.log('User ID:', req.user?.id, 'Role:', req.user?.role);
+        console.log('User ID:', req.user?.id, 'Role:', req.user?.role, 'ActiveRole:', req.user?.activeRole);
 
         let vendorId = req.params.vendorId;
 
@@ -1267,9 +1474,13 @@ exports.getVendorFastFoods = async (req, res) => {
 
         console.log('Target Vendor ID:', vendorId);
 
-        // Authorization Check
+        // Authorization Check - Check for admin/superadmin including case variations
         const userRole = String(req.user?.role || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-        const isPrivileged = userRole === 'admin' || userRole === 'superadmin';
+        const userRoles = Array.isArray(req.user?.roles) ? req.user.roles.map(r => String(r).toLowerCase().replace(/[^a-z0-9]/g, '')) : [userRole];
+        const isPrivileged = userRole === 'admin' || userRole === 'superadmin' || userRole === 'super_admin' ||
+            userRoles.includes('admin') || userRoles.includes('superadmin') || userRoles.includes('super_admin');
+
+        console.log(`[getVendorFastFoods] userRole: ${userRole}, userRoles: ${JSON.stringify(userRoles)}, isPrivileged: ${isPrivileged}`);
 
         if (String(vendorId) !== String(req.user.id) && !isPrivileged) {
             console.warn('⛔ Authorization Failed for getVendorFastFoods');
@@ -1282,7 +1493,8 @@ exports.getVendorFastFoods = async (req, res) => {
         const pageSize = Math.min(100, Math.max(1, parseInt(req.query.pageSize || '1000', 10)));
         const { approved, reviewStatus } = req.query;
 
-        const where = { vendor: vendorId };
+        // Admin override: Show ALL fastfood items when admin views seller dashboard
+        const where = isPrivileged ? {} : { vendor: vendorId };
         if (approved !== undefined) where.approved = approved === 'true';
         if (reviewStatus) where.reviewStatus = reviewStatus;
 
@@ -1297,6 +1509,7 @@ exports.getVendorFastFoods = async (req, res) => {
         console.log(`✅ [getVendorFastFoods] DB Query Success: Found ${rows.length} of ${count} items`);
 
         res.status(200).json({
+            success: true,
             data: rows,
             meta: {
                 total: count,
@@ -1328,7 +1541,7 @@ exports.getDeletedFastFoods = async (req, res) => {
             include: [{
                 model: User,
                 as: 'vendorDetail',
-                attributes: ['id', 'name', 'email', 'businessName'],
+                attributes: ['id', 'name', 'email', 'businessName', 'fastFoodDeliveryFee'],
                 required: false
             }],
             order: [['deletedAt', 'DESC']]
@@ -1577,7 +1790,7 @@ exports.toggleFastFoodBoost = async (req, res) => {
             // Check subscription quota
             const activeSubs = await Subscription.findAll({
                 where: { userId: fastFood.vendor, status: ['Active', 'Trial'] },
-                include: [{ model: Plan, as: 'plan', include: [{ model: PlanBenefit, as: 'benefits', include: [{ model: Feature, as: 'feature' }] }] }]
+                include: [{ model: Plan, as: 'plan', include: [{ model: Benefit, as: 'benefits', include: [{ model: Feature, as: 'feature' }] }] }]
             });
 
             let boostLimit = null;
@@ -1637,7 +1850,7 @@ exports.toggleFastFoodFeature = async (req, res) => {
             // Check featured_product benefit
             const activeSubs = await Subscription.findAll({
                 where: { userId: fastFood.vendor, status: ['Active', 'Trial'] },
-                include: [{ model: Plan, as: 'plan', include: [{ model: PlanBenefit, as: 'benefits', include: [{ model: Feature, as: 'feature' }] }] }]
+                include: [{ model: Plan, as: 'plan', include: [{ model: Benefit, as: 'benefits', include: [{ model: Feature, as: 'feature' }] }] }]
             });
 
             let hasFeatureBenefit = false;

@@ -4,6 +4,7 @@ import {
     FaMoneyBillWave, 
     FaMobileAlt, 
     FaUniversity, 
+    FaWallet,
     FaExclamationCircle, 
     FaCheckCircle, 
     FaSpinner, 
@@ -54,13 +55,15 @@ const WithdrawalModal = ({ isOpen, onClose, balance, role, onSuccess, endpoint: 
 
     if (!isOpen) return null;
 
+    const isCustomerWallet = paymentMethod === 'customer_wallet';
+
     // Calculation Logic
-    const minPayout = (financeSettings?.minPayout || {})[role] || 500;
+    const minPayout = isCustomerWallet ? 10 : ((financeSettings?.minPayout || {})[role] || 500);
     const tiers = financeSettings?.withdrawalTiers || [];
     
     const numAmount = parseFloat(amount) || 0;
     let fee = 0;
-    if (numAmount > 0) {
+    if (numAmount > 0 && !isCustomerWallet) {
         const matchingTier = tiers.find(t => numAmount >= t.min && numAmount <= t.max);
         if (matchingTier) {
             fee = matchingTier.fee;
@@ -102,7 +105,7 @@ const WithdrawalModal = ({ isOpen, onClose, balance, role, onSuccess, endpoint: 
             const payload = {
                 amount: numAmount,
                 paymentMethod,
-                paymentDetails: paymentMethod === 'mpesa' ? mpesaNumber : accountNumber,
+                paymentDetails: paymentMethod === 'mpesa' ? mpesaNumber : (paymentMethod === 'customer_wallet' ? 'Customer Shopping Wallet' : accountNumber),
                 paymentMeta: {
                     mpesaNumber: paymentMethod === 'mpesa' ? mpesaNumber : undefined,
                     bankName: paymentMethod === 'bank' ? bankName : undefined,
@@ -192,30 +195,51 @@ const WithdrawalModal = ({ isOpen, onClose, balance, role, onSuccess, endpoint: 
 
                         {/* Payment Method Selector */}
                         <div className="space-y-4">
-                            <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest">Choose Payment Method</label>
-                            <div className="grid grid-cols-2 gap-4">
+                            <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest">Choose Withdrawal Destination</label>
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                                 <button
                                     type="button"
                                     onClick={() => setPaymentMethod('mpesa')}
-                                    className={`flex flex-col items-center justify-center p-5 rounded-3xl border-2 transition-all gap-2 ${paymentMethod === 'mpesa' ? 'bg-green-50 border-green-500 shadow-md' : 'bg-white border-gray-100 hover:border-gray-200'}`}
+                                    className={`flex flex-col items-center justify-center p-4 rounded-3xl border-2 transition-all gap-1.5 ${paymentMethod === 'mpesa' ? 'bg-green-50 border-green-500 shadow-md' : 'bg-white border-gray-100 hover:border-gray-200'}`}
                                 >
-                                    <FaMobileAlt className={paymentMethod === 'mpesa' ? 'text-green-600 text-2xl' : 'text-gray-300 text-2xl'} />
+                                    <FaMobileAlt className={paymentMethod === 'mpesa' ? 'text-green-600 text-xl' : 'text-gray-300 text-xl'} />
                                     <span className={`text-[11px] font-black uppercase tracking-wider ${paymentMethod === 'mpesa' ? 'text-green-700' : 'text-gray-400'}`}>M-Pesa</span>
+                                    <span className="text-[9px] text-gray-400">Mobile Money</span>
                                 </button>
                                 <button
                                     type="button"
                                     onClick={() => setPaymentMethod('bank')}
-                                    className={`flex flex-col items-center justify-center p-5 rounded-3xl border-2 transition-all gap-2 ${paymentMethod === 'bank' ? 'bg-blue-50 border-blue-500 shadow-md' : 'bg-white border-gray-100 hover:border-gray-200'}`}
+                                    className={`flex flex-col items-center justify-center p-4 rounded-3xl border-2 transition-all gap-1.5 ${paymentMethod === 'bank' ? 'bg-blue-50 border-blue-500 shadow-md' : 'bg-white border-gray-100 hover:border-gray-200'}`}
                                 >
-                                    <FaUniversity className={paymentMethod === 'bank' ? 'text-blue-600 text-2xl' : 'text-gray-300 text-2xl'} />
-                                    <span className={`text-[11px] font-black uppercase tracking-wider ${paymentMethod === 'bank' ? 'text-blue-700' : 'text-gray-400'}`}>Bank Transfer</span>
+                                    <FaUniversity className={paymentMethod === 'bank' ? 'text-blue-600 text-xl' : 'text-gray-300 text-xl'} />
+                                    <span className={`text-[11px] font-black uppercase tracking-wider ${paymentMethod === 'bank' ? 'text-blue-700' : 'text-gray-400'}`}>Bank</span>
+                                    <span className="text-[9px] text-gray-400">Direct Deposit</span>
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => setPaymentMethod('customer_wallet')}
+                                    className={`flex flex-col items-center justify-center p-4 rounded-3xl border-2 transition-all gap-1.5 ${paymentMethod === 'customer_wallet' ? 'bg-purple-50 border-purple-500 shadow-md' : 'bg-white border-gray-100 hover:border-gray-200'}`}
+                                >
+                                    <FaWallet className={paymentMethod === 'customer_wallet' ? 'text-purple-600 text-xl' : 'text-gray-300 text-xl'} />
+                                    <span className={`text-[11px] font-black uppercase tracking-wider ${paymentMethod === 'customer_wallet' ? 'text-purple-700' : 'text-gray-400'}`}>Customer Wallet</span>
+                                    <span className="text-[9px] font-bold text-emerald-600 bg-emerald-50 px-1.5 py-0.5 rounded-full">0 Fee · Instant</span>
                                 </button>
                             </div>
                         </div>
 
                         {/* Dynamic Fields */}
                         <div className="animate-in fade-in duration-500">
-                            {paymentMethod === 'mpesa' ? (
+                            {paymentMethod === 'customer_wallet' ? (
+                                <div className="p-4 bg-purple-50 border border-purple-200 rounded-2xl text-left space-y-1">
+                                    <div className="flex items-center gap-2 text-xs font-bold text-purple-900">
+                                        <FaWallet className="text-purple-600" />
+                                        <span>Instant Transfer to Customer Shopping Balance</span>
+                                    </div>
+                                    <p className="text-xs text-purple-800 leading-relaxed">
+                                        Funds will be credited immediately to your Comrades360 Customer Wallet with <strong>0 withdrawal fees</strong>. You can use it right away to place orders or buy vouchers across the platform.
+                                    </p>
+                                </div>
+                            ) : paymentMethod === 'mpesa' ? (
                                 <div className="space-y-2 text-left">
                                     <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest">M-Pesa Registered Number</label>
                                     <input 

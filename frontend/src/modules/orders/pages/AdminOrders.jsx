@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useRef } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { FaBox, FaTruck, FaCheckCircle, FaClock, FaMapMarkerAlt, FaCreditCard, FaLock, FaUserPlus, FaEye, FaTimes, FaEdit, FaSearch, FaFilter, FaDownload, FaUser, FaCalendarAlt, FaMoneyBillWave, FaComments, FaPlus, FaMinus, FaInbox, FaWarehouse, FaStore, FaRoute, FaUndo, FaUserMinus, FaUtensils, FaFileAlt, FaChevronRight, FaLayerGroup, FaCopy } from 'react-icons/fa';
 import api from '@/shared/services/api';
 import { resolveImageUrl, FALLBACK_IMAGE } from '@/utils/imageUtils';
@@ -23,8 +23,10 @@ export default function AdminOrders() {
   const [loading, setLoading] = useState(true);
   const [selectedOrders, setSelectedOrders] = useState([]);
   const [filter, setFilter] = useState('all');
-  const [searchTerm, setSearchTerm] = useState('');
-  const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [searchParams] = useSearchParams();
+  const initialSearch = searchParams.get('search') || '';
+  const [searchTerm, setSearchTerm] = useState(initialSearch);
+  const [debouncedSearch, setDebouncedSearch] = useState(initialSearch);
   const [statusFilter, setStatusFilter] = useState('all');
   const [dateFilter, setDateFilter] = useState('all');
   const [selectedOrder, setSelectedOrder] = useState(null);
@@ -64,7 +66,7 @@ export default function AdminOrders() {
   const [agentFilter, setAgentFilter] = useState('all');
   const [orderTypeFilter, setOrderTypeFilter] = useState('all');
   const [availableBatches, setAvailableBatches] = useState([]);
-  
+
   // Debounce search term
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -137,7 +139,7 @@ export default function AdminOrders() {
     { key: 'delivered', label: 'Delivered', count: backendStats?.delivered ?? '...' },
     { key: 'completed', label: 'Completed', count: backendStats?.completed ?? '...' },
     { key: 'cancelled', label: 'Cancelled Orders', count: backendStats?.cancelled ?? '...' }
-];
+  ];
 
   // Logistics Categories
   const logisticsCategories = {
@@ -226,7 +228,7 @@ export default function AdminOrders() {
     const quantity = Math.max(1, Number(item?.quantity || 1));
     const itemTotal = Number(item?.total || 0);
     if (itemTotal > 0) return itemTotal;
-    
+
     return getItemSellerUnitBasePrice(item) * quantity;
   };
 
@@ -234,9 +236,10 @@ export default function AdminOrders() {
     // For now, the user wants the seller to receive their base price as it is (no delivery fee or commission deductions from the items' subtotal).
     // The items' subtotal is effectively order.total - order.deliveryFee.
     if (order?.total && order?.deliveryFee !== undefined) {
-      return Number(order.total || 0) - Number(order.deliveryFee || 0);
+      const grossTotal = Number(order.total || 0) + Number(order.voucherAmount || 0);
+      return grossTotal - Number(order.deliveryFee || 0);
     }
-    
+
     const items = Array.isArray(order?.OrderItems) ? order.OrderItems : [];
     if (items.length === 0) return Number(order?.totalBasePrice || 0);
 
@@ -358,18 +361,18 @@ export default function AdminOrders() {
 
   const loadReturns = async () => {
     try {
-        setLoading(true);
-        const res = await api.get('/returns/admin/all', {
-            params: {
-                status: statusFilter !== 'all' ? statusFilter : undefined,
-                q: debouncedSearch || undefined
-            }
-        });
-        setReturns(res.data);
+      setLoading(true);
+      const res = await api.get('/returns/admin/all', {
+        params: {
+          status: statusFilter !== 'all' ? statusFilter : undefined,
+          q: debouncedSearch || undefined
+        }
+      });
+      setReturns(res.data);
     } catch (error) {
-        console.error('Failed to load returns:', error);
+      console.error('Failed to load returns:', error);
     } finally {
-        setLoading(false);
+      setLoading(false);
     }
   };
 
@@ -669,7 +672,7 @@ export default function AdminOrders() {
           user: subOrders[0].User || subOrders[0].user,
           User: subOrders[0].User || subOrders[0].user,
           status: subOrders.every(o => o.status === subOrders[0].status) ? subOrders[0].status : 'mixed',
-          paymentConfirmed: subOrders.every(o => o.paymentConfirmed),
+          paymentConfirmed: subOrders.every(o => o.paymentConfirmed || o.paymentMethod === 'wallet' || o.paymentMethod === 'loyalty_points'),
           checkoutOrderNumber: groupNumber
         });
       } else {
@@ -739,8 +742,8 @@ export default function AdminOrders() {
         .filter(id => !!id);
 
       if (taskIds.length === 0) {
-          alert('No valid requests found in selection.');
-          return;
+        alert('No valid requests found in selection.');
+        return;
       }
 
       await api.post('/admin/delivery/requests/bulk-approve', { requestIds: taskIds });
@@ -767,8 +770,8 @@ export default function AdminOrders() {
         .filter(id => !!id);
 
       if (taskIds.length === 0) {
-          alert('No valid requests found in selection.');
-          return;
+        alert('No valid requests found in selection.');
+        return;
       }
 
       await api.post('/admin/delivery/requests/bulk-reject', { requestIds: taskIds, reason });
@@ -807,33 +810,33 @@ export default function AdminOrders() {
 
   const handleEditOrderUI = (order) => {
     if (!order) return;
-    
+
     const blockText = order.originalTextBlock || (() => {
       const lines = [];
-      
+
       // Items
       const items = Array.isArray(order.OrderItems) ? order.OrderItems : [];
       items.forEach(item => {
         lines.push(`${item.name}(${item.quantity})`);
       });
-      
+
       // Phone
       if (order.customerPhone) {
         lines.push(order.customerPhone);
       }
-      
+
       // Email
       if (order.customerEmail) {
         lines.push(order.customerEmail);
       }
-      
+
       // Address or Pickup Point
       if (order.pickupStationId && order.PickupStation?.name) {
         lines.push(`Pickup: ${order.PickupStation.name}`);
       } else if (order.deliveryAddress) {
         lines.push(order.deliveryAddress);
       }
-      
+
       return lines.join('\n');
     })();
 
@@ -842,13 +845,13 @@ export default function AdminOrders() {
       .then(() => {
         // Save to localStorage so DirectOrders.jsx can load it automatically
         localStorage.setItem('direct_order_prefill_block', blockText);
-        
+
         // Determine order type (fastfood vs product)
         const isFastfood = order.OrderItems?.some(i => i.fastFoodId != null || String(i.itemType || '').toLowerCase() === 'fastfood') || order.orderCategory === 'fastfood';
         localStorage.setItem('direct_order_prefill_type', isFastfood ? 'fastfood' : 'product');
 
         alert("Order successfully converted to block form and copied to clipboard!\n\nRedirecting you to the Direct Orders page to place/modify it...");
-        
+
         // Navigate to direct orders page
         window.location.href = '/dashboard/direct-orders';
       })
@@ -970,9 +973,9 @@ export default function AdminOrders() {
 
   const handleReplaceOrRedirectToDirectOrder = (order) => {
     if (!order) return;
-    
+
     const blockText = convertOrderToBlock(order);
-    
+
     navigator.clipboard.writeText(blockText)
       .then(() => {
         alert("Order converted to block format and copied to clipboard!");
@@ -985,17 +988,17 @@ export default function AdminOrders() {
 
   const handleBulkConvertToBlocks = () => {
     if (selectedOrders.length === 0) return;
-    
+
     const selectedOrderObjects = orders.filter(o => selectedOrders.includes(o.id));
     const blockTexts = selectedOrderObjects.map(convertOrderToBlock).filter(Boolean);
-    
+
     if (blockTexts.length === 0) {
       alert('Could not convert any orders to block format');
       return;
     }
-    
+
     const combinedText = blockTexts.join('\n\n---\n\n');
-    
+
     navigator.clipboard.writeText(combinedText)
       .then(() => {
         alert(`${blockTexts.length} orders successfully converted to block format and copied to clipboard!`);
@@ -1069,7 +1072,7 @@ export default function AdminOrders() {
         setRoutingPickStationId('');
         setRoutingFastFoodPickupPointId('');
         setRoutingNotes('');
-          setPickupPointAutoFilled(false);
+        setPickupPointAutoFilled(false);
         setOrderAnalysis(null);
         alert('Order confirmed by Admin with routing assigned');
       }
@@ -1080,10 +1083,10 @@ export default function AdminOrders() {
 
   const handleViewDetails = async (order) => {
     if (selectedOrder?.id === order.id) {
-       setSelectedOrder(null);
-       return;
+      setSelectedOrder(null);
+      return;
     }
-    
+
     try {
       setSelectedOrderLoading(true);
       // Fetch fresh details from the dedicated endpoint
@@ -1196,20 +1199,20 @@ export default function AdminOrders() {
           if (analysis?.defaultRoutingStrategy) {
             setRoutingStrategy(analysis.defaultRoutingStrategy);
           }
-            // Auto-populate fastfood pickup point from customer's selected station
-            if (analysis?.isFastFoodOnlyOrder && analysis?.isPickStation && analysis?.pickStation) {
-              const allPickupPoints = ffpsRes.data.data || [];
-              const customerLabel = analysis.pickStation || '';
-              const matched = allPickupPoints.find(fp => {
-                const label = `${fp.name} - ${fp.address}`;
-                const labelAlt = `${fp.name} - ${fp.location || fp.address}`;
-                return label === customerLabel || labelAlt === customerLabel || fp.name === customerLabel;
-              });
-              if (matched) {
-                setRoutingFastFoodPickupPointId(String(matched.id));
-                setPickupPointAutoFilled(true);
-              }
+          // Auto-populate fastfood pickup point from customer's selected station
+          if (analysis?.isFastFoodOnlyOrder && analysis?.isPickStation && analysis?.pickStation) {
+            const allPickupPoints = ffpsRes.data.data || [];
+            const customerLabel = analysis.pickStation || '';
+            const matched = allPickupPoints.find(fp => {
+              const label = `${fp.name} - ${fp.address}`;
+              const labelAlt = `${fp.name} - ${fp.location || fp.address}`;
+              return label === customerLabel || labelAlt === customerLabel || fp.name === customerLabel;
+            });
+            if (matched) {
+              setRoutingFastFoodPickupPointId(String(matched.id));
+              setPickupPointAutoFilled(true);
             }
+          }
         }).catch(err => {
           console.error('Failed to load routing data:', err);
         }).finally(() => setRoutingLoading(false));
@@ -1260,7 +1263,7 @@ export default function AdminOrders() {
         order.status.replace('_', ' ').toUpperCase(),
         order.total,
         formatDate(order.createdAt),
-        order.paymentConfirmed ? 'Paid' : 'Pending'
+        order.paymentConfirmed || order.paymentMethod === 'wallet' || order.paymentMethod === 'loyalty_points' ? 'Paid' : 'Pending'
       ])
     ].map(row => row.join(',')).join('\n');
 
@@ -1702,32 +1705,32 @@ export default function AdminOrders() {
 
                     {/* NEW: Bulk Approve Requested */}
                     {(() => {
-                        const requestedOrderIds = selectedOrderObjects
-                            .filter(o => getOrderDeliveryTask(o)?.status === 'requested')
-                            .map(o => o.id);
-                        if (requestedOrderIds.length > 0) {
-                            return (
-                                <>
-                                    <button
-                                        onClick={() => handleBulkApproveRequests(requestedOrderIds)}
-                                        disabled={bulkLoading}
-                                        className="group px-5 py-2.5 bg-green-600 text-white rounded-xl text-xs font-black flex items-center gap-2 shadow-lg shadow-green-100 hover:bg-green-700 transition-all active:scale-95"
-                                    >
-                                        <FaCheckCircle className="group-hover:scale-110 transition-transform" />
-                                        Approve {requestedOrderIds.length} Requests
-                                    </button>
-                                    <button
-                                        onClick={() => handleBulkRejectRequests(requestedOrderIds)}
-                                        disabled={bulkLoading}
-                                        className="group px-5 py-2.5 bg-red-50 text-red-600 border border-red-100 rounded-xl text-xs font-black flex items-center gap-2 hover:bg-red-100 transition-all active:scale-95"
-                                    >
-                                        <FaTimes className="group-hover:rotate-90 transition-transform" />
-                                        Reject {requestedOrderIds.length}
-                                    </button>
-                                </>
-                            );
-                        }
-                        return null;
+                      const requestedOrderIds = selectedOrderObjects
+                        .filter(o => getOrderDeliveryTask(o)?.status === 'requested')
+                        .map(o => o.id);
+                      if (requestedOrderIds.length > 0) {
+                        return (
+                          <>
+                            <button
+                              onClick={() => handleBulkApproveRequests(requestedOrderIds)}
+                              disabled={bulkLoading}
+                              className="group px-5 py-2.5 bg-green-600 text-white rounded-xl text-xs font-black flex items-center gap-2 shadow-lg shadow-green-100 hover:bg-green-700 transition-all active:scale-95"
+                            >
+                              <FaCheckCircle className="group-hover:scale-110 transition-transform" />
+                              Approve {requestedOrderIds.length} Requests
+                            </button>
+                            <button
+                              onClick={() => handleBulkRejectRequests(requestedOrderIds)}
+                              disabled={bulkLoading}
+                              className="group px-5 py-2.5 bg-red-50 text-red-600 border border-red-100 rounded-xl text-xs font-black flex items-center gap-2 hover:bg-red-100 transition-all active:scale-95"
+                            >
+                              <FaTimes className="group-hover:rotate-90 transition-transform" />
+                              Reject {requestedOrderIds.length}
+                            </button>
+                          </>
+                        );
+                      }
+                      return null;
                     })()}
                   </div>
                 )}
@@ -1889,7 +1892,7 @@ export default function AdminOrders() {
                             </div>
                             <div className="text-xs text-gray-500 flex flex-col gap-1">
                               <span>{isParentRow ? 'Total Consolidated Items' : `${order.OrderItems?.length || 0} item${order.OrderItems?.length !== 1 ? 's' : ''}`}</span>
-                              
+
                               {/* Fulfillment Info At-A-Glance */}
                               {!isParentRow && (order.batch || order.deliveryTimePreference) && (
                                 <div className="flex items-center gap-1.5 mt-1">
@@ -1942,19 +1945,51 @@ export default function AdminOrders() {
                         }
                       </td>
                       <td className="px-6 py-4">
-                        <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase ${order.paymentConfirmed ? 'bg-green-100 text-green-800' : 'bg-yellow-100 text-yellow-800'
+                        <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase ${(order.paymentConfirmed || order.paymentMethod === 'wallet' || order.paymentMethod === 'loyalty_points') ? 'bg-green-100 text-green-800' : 'bg-yellow-100 text-yellow-800'
                           }`}>
-                          {order.paymentConfirmed ? 'Paid' : 'Pending'}
+                          {(order.paymentConfirmed || order.paymentMethod === 'wallet' || order.paymentMethod === 'loyalty_points') ? (order.voucherCode ? 'Paid (Voucher + Prepaid)' : 'Paid') : (order.voucherCode ? 'Partially Paid (Voucher)' : 'Pending')}
                         </span>
                       </td>
                       <td className={`px-6 py-4 text-sm font-bold ${isParentRow ? 'text-orange-900' : 'text-gray-900'}`}>
-                        {formatPrice(order.total)}
+                        {order.voucherCode && Number(order.voucherAmount) > 0 ? (
+                          <div className="space-y-0.5 text-xs">
+                            <div className="font-bold text-gray-900">
+                              {formatPrice(Number(order.total || 0) + Number(order.voucherAmount || 0))}
+                            </div>
+                            <div className="text-[10px] text-emerald-700 font-semibold flex items-center gap-1 whitespace-nowrap">
+                              <span>🎟️ -{formatPrice(order.voucherAmount)}</span>
+                              <span className="text-[9px] text-gray-400">({order.voucherCode})</span>
+                            </div>
+                            <div className={`text-[10px] font-extrabold whitespace-nowrap ${(order.paymentConfirmed || order.paymentMethod === 'wallet' || order.paymentMethod === 'loyalty_points') || Number(order.total || 0) <= 0 ? 'text-emerald-700' : 'text-orange-600'}`}>
+                              {(order.paymentConfirmed || order.paymentMethod === 'wallet' || order.paymentMethod === 'loyalty_points') || Number(order.total || 0) <= 0
+                                ? `Paid: ${formatPrice(order.total || 0)}`
+                                : `Due on Delivery: ${formatPrice(order.total)}`}
+                            </div>
+                          </div>
+                        ) : (
+                          <div>{formatPrice(order.total)}</div>
+                        )}
                       </td>
                       <td className="px-6 py-4 text-sm font-medium text-blue-600">
                         {isParentRow ? 'N/A' : formatPrice(getOrderSellerPayout(order))}
                       </td>
                       <td className="px-6 py-4 text-xs text-gray-500">
-                        {formatDate(order.createdAt)}
+                        {order.estimatedDelivery ? (() => {
+                          const etaDate = new Date(order.estimatedDelivery);
+                          const isSameDayAsPlaced = order.createdAt && etaDate.toDateString() === new Date(order.createdAt).toDateString();
+                          const displayTime = order.deliveryTimePreference || (isSameDayAsPlaced ? etaDate.toLocaleTimeString('en-KE', { hour: '2-digit', minute: '2-digit' }) : null);
+                          return (
+                            <div>
+                              <span className="font-bold text-blue-700 block">
+                                📅 {etaDate.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })}
+                                {displayTime ? ` · ${displayTime}` : ''}
+                              </span>
+                              <span className="text-[10px] text-gray-400">Placed: {formatDate(order.createdAt)}</span>
+                            </div>
+                          );
+                        })() : (
+                          formatDate(order.createdAt)
+                        )}
                       </td>
                       <td className="px-6 py-4">
                         {!isParentRow ? (
@@ -2249,9 +2284,28 @@ export default function AdminOrders() {
                   <div className="text-sm text-gray-600 space-y-1">
                     <p><strong>Order Date:</strong> {formatDate(selectedOrder.createdAt)}</p>
                     <p><strong>Status:</strong> {getStatusInfo(selectedOrder.status).label}</p>
-                    <p><strong>Payment:</strong> {selectedOrder.paymentConfirmed ? 'Paid' : 'Pending'}</p>
+                    <p><strong>Payment:</strong> {(selectedOrder.paymentConfirmed || selectedOrder.paymentMethod === 'wallet' || selectedOrder.paymentMethod === 'loyalty_points') ? 'Paid' : 'Pending'}</p>
                     <p><strong>Method:</strong> {selectedOrder.paymentMethod} {selectedOrder.paymentSubType ? `(${selectedOrder.paymentSubType})` : ''}</p>
-                    <p><strong>Total:</strong> {formatPrice(selectedOrder.total)}</p>
+                    {selectedOrder.voucherCode && Number(selectedOrder.voucherAmount) > 0 ? (
+                      <div className="mt-2 p-3 bg-emerald-50 rounded-lg border border-emerald-200 text-xs space-y-1">
+                        <div className="flex justify-between font-bold text-gray-900">
+                          <span>Order Amount:</span>
+                          <span className="font-mono">{formatPrice(Number(selectedOrder.total || 0) + Number(selectedOrder.voucherAmount || 0))}</span>
+                        </div>
+                        <div className="flex justify-between font-semibold text-emerald-800">
+                          <span>🎟️ Paid by Voucher ({selectedOrder.voucherCode}):</span>
+                          <span className="text-emerald-700 font-mono">-{formatPrice(selectedOrder.voucherAmount)}</span>
+                        </div>
+                        <div className="flex justify-between font-extrabold text-blue-900 pt-1 border-t border-emerald-200">
+                          <span>{(selectedOrder.paymentConfirmed || selectedOrder.paymentMethod === 'wallet' || selectedOrder.paymentMethod === 'loyalty_points') || Number(selectedOrder.total || 0) <= 0 ? 'Balance Paid:' : 'Balance Due on Delivery:'}</span>
+                          <span className={`font-mono ${(selectedOrder.paymentConfirmed || selectedOrder.paymentMethod === 'wallet' || selectedOrder.paymentMethod === 'loyalty_points') || Number(selectedOrder.total || 0) <= 0 ? 'text-emerald-700' : 'text-orange-600'}`}>
+                            {formatPrice(selectedOrder.total)} {(selectedOrder.paymentConfirmed || selectedOrder.paymentMethod === 'wallet' || selectedOrder.paymentMethod === 'loyalty_points') || Number(selectedOrder.total || 0) <= 0 ? '(Paid)' : '(Collect on Delivery)'}
+                          </span>
+                        </div>
+                      </div>
+                    ) : (
+                      <p><strong>Total:</strong> {formatPrice(selectedOrder.total)}</p>
+                    )}
                     {/* Always show delivery destination — critical for direct orders */}
                     {(selectedOrder.deliveryAddress || selectedOrder.PickupStation?.name) && (
                       <p>
@@ -2264,7 +2318,7 @@ export default function AdminOrders() {
                     )}
                     {selectedOrder.originalTextBlock && (
                       <div className="mt-2">
-                        <button 
+                        <button
                           onClick={() => setShowSourceBlock(!showSourceBlock)}
                           className="text-[10px] font-bold uppercase tracking-tight bg-amber-50 text-amber-600 px-2 py-1 rounded hover:bg-amber-100 transition-colors flex items-center gap-1.5"
                         >
@@ -2275,7 +2329,7 @@ export default function AdminOrders() {
                             <pre className="text-[10px] text-gray-500 font-mono whitespace-pre-wrap">
                               {selectedOrder.originalTextBlock}
                             </pre>
-                            <button 
+                            <button
                               onClick={(e) => {
                                 e.stopPropagation();
                                 navigator.clipboard.writeText(selectedOrder.originalTextBlock);
@@ -2292,10 +2346,10 @@ export default function AdminOrders() {
                     {selectedOrder.paymentProofUrl && (
                       <div className="mt-2 text-xs">
                         <strong>Payment Proof:</strong>
-                        <a 
-                          href={resolveImageUrl(selectedOrder.paymentProofUrl)} 
-                          target="_blank" 
-                          rel="noopener noreferrer" 
+                        <a
+                          href={resolveImageUrl(selectedOrder.paymentProofUrl)}
+                          target="_blank"
+                          rel="noopener noreferrer"
                           className="ml-2 inline-flex items-center gap-1 text-blue-600 hover:underline"
                         >
                           <FaEye /> View Screenshot
@@ -2319,7 +2373,7 @@ export default function AdminOrders() {
                     </div>
                   )}
 
-                   {selectedOrder.batch && (
+                  {selectedOrder.batch && (
                     <div className="bg-blue-50 border-2 border-blue-200 p-4 rounded-xl shadow-sm">
                       <h4 className="font-black text-blue-900 text-xs uppercase tracking-widest mb-2 flex items-center gap-2">
                         <FaClock className="text-blue-600" />
@@ -2450,200 +2504,200 @@ export default function AdminOrders() {
                         ) : (
                           <>
 
-                          {/* Routing Options */}
-                          {orderAnalysis?.isFastFoodOnlyOrder ? (
-                            /* Fastfood: strategy is auto-determined from customer preference */
-                            <div>
-                              <p className="text-[10px] text-amber-800 font-black uppercase mb-2">Confirmed Routing Strategy</p>
-                              <div className="bg-orange-50 border-2 border-orange-300 rounded-lg p-3 flex items-center gap-3">
-                                {routingStrategy === 'fastfood_pickup_point' ? (
-                                  <FaStore className="text-orange-500 text-xl flex-shrink-0" />
-                                ) : (
-                                  <FaTruck className="text-green-500 text-xl flex-shrink-0" />
-                                )}
-                                <div className="flex-1">
-                                  <p className="text-sm font-bold text-gray-800">
-                                    {routingStrategy === 'fastfood_pickup_point' ? 'Fastfood Pickup Point' : 'Fastfood Direct Delivery'}
-                                  </p>
-                                  <p className="text-[11px] text-gray-500 mt-0.5">Auto-set from customer's delivery preference. You may still change the destination below if needed.</p>
+                            {/* Routing Options */}
+                            {orderAnalysis?.isFastFoodOnlyOrder ? (
+                              /* Fastfood: strategy is auto-determined from customer preference */
+                              <div>
+                                <p className="text-[10px] text-amber-800 font-black uppercase mb-2">Confirmed Routing Strategy</p>
+                                <div className="bg-orange-50 border-2 border-orange-300 rounded-lg p-3 flex items-center gap-3">
+                                  {routingStrategy === 'fastfood_pickup_point' ? (
+                                    <FaStore className="text-orange-500 text-xl flex-shrink-0" />
+                                  ) : (
+                                    <FaTruck className="text-green-500 text-xl flex-shrink-0" />
+                                  )}
+                                  <div className="flex-1">
+                                    <p className="text-sm font-bold text-gray-800">
+                                      {routingStrategy === 'fastfood_pickup_point' ? 'Fastfood Pickup Point' : 'Fastfood Direct Delivery'}
+                                    </p>
+                                    <p className="text-[11px] text-gray-500 mt-0.5">Auto-set from customer's delivery preference. You may still change the destination below if needed.</p>
+                                  </div>
+                                  <span className="text-[9px] bg-orange-200 text-orange-800 px-2 py-0.5 rounded-full font-bold uppercase">Auto</span>
                                 </div>
-                                <span className="text-[9px] bg-orange-200 text-orange-800 px-2 py-0.5 rounded-full font-bold uppercase">Auto</span>
                               </div>
-                            </div>
-                          ) : (
-                            /* Product orders: manual strategy selection */
-                            <div>
-                              <p className="text-[10px] text-amber-800 font-black uppercase mb-2">
-                                Select Product Routing Strategy
-                              </p>
-                              <p className="text-[11px] text-amber-700 mb-2">
-                                Showing only product routing options for this order.
-                              </p>
-                              <div className="grid grid-cols-1 gap-2">
-                                {orderAnalysis?.allowedRoutingStrategies?.includes('warehouse') && (
-                                  <label className={`flex items-start gap-3 p-3 rounded-lg border-2 transition-all ${routingStrategy === 'warehouse' ? 'border-blue-500 bg-blue-50 cursor-pointer' : 'border-gray-200 bg-white hover:border-blue-200 cursor-pointer'}`}>
-                                    <input
-                                      type="radio"
-                                      name="routingStrategy"
-                                      value="warehouse"
-                                      checked={routingStrategy === 'warehouse'}
-                                      onChange={() => setRoutingStrategy('warehouse')}
-                                      className="mt-1"
-                                    />
-                                    <div>
-                                      <div className="font-bold text-sm flex items-center gap-2">
-                                        <FaWarehouse className="text-blue-600" /> Warehouse Route
+                            ) : (
+                              /* Product orders: manual strategy selection */
+                              <div>
+                                <p className="text-[10px] text-amber-800 font-black uppercase mb-2">
+                                  Select Product Routing Strategy
+                                </p>
+                                <p className="text-[11px] text-amber-700 mb-2">
+                                  Showing only product routing options for this order.
+                                </p>
+                                <div className="grid grid-cols-1 gap-2">
+                                  {orderAnalysis?.allowedRoutingStrategies?.includes('warehouse') && (
+                                    <label className={`flex items-start gap-3 p-3 rounded-lg border-2 transition-all ${routingStrategy === 'warehouse' ? 'border-blue-500 bg-blue-50 cursor-pointer' : 'border-gray-200 bg-white hover:border-blue-200 cursor-pointer'}`}>
+                                      <input
+                                        type="radio"
+                                        name="routingStrategy"
+                                        value="warehouse"
+                                        checked={routingStrategy === 'warehouse'}
+                                        onChange={() => setRoutingStrategy('warehouse')}
+                                        className="mt-1"
+                                      />
+                                      <div>
+                                        <div className="font-bold text-sm flex items-center gap-2">
+                                          <FaWarehouse className="text-blue-600" /> Warehouse Route
+                                        </div>
+                                        <p className="text-[11px] text-gray-500">Sellers deliver items to a central warehouse. Items consolidate before final delivery.</p>
                                       </div>
-                                      <p className="text-[11px] text-gray-500">Sellers deliver items to a central warehouse. Items consolidate before final delivery.</p>
-                                    </div>
-                                  </label>
-                                )}
+                                    </label>
+                                  )}
 
-                                {orderAnalysis?.allowedRoutingStrategies?.includes('pick_station') && (
-                                  <label className={`flex items-start gap-3 p-3 rounded-lg border-2 transition-all ${routingStrategy === 'pick_station' ? 'border-purple-500 bg-purple-50 cursor-pointer' : 'border-gray-200 bg-white hover:border-purple-200 cursor-pointer'}`}>
-                                    <input
-                                      type="radio"
-                                      name="routingStrategy"
-                                      value="pick_station"
-                                      checked={routingStrategy === 'pick_station'}
-                                      onChange={() => setRoutingStrategy('pick_station')}
-                                      className="mt-1"
-                                    />
-                                    <div>
-                                      <div className="font-bold text-sm flex items-center gap-2">
-                                        <FaMapMarkerAlt className="text-purple-600" /> Pick Station Route
+                                  {orderAnalysis?.allowedRoutingStrategies?.includes('pick_station') && (
+                                    <label className={`flex items-start gap-3 p-3 rounded-lg border-2 transition-all ${routingStrategy === 'pick_station' ? 'border-purple-500 bg-purple-50 cursor-pointer' : 'border-gray-200 bg-white hover:border-purple-200 cursor-pointer'}`}>
+                                      <input
+                                        type="radio"
+                                        name="routingStrategy"
+                                        value="pick_station"
+                                        checked={routingStrategy === 'pick_station'}
+                                        onChange={() => setRoutingStrategy('pick_station')}
+                                        className="mt-1"
+                                      />
+                                      <div>
+                                        <div className="font-bold text-sm flex items-center gap-2">
+                                          <FaMapMarkerAlt className="text-purple-600" /> Pick Station Route
+                                        </div>
+                                        <p className="text-[11px] text-gray-500">Sellers deliver items to a designated pick station for customer pickup or onward dispatch.</p>
                                       </div>
-                                      <p className="text-[11px] text-gray-500">Sellers deliver items to a designated pick station for customer pickup or onward dispatch.</p>
-                                    </div>
-                                  </label>
-                                )}
+                                    </label>
+                                  )}
 
-                                {orderAnalysis?.allowedRoutingStrategies?.includes('direct_delivery') && (
-                                  <label className={`flex items-start gap-3 p-3 rounded-lg border-2 transition-all ${!orderAnalysis.directDeliveryEligible ? 'opacity-50 cursor-not-allowed border-gray-100 bg-gray-50' : routingStrategy === 'direct_delivery' ? 'border-green-500 bg-green-50 cursor-pointer' : 'border-gray-200 bg-white hover:border-green-200 cursor-pointer'}`}>
-                                    <input
-                                      type="radio"
-                                      name="routingStrategy"
-                                      value="direct_delivery"
-                                      checked={routingStrategy === 'direct_delivery'}
-                                      onChange={() => setRoutingStrategy('direct_delivery')}
-                                      disabled={!orderAnalysis.directDeliveryEligible}
-                                      className="mt-1"
-                                    />
-                                    <div>
-                                      <div className="font-bold text-sm flex items-center gap-2">
-                                        <FaTruck className="text-green-600" /> Direct Delivery
-                                        {!orderAnalysis.directDeliveryEligible && (
-                                          <span className="text-[9px] bg-gray-200 text-gray-600 px-1.5 py-0.5 rounded">
-                                            {!orderAnalysis.isSingleSeller ? 'Multi-seller' : 'Not home delivery'}
-                                          </span>
-                                        )}
+                                  {orderAnalysis?.allowedRoutingStrategies?.includes('direct_delivery') && (
+                                    <label className={`flex items-start gap-3 p-3 rounded-lg border-2 transition-all ${!orderAnalysis.directDeliveryEligible ? 'opacity-50 cursor-not-allowed border-gray-100 bg-gray-50' : routingStrategy === 'direct_delivery' ? 'border-green-500 bg-green-50 cursor-pointer' : 'border-gray-200 bg-white hover:border-green-200 cursor-pointer'}`}>
+                                      <input
+                                        type="radio"
+                                        name="routingStrategy"
+                                        value="direct_delivery"
+                                        checked={routingStrategy === 'direct_delivery'}
+                                        onChange={() => setRoutingStrategy('direct_delivery')}
+                                        disabled={!orderAnalysis.directDeliveryEligible}
+                                        className="mt-1"
+                                      />
+                                      <div>
+                                        <div className="font-bold text-sm flex items-center gap-2">
+                                          <FaTruck className="text-green-600" /> Direct Delivery
+                                          {!orderAnalysis.directDeliveryEligible && (
+                                            <span className="text-[9px] bg-gray-200 text-gray-600 px-1.5 py-0.5 rounded">
+                                              {!orderAnalysis.isSingleSeller ? 'Multi-seller' : 'Not home delivery'}
+                                            </span>
+                                          )}
+                                        </div>
+                                        <p className="text-[11px] text-gray-500">
+                                          Admin assigns a driver to collect from seller and deliver directly to customer. Only for single-seller home delivery orders.
+                                        </p>
                                       </div>
-                                      <p className="text-[11px] text-gray-500">
-                                        Admin assigns a driver to collect from seller and deliver directly to customer. Only for single-seller home delivery orders.
-                                      </p>
-                                    </div>
-                                  </label>
-                                )}
+                                    </label>
+                                  )}
+                                </div>
                               </div>
-                            </div>
-                          )}
+                            )}
 
-                        {/* Warehouse Selector */}
-                        {routingStrategy === 'warehouse' && (
-                          <div className="bg-white p-3 rounded-lg border border-blue-200">
-                            <label className="block text-[10px] font-black text-blue-800 uppercase mb-2">Select Destination Warehouse</label>
-                            <select
-                              value={routingWarehouseId}
-                              onChange={(e) => setRoutingWarehouseId(e.target.value)}
-                              className="w-full p-2.5 border-2 border-blue-200 rounded-lg text-sm font-bold focus:border-blue-500 outline-none"
-                            >
-                              <option value="">-- Choose Warehouse --</option>
-                              {routingWarehouses.map(w => (
-                                <option key={w.id} value={w.id}>{w.name} — {w.address || w.town}</option>
-                              ))}
-                            </select>
-                          </div>
-                        )}
+                            {/* Warehouse Selector */}
+                            {routingStrategy === 'warehouse' && (
+                              <div className="bg-white p-3 rounded-lg border border-blue-200">
+                                <label className="block text-[10px] font-black text-blue-800 uppercase mb-2">Select Destination Warehouse</label>
+                                <select
+                                  value={routingWarehouseId}
+                                  onChange={(e) => setRoutingWarehouseId(e.target.value)}
+                                  className="w-full p-2.5 border-2 border-blue-200 rounded-lg text-sm font-bold focus:border-blue-500 outline-none"
+                                >
+                                  <option value="">-- Choose Warehouse --</option>
+                                  {routingWarehouses.map(w => (
+                                    <option key={w.id} value={w.id}>{w.name} — {w.address || w.town}</option>
+                                  ))}
+                                </select>
+                              </div>
+                            )}
 
-                        {/* Pick Station Selector */}
-                        {routingStrategy === 'pick_station' && (
-                          <div className="bg-white p-3 rounded-lg border border-purple-200">
-                            <label className="block text-[10px] font-black text-purple-800 uppercase mb-2">Select Destination Pick Station</label>
-                            <select
-                              value={routingPickStationId}
-                              onChange={(e) => setRoutingPickStationId(e.target.value)}
-                              className="w-full p-2.5 border-2 border-purple-200 rounded-lg text-sm font-bold focus:border-purple-500 outline-none"
-                            >
-                              <option value="">-- Choose Pick Station --</option>
-                              {routingPickStations.map(ps => (
-                                <option key={ps.id} value={ps.id}>{ps.name} — {ps.location}</option>
-                              ))}
-                            </select>
-                          </div>
-                        )}
+                            {/* Pick Station Selector */}
+                            {routingStrategy === 'pick_station' && (
+                              <div className="bg-white p-3 rounded-lg border border-purple-200">
+                                <label className="block text-[10px] font-black text-purple-800 uppercase mb-2">Select Destination Pick Station</label>
+                                <select
+                                  value={routingPickStationId}
+                                  onChange={(e) => setRoutingPickStationId(e.target.value)}
+                                  className="w-full p-2.5 border-2 border-purple-200 rounded-lg text-sm font-bold focus:border-purple-500 outline-none"
+                                >
+                                  <option value="">-- Choose Pick Station --</option>
+                                  {routingPickStations.map(ps => (
+                                    <option key={ps.id} value={ps.id}>{ps.name} — {ps.location}</option>
+                                  ))}
+                                </select>
+                              </div>
+                            )}
 
 
-                          {/* Fastfood Pickup Point Selector */}
-                          {routingStrategy === 'fastfood_pickup_point' && (
-                            <div className={`bg-white p-3 rounded-lg border border-orange-200 ${pickupPointAutoFilled ? 'bg-green-50/50' : ''}`}>
-                              <div className="flex items-center gap-2 mb-2">
-                                <label className="text-[10px] font-black text-orange-800 uppercase">Fastfood Pickup Point</label>
+                            {/* Fastfood Pickup Point Selector */}
+                            {routingStrategy === 'fastfood_pickup_point' && (
+                              <div className={`bg-white p-3 rounded-lg border border-orange-200 ${pickupPointAutoFilled ? 'bg-green-50/50' : ''}`}>
+                                <div className="flex items-center gap-2 mb-2">
+                                  <label className="text-[10px] font-black text-orange-800 uppercase">Fastfood Pickup Point</label>
+                                  {pickupPointAutoFilled && (
+                                    <span className="text-[9px] bg-green-100 text-green-700 px-2 py-0.5 rounded-full font-bold shadow-sm flex items-center gap-1">
+                                      <FaLock className="h-2 w-2" /> CUSTOMER'S CHOICE (LOCKED)
+                                    </span>
+                                  )}
+                                </div>
+                                <select
+                                  value={routingFastFoodPickupPointId}
+                                  onChange={(e) => { setRoutingFastFoodPickupPointId(e.target.value); setPickupPointAutoFilled(false); }}
+                                  disabled={pickupPointAutoFilled}
+                                  className={`w-full p-2.5 border-2 border-orange-200 rounded-lg text-sm font-bold focus:border-orange-500 outline-none transition-all ${pickupPointAutoFilled ? 'bg-gray-50 text-green-700 opacity-90 cursor-not-allowed border-green-200' : ''}`}
+                                >
+                                  <option value="">-- Choose Fastfood Pickup Point --</option>
+                                  {routingFastFoodPickupPoints.map(fp => (
+                                    <option key={fp.id} value={fp.id}>{fp.name} — {fp.address}</option>
+                                  ))}
+                                </select>
                                 {pickupPointAutoFilled && (
-                                  <span className="text-[9px] bg-green-100 text-green-700 px-2 py-0.5 rounded-full font-bold shadow-sm flex items-center gap-1">
-                                    <FaLock className="h-2 w-2" /> CUSTOMER'S CHOICE (LOCKED)
-                                  </span>
+                                  <p className="text-[10px] text-green-600 mt-2 italic font-medium">This pickup point was pre-selected by the customer during checkout.</p>
                                 )}
                               </div>
-                              <select
-                                value={routingFastFoodPickupPointId}
-                                onChange={(e) => { setRoutingFastFoodPickupPointId(e.target.value); setPickupPointAutoFilled(false); }}
-                                disabled={pickupPointAutoFilled}
-                                className={`w-full p-2.5 border-2 border-orange-200 rounded-lg text-sm font-bold focus:border-orange-500 outline-none transition-all ${pickupPointAutoFilled ? 'bg-gray-50 text-green-700 opacity-90 cursor-not-allowed border-green-200' : ''}`}
-                              >
-                                <option value="">-- Choose Fastfood Pickup Point --</option>
-                                {routingFastFoodPickupPoints.map(fp => (
-                                  <option key={fp.id} value={fp.id}>{fp.name} — {fp.address}</option>
-                                ))}
-                              </select>
-                              {pickupPointAutoFilled && (
-                                <p className="text-[10px] text-green-600 mt-2 italic font-medium">This pickup point was pre-selected by the customer during checkout.</p>
-                              )}
+                            )}
+
+                            {/* Direct Delivery Info */}
+                            {routingStrategy === 'direct_delivery' && (
+                              <div className="bg-green-50 p-3 rounded-lg border border-green-200">
+                                <p className="text-[10px] font-black text-green-800 uppercase mb-1">Direct to Customer</p>
+                                <p className="text-sm text-green-700 font-medium">{selectedOrder.deliveryAddress || 'Address pending'}</p>
+                                <p className="text-[10px] text-green-600 mt-1 italic">A driver will be assigned to collect from seller and deliver to this address.</p>
+                              </div>
+                            )}
+
+                            {/* Routing Notes */}
+                            <div>
+                              <label className="block text-[10px] font-bold text-gray-600 uppercase mb-1">Routing Notes (visible to sellers)</label>
+                              <textarea
+                                value={routingNotes}
+                                onChange={(e) => setRoutingNotes(e.target.value)}
+                                className="w-full p-2 border rounded-lg text-sm"
+                                rows="2"
+                                placeholder="Special routing instructions..."
+                              />
                             </div>
-                          )}
 
-                        {/* Direct Delivery Info */}
-                        {routingStrategy === 'direct_delivery' && (
-                          <div className="bg-green-50 p-3 rounded-lg border border-green-200">
-                            <p className="text-[10px] font-black text-green-800 uppercase mb-1">Direct to Customer</p>
-                            <p className="text-sm text-green-700 font-medium">{selectedOrder.deliveryAddress || 'Address pending'}</p>
-                            <p className="text-[10px] text-green-600 mt-1 italic">A driver will be assigned to collect from seller and deliver to this address.</p>
-                          </div>
-                        )}
-
-                        {/* Routing Notes */}
-                        <div>
-                          <label className="block text-[10px] font-bold text-gray-600 uppercase mb-1">Routing Notes (visible to sellers)</label>
-                          <textarea
-                            value={routingNotes}
-                            onChange={(e) => setRoutingNotes(e.target.value)}
-                            className="w-full p-2 border rounded-lg text-sm"
-                            rows="2"
-                            placeholder="Special routing instructions..."
-                          />
-                        </div>
-
-                        {/* Confirm Button */}
-                        <button
-                          onClick={() => handleAdminConfirm(selectedOrder.id)}
-                          disabled={!routingStrategy || (routingStrategy === 'warehouse' && !routingWarehouseId) || (routingStrategy === 'pick_station' && !routingPickStationId) || (routingStrategy === 'fastfood_pickup_point' && !routingFastFoodPickupPointId)}
-                          className={`w-full py-3 rounded-lg font-bold text-white transition-all ${(!routingStrategy || (routingStrategy === 'warehouse' && !routingWarehouseId) || (routingStrategy === 'pick_station' && !routingPickStationId) || (routingStrategy === 'fastfood_pickup_point' && !routingFastFoodPickupPointId))
-                            ? 'bg-gray-300 cursor-not-allowed'
-                            : 'bg-amber-600 hover:bg-amber-700 active:scale-[0.98] shadow-lg'
-                          }`}
-                        >
-                          Confirm Order &amp; Set Routing
-                        </button>
-                      </>
+                            {/* Confirm Button */}
+                            <button
+                              onClick={() => handleAdminConfirm(selectedOrder.id)}
+                              disabled={!routingStrategy || (routingStrategy === 'warehouse' && !routingWarehouseId) || (routingStrategy === 'pick_station' && !routingPickStationId) || (routingStrategy === 'fastfood_pickup_point' && !routingFastFoodPickupPointId)}
+                              className={`w-full py-3 rounded-lg font-bold text-white transition-all ${(!routingStrategy || (routingStrategy === 'warehouse' && !routingWarehouseId) || (routingStrategy === 'pick_station' && !routingPickStationId) || (routingStrategy === 'fastfood_pickup_point' && !routingFastFoodPickupPointId))
+                                ? 'bg-gray-300 cursor-not-allowed'
+                                : 'bg-amber-600 hover:bg-amber-700 active:scale-[0.98] shadow-lg'
+                                }`}
+                            >
+                              Confirm Order &amp; Set Routing
+                            </button>
+                          </>
                         )}
                       </div>
                     ) : (
@@ -2847,10 +2901,10 @@ export default function AdminOrders() {
                         || selectedOrder.orderCategory === 'fastfood'
                         || ['direct_delivery', 'fastfood_direct_delivery', 'fastfood_pickup_point'].includes(selectedOrder.adminRoutingStrategy)
                       )) && (
-                      <div className="w-full p-2 bg-yellow-50 border border-yellow-100 rounded text-[10px] text-yellow-700 italic mb-2">
-                        Assignment Locked: Waiting for item to arrive at warehouse (Seller is shipping to hub).
-                      </div>
-                    )}
+                        <div className="w-full p-2 bg-yellow-50 border border-yellow-100 rounded text-[10px] text-yellow-700 italic mb-2">
+                          Assignment Locked: Waiting for item to arrive at warehouse (Seller is shipping to hub).
+                        </div>
+                      )}
                     {((selectedOrder.status === 'at_warehouse' || selectedOrder.status === 'at_warehouse' || selectedOrder.status === 'ready_for_pickup' || ['cancelled', 'failed'].includes(selectedOrder.status))
                       || (
                         ['seller_confirmed', 'super_admin_confirmed'].includes(selectedOrder.status)
@@ -2861,43 +2915,43 @@ export default function AdminOrders() {
                           || ['cancelled', 'failed'].includes(selectedOrder.status)
                         )
                       )) && (() => {
-                      const activeTask = getOrderDeliveryTask(selectedOrder);
-                      // An order at_warehouse or ready_for_pickup is always re-assignable — old task is done
-                      const isAtHub = ['at_warehouse', 'at_warehouse', 'ready_for_pickup'].includes(selectedOrder.status);
-                      // Admins can ALWAYS override/re-assign even if an agent has accepted (to fix stuck processing orders)
-                      const isLocked = false; 
+                        const activeTask = getOrderDeliveryTask(selectedOrder);
+                        // An order at_warehouse or ready_for_pickup is always re-assignable — old task is done
+                        const isAtHub = ['at_warehouse', 'at_warehouse', 'ready_for_pickup'].includes(selectedOrder.status);
+                        // Admins can ALWAYS override/re-assign even if an agent has accepted (to fix stuck processing orders)
+                        const isLocked = false;
 
-                      return (
-                        <div className="w-full">
-                          <label className="block text-xs font-bold mb-1">Logistics Control:</label>
-                          <button
-                            onClick={() => {
-                              setOrderToAssign(selectedOrder);
-                              setIsAssignModalOpen(true);
-                            }}
-                            disabled={isLocked}
-                            className={`w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-bold rounded transition-all ${isLocked
-                              ? 'bg-gray-200 text-gray-500 cursor-not-allowed'
-                              : 'bg-indigo-600 text-white hover:bg-indigo-700'
-                              }`}
-                          >
-                            {isLocked ? (
-                              <><FaLock size={12} /> Re-assignment Locked (Agent Active)</>
-                            ) : (
-                              <><FaUserPlus size={12} /> {(selectedOrder.deliveryAgentId || activeTask?.deliveryAgentId) ? 'Change assigned agent' : 'Assign delivery agent'}</>
-                            )}
-                          </button>
-                          {(selectedOrder.deliveryAgentId || activeTask?.deliveryAgentId) && !isLocked && (
+                        return (
+                          <div className="w-full">
+                            <label className="block text-xs font-bold mb-1">Logistics Control:</label>
                             <button
-                              onClick={() => handleUnassignDriver(selectedOrder.id)}
-                              className="w-full mt-2 flex items-center justify-center gap-2 px-3 py-2 text-xs font-bold rounded bg-red-50 text-red-600 hover:bg-red-100 transition-all border border-red-200"
+                              onClick={() => {
+                                setOrderToAssign(selectedOrder);
+                                setIsAssignModalOpen(true);
+                              }}
+                              disabled={isLocked}
+                              className={`w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-bold rounded transition-all ${isLocked
+                                ? 'bg-gray-200 text-gray-500 cursor-not-allowed'
+                                : 'bg-indigo-600 text-white hover:bg-indigo-700'
+                                }`}
                             >
-                              <FaUserMinus size={12} /> Unassign Delivery Agent
+                              {isLocked ? (
+                                <><FaLock size={12} /> Re-assignment Locked (Agent Active)</>
+                              ) : (
+                                <><FaUserPlus size={12} /> {(selectedOrder.deliveryAgentId || activeTask?.deliveryAgentId) ? 'Change assigned agent' : 'Assign delivery agent'}</>
+                              )}
                             </button>
-                          )}
-                        </div>
-                      );
-                    })()}
+                            {(selectedOrder.deliveryAgentId || activeTask?.deliveryAgentId) && !isLocked && (
+                              <button
+                                onClick={() => handleUnassignDriver(selectedOrder.id)}
+                                className="w-full mt-2 flex items-center justify-center gap-2 px-3 py-2 text-xs font-bold rounded bg-red-50 text-red-600 hover:bg-red-100 transition-all border border-red-200"
+                              >
+                                <FaUserMinus size={12} /> Unassign Delivery Agent
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })()}
                   </div>
                 </div>
 
@@ -2942,41 +2996,41 @@ export default function AdminOrders() {
                 if (relatedOrders.length === 0) return null;
                 const uniqueSellersCount = new Set(groupOrders.map(o => o.seller?.id || o.sellerId)).size;
                 return (
-                <div className="mt-6 col-span-1 md:col-span-2">
-                  <div className="flex items-center gap-2 mb-3">
-                    <h4 className="font-bold text-gray-900 border-l-4 border-orange-500 pl-3">Checkout Group Orders</h4>
-                    {uniqueSellersCount > 1 && (
-                      <span className="text-[10px] bg-orange-100 text-orange-700 px-2 py-0.5 rounded-full font-bold">MULTI-SELLER SHIPMENT</span>
-                    )}
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
-                    {relatedOrders.map(related => (
-                      <div
-                        key={related.id}
-                        onClick={() => setSelectedOrder(related)}
-                        className="p-3 bg-orange-50 border border-orange-100 rounded-lg cursor-pointer hover:bg-orange-100 transition-colors group relative overflow-hidden"
-                      >
-                        <div className="flex justify-between items-center mb-1">
-                          <span className="text-xs font-bold text-orange-800">#{related.orderNumber}</span>
-                          <div className="flex items-center gap-1">
-                            <span className={`text-[9px] px-1.5 py-0.5 rounded-full font-bold uppercase ${orderStatuses[related.status]?.bg || 'bg-gray-100'} ${orderStatuses[related.status]?.color || 'text-gray-600'}`}>
-                              {orderStatuses[related.status]?.label || related.status.replace(/_/g, ' ')}
-                            </span>
+                  <div className="mt-6 col-span-1 md:col-span-2">
+                    <div className="flex items-center gap-2 mb-3">
+                      <h4 className="font-bold text-gray-900 border-l-4 border-orange-500 pl-3">Checkout Group Orders</h4>
+                      {uniqueSellersCount > 1 && (
+                        <span className="text-[10px] bg-orange-100 text-orange-700 px-2 py-0.5 rounded-full font-bold">MULTI-SELLER SHIPMENT</span>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
+                      {relatedOrders.map(related => (
+                        <div
+                          key={related.id}
+                          onClick={() => setSelectedOrder(related)}
+                          className="p-3 bg-orange-50 border border-orange-100 rounded-lg cursor-pointer hover:bg-orange-100 transition-colors group relative overflow-hidden"
+                        >
+                          <div className="flex justify-between items-center mb-1">
+                            <span className="text-xs font-bold text-orange-800">#{related.orderNumber}</span>
+                            <div className="flex items-center gap-1">
+                              <span className={`text-[9px] px-1.5 py-0.5 rounded-full font-bold uppercase ${orderStatuses[related.status]?.bg || 'bg-gray-100'} ${orderStatuses[related.status]?.color || 'text-gray-600'}`}>
+                                {orderStatuses[related.status]?.label || related.status.replace(/_/g, ' ')}
+                              </span>
+                            </div>
+                          </div>
+                          <p className="text-[10px] text-gray-600 truncate">Seller: {related.seller?.name || 'Unknown'}</p>
+                          <p className="text-xs font-bold text-gray-900 mt-1">{formatPrice(related.total)}</p>
+                          <div className="absolute bottom-0 right-0 p-1 opacity-0 group-hover:opacity-100 transition-opacity">
+                            <FaEye size={10} className="text-orange-400" />
                           </div>
                         </div>
-                        <p className="text-[10px] text-gray-600 truncate">Seller: {related.seller?.name || 'Unknown'}</p>
-                        <p className="text-xs font-bold text-gray-900 mt-1">{formatPrice(related.total)}</p>
-                        <div className="absolute bottom-0 right-0 p-1 opacity-0 group-hover:opacity-100 transition-opacity">
-                          <FaEye size={10} className="text-orange-400" />
-                        </div>
+                      ))}
+                      <div className="p-3 border-2 border-dashed border-gray-200 rounded-lg flex flex-col items-center justify-center opacity-60">
+                        <p className="text-[10px] font-bold text-gray-400">CURRENT SELECTION</p>
+                        <p className="text-[9px] text-gray-400">#{selectedOrder.orderNumber}</p>
                       </div>
-                    ))}
-                    <div className="p-3 border-2 border-dashed border-gray-200 rounded-lg flex flex-col items-center justify-center opacity-60">
-                      <p className="text-[10px] font-bold text-gray-400">CURRENT SELECTION</p>
-                      <p className="text-[9px] text-gray-400">#{selectedOrder.orderNumber}</p>
                     </div>
                   </div>
-                </div>
                 );
               })()}
 
@@ -3029,12 +3083,11 @@ export default function AdminOrders() {
                                     <div className="text-sm font-bold text-gray-900 leading-tight flex items-center gap-2">
                                       {item.itemLabel || item.name}
                                       {item.returnStatus && item.returnStatus !== 'none' && (
-                                        <span className={`text-[8px] px-1.5 py-0.5 rounded-full font-black uppercase tracking-tighter ${
-                                          item.returnStatus === 'requested' ? 'bg-orange-100 text-orange-700' :
+                                        <span className={`text-[8px] px-1.5 py-0.5 rounded-full font-black uppercase tracking-tighter ${item.returnStatus === 'requested' ? 'bg-orange-100 text-orange-700' :
                                           item.returnStatus === 'approved' ? 'bg-indigo-100 text-indigo-700' :
-                                          item.returnStatus === 'rejected' ? 'bg-red-100 text-red-700' :
-                                          'bg-green-100 text-green-700'
-                                        }`}>
+                                            item.returnStatus === 'rejected' ? 'bg-red-100 text-red-700' :
+                                              'bg-green-100 text-green-700'
+                                          }`}>
                                           Return: {item.returnStatus}
                                         </span>
                                       )}
@@ -3235,7 +3288,7 @@ function EditOrderModal({ isOpen, onClose, order, onSave }) {
               <FaTimes size={20} />
             </button>
           </div>
-          
+
           <div className="space-y-4">
             <div>
               <label className="text-xs font-bold text-gray-700">Customer Name</label>
@@ -3249,7 +3302,7 @@ function EditOrderModal({ isOpen, onClose, order, onSave }) {
               <label className="text-xs font-bold text-gray-700">Delivery Address</label>
               <textarea value={deliveryAddress} onChange={e => setDeliveryAddress(e.target.value)} className="w-full border rounded-lg p-2 text-sm" rows={2} />
             </div>
-            
+
             <div>
               <label className="text-xs font-bold text-gray-700">Items</label>
               <div className="border rounded-lg divide-y max-h-40 overflow-y-auto">
@@ -3267,7 +3320,7 @@ function EditOrderModal({ isOpen, onClose, order, onSave }) {
               </div>
             </div>
           </div>
-          
+
           <div className="mt-6 flex justify-end gap-2">
             <button onClick={onClose} className="px-4 py-2 bg-gray-100 text-gray-700 rounded-lg text-sm font-bold">Cancel</button>
             <button onClick={handleSave} className="px-4 py-2 bg-blue-600 text-white rounded-lg text-sm font-bold hover:bg-blue-700">Save Changes</button>
@@ -3307,20 +3360,20 @@ function CancelOrderModal({ isOpen, onClose, order, onConfirm }) {
               <FaTimes size={20} />
             </button>
           </div>
-          
+
           <div className="space-y-4">
             <div>
               <label className="text-xs font-bold text-gray-700">Reason for Cancellation</label>
-              <textarea 
-                value={reason} 
-                onChange={e => setReason(e.target.value)} 
-                className="w-full border rounded-lg p-2 text-sm" 
+              <textarea
+                value={reason}
+                onChange={e => setReason(e.target.value)}
+                className="w-full border rounded-lg p-2 text-sm"
                 rows={3}
                 placeholder="Enter reason here..."
               />
             </div>
           </div>
-          
+
           <div className="mt-6 flex justify-end gap-2">
             <button onClick={onClose} className="px-4 py-2 bg-gray-100 text-gray-700 rounded-lg text-sm font-bold">Close</button>
             <button onClick={handleConfirm} className="px-4 py-2 bg-red-600 text-white rounded-lg text-sm font-bold hover:bg-red-700">Confirm Cancel</button>

@@ -429,7 +429,7 @@ function Home({ isMarketingMode: propMarketingMode }) {
 
           if (productItems && productItems.length > 0) {
             for (const item of productItems) {
-              await removeFromCart(productId, 'product', { variantId: item.variantId });
+              await removeFromCart(productId, 'product', { cartItemId: item.id, variantId: item.variantId });
             }
           } else {
             await removeFromCart(productId, 'product');
@@ -634,11 +634,12 @@ function Home({ isMarketingMode: propMarketingMode }) {
   // Determine API base URL (env or relative)
 const batchUrl = isMarketingMode ? '/ultra-fast/batch?marketing=true' : '/ultra-fast/batch';
   const { data: homeBatchData, loading: hookLoading, error: hookError, refresh: refreshHomeData } = usePersistentFetch(
-    // FORCE CACHE BUST FROM V15 -> V16
-    `home_data_v19_critical_refresh_${isMarketingMode ? 'marketing' : 'personal'}`,
+    // FORCE CACHE BUST FROM V19 -> V20
+    `home_data_v20_critical_refresh_${isMarketingMode ? 'marketing' : 'personal'}`,
     batchUrl,
     {
-      staleTime: 5 * 60 * 1000, // 5 minutes stale time
+      staleTime: 60 * 1000, // 1 minute fallback stale time; busted immediately on realtime updates
+      scopes: ['products', 'services', 'fastfood', 'fast-food', 'categories', 'hero-promotions'],
       transform: cleanHomeDataForCache
     }
   );
@@ -679,9 +680,7 @@ const batchUrl = isMarketingMode ? '/ultra-fast/batch?marketing=true' : '/ultra-
       return 0;
     });
 
-    const fastFoodLimit = Math.min(sortedFastFood.length, itemsPerRow * 2);
-    const initialFastFood = sortedFastFood.slice(0, Math.max(fastFoodLimit, 12));
-    setFastFoodData(initialFastFood);
+    setFastFoodData(sortedFastFood);
 
     // 4. Set Hero Promotions — allow those with marketing-eligible products OR custom banner image / video
     const validPromos = (heroPromotions || []).filter(p => {
@@ -842,7 +841,7 @@ const batchUrl = isMarketingMode ? '/ultra-fast/batch?marketing=true' : '/ultra-
   const loadData = refreshHomeData;
 
   // Real-time synchronization: refresh the homepage content when related items are modified
-  useRealtimeSync(['products', 'services', 'fastfood', 'maintenance', 'platform_settings'], loadData);
+  useRealtimeSync(['products', 'services', 'fastfood', 'fast-food', 'maintenance', 'platform_settings'], loadData);
 
   // Initial load handled by hook
   // useEffect(() => {
@@ -1080,6 +1079,7 @@ const batchUrl = isMarketingMode ? '/ultra-fast/batch?marketing=true' : '/ultra-
           <FastFoodSection
             initialData={sortedFastFoodData}
             initialTotal={homeBatchData?.pagination?.totalFastFood || 0}
+            initialCounts={homeBatchData?.pagination?.fastFoodCounts}
           />
         )}
         {isSectionVisible('products') && (

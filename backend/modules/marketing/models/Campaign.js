@@ -1,85 +1,75 @@
-const mongoose = require('mongoose');
+'use strict';
 
-const campaignSchema = new mongoose.Schema({
-  name: {
-    type: String,
-    required: true,
-    trim: true
-  },
-  description: {
-    type: String,
-    required: true
-  },
-  status: {
-    type: String,
-    enum: ['draft', 'active', 'paused', 'completed', 'rejected'],
-    default: 'draft'
-  },
-  startDate: {
-    type: Date,
-    required: true
-  },
-  endDate: {
-    type: Date,
-    required: true
-  },
-  budget: {
-    type: Number,
-    required: true,
-    min: 0
-  },
-  targetAudience: {
-    type: String,
-    required: true
-  },
-  platforms: [{
-    type: String,
-    enum: ['facebook', 'twitter', 'instagram', 'linkedin', 'whatsapp', 'telegram']
-  }],
-  createdBy: {
-    type: mongoose.Schema.Types.ObjectId,
-    ref: 'User',
-    required: true
-  },
-  approvedBy: {
-    type: mongoose.Schema.Types.ObjectId,
-    ref: 'User'
-  },
-  metrics: {
-    impressions: { type: Number, default: 0 },
-    clicks: { type: Number, default: 0 },
-    conversions: { type: Number, default: 0 },
-    spend: { type: Number, default: 0 }
-  },
-  creative: {
-    imageUrl: String,
-    headline: String,
-    description: String,
-    cta: String
-  }
-}, {
-  timestamps: true,
-  toJSON: { virtuals: true },
-  toObject: { virtuals: true }
-});
+module.exports = (sequelize, DataTypes) => {
+  const Campaign = sequelize.define('Campaign', {
+    id: {
+      type: DataTypes.INTEGER,
+      autoIncrement: true,
+      primaryKey: true
+    },
+    name: {
+      type: DataTypes.STRING(255),
+      allowNull: false
+    },
+    description: {
+      type: DataTypes.TEXT,
+      allowNull: false
+    },
+    status: {
+      type: DataTypes.ENUM('draft', 'pending_approval', 'active', 'paused', 'completed', 'rejected'),
+      defaultValue: 'draft',
+      allowNull: false
+    },
+    startDate: {
+      type: DataTypes.DATE,
+      allowNull: false
+    },
+    endDate: {
+      type: DataTypes.DATE,
+      allowNull: false
+    },
+    budget: {
+      type: DataTypes.DECIMAL(10, 2),
+      allowNull: false,
+      defaultValue: 0
+    },
+    targetAudience: {
+      type: DataTypes.STRING(500),
+      allowNull: false
+    },
+    platforms: {
+      type: DataTypes.JSON,
+      defaultValue: []
+    },
+    createdBy: {
+      type: DataTypes.INTEGER,
+      allowNull: false
+    },
+    approvedBy: {
+      type: DataTypes.INTEGER,
+      allowNull: true
+    },
+    feedback: {
+      type: DataTypes.TEXT,
+      allowNull: true
+    },
+    creative: {
+      type: DataTypes.JSON,
+      defaultValue: {}
+    },
+    metrics: {
+      type: DataTypes.JSON,
+      defaultValue: { impressions: 0, clicks: 0, conversions: 0, spend: 0 }
+    }
+  }, {
+    tableName: 'campaigns',
+    timestamps: true
+  });
 
-// Indexes for better query performance
-campaignSchema.index({ createdBy: 1, status: 1 });
-campaignSchema.index({ startDate: 1, endDate: 1 });
+  Campaign.associate = (models) => {
+    Campaign.belongsTo(models.User, { foreignKey: 'createdBy', as: 'creator' });
+    Campaign.belongsTo(models.User, { foreignKey: 'approvedBy', as: 'approver' });
+  };
 
-// Virtual for campaign duration in days
-campaignSchema.virtual('durationInDays').get(function() {
-  return Math.ceil((this.endDate - this.startDate) / (1000 * 60 * 60 * 24));
-});
-
-// Pre-save hook to validate dates
-campaignSchema.pre('save', function(next) {
-  if (this.startDate >= this.endDate) {
-    throw new Error('End date must be after start date');
-  }
-  next();
-});
-
-const Campaign = mongoose.model('Campaign', campaignSchema);
-
-module.exports = Campaign;
+  return Campaign;
+};

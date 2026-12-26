@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+﻿import React, { useState, useEffect, useCallback } from 'react';
 import subscriptionService from '@/shared/services/subscriptionService';
 import api from '@/shared/services/api';
 import { toast } from 'react-toastify';
@@ -6,7 +6,7 @@ import LoadingSpinner from '@/shared/components/LoadingSpinner';
 import MealPlanBuilder from '@/shared/components/MealPlanBuilder';
 import useScrollLock from '@/hooks/useScrollLock';
 
-export default function AdminPlanEditorModal({ plan, onClose, onSave }) {
+export default function AdminPlanEditorModal({ plan, onClose, onSave, initialPackages = [] }) {
   useScrollLock(true);
   const isEditing = !!plan;
 
@@ -17,7 +17,7 @@ export default function AdminPlanEditorModal({ plan, onClose, onSave }) {
     type:            plan?.type            || 'seller',
     status:          plan?.status          || 'Draft',
     price:           plan?.price           || 0,
-    billingCycle:    plan?.billingCycle     || 'weekly',
+    billingCycle:    plan?.billingCycle     || (plan?.type === 'meal' ? null : 'weekly'),
     currency:        plan?.currency        || 'KES',
     gracePeriodDays: plan?.type === 'meal' ? 0 : (plan?.gracePeriodDays ?? 3),
     trialPeriodDays: plan?.trialPeriodDays  ?? 0,
@@ -60,7 +60,7 @@ export default function AdminPlanEditorModal({ plan, onClose, onSave }) {
   const [computedPrice,   setComputedPrice]   = useState(plan?.price || 0);
 
   // ── Support data ──────────────────────────────────────────────────────────
-  const [benefitPackages, setBenefitPackages] = useState([]);
+  const [benefitPackages, setBenefitPackages] = useState(Array.isArray(initialPackages) ? initialPackages : []);
   const [fastFoodItems,   setFastFoodItems]   = useState([]);
   const [loadingFoods,    setLoadingFoods]    = useState(false);
   const [isSaving,        setIsSaving]        = useState(false);
@@ -77,15 +77,19 @@ export default function AdminPlanEditorModal({ plan, onClose, onSave }) {
   // Auto-sync price for meal plans (computed by MealPlanBuilder)
   useEffect(() => {
     if (formData.type === 'meal') {
-      setFormData(prev => ({ ...prev, price: computedPrice, billingCycle: 'weekly' }));
+      // Meal plans are one-time payments — billingCycle stays null (not 'weekly'/'monthly')
+      setFormData(prev => ({ ...prev, price: computedPrice, billingCycle: null }));
     }
   }, [computedPrice, formData.type]);
 
   const fetchBenefitPackages = async () => {
     try {
       const data = await subscriptionService.getBenefitPackages();
-      setBenefitPackages(data || []);
-    } catch { toast.error('Failed to load benefit packages'); }
+      const list = Array.isArray(data) ? data : (data?.packages || []);
+      setBenefitPackages(list);
+    } catch {
+      toast.error('Failed to load benefit packages');
+    }
   };
 
   const fetchFoods = async () => {
@@ -243,7 +247,7 @@ export default function AdminPlanEditorModal({ plan, onClose, onSave }) {
                   setFormData(prev => ({
                     ...prev, type: t,
                     gracePeriodDays: t === 'meal' ? 0 : (prev.gracePeriodDays || 3),
-                    billingCycle:    t === 'meal' ? 'weekly' : prev.billingCycle,
+                    billingCycle:    t === 'meal' ? null : prev.billingCycle,
                   }));
                   setFieldErrors(prev => ({ ...prev, type: undefined }));
                 }}
@@ -355,7 +359,7 @@ export default function AdminPlanEditorModal({ plan, onClose, onSave }) {
               onDescriptionChange={set('description')}
               billingCycle={formData.billingCycle}
               onBillingCycleChange={set('billingCycle')}
-              benefitPackages={benefitPackages.filter(p => p.type === 'meal')}
+              benefitPackages={benefitPackages}
               selectedPackageId={formData.benefitPackageId ? parseInt(formData.benefitPackageId) : null}
               onPackageChange={(id) => setFormData(p => ({ ...p, benefitPackageId: id ? String(id) : '' }))}
               activeBenefits={activeBenefits}
@@ -389,26 +393,85 @@ export default function AdminPlanEditorModal({ plan, onClose, onSave }) {
 
               {/* Benefit package selector for non-meal plans */}
               <div className="rounded-2xl border border-blue-100 bg-blue-50/60 p-5 space-y-3">
-                <h4 className="font-bold text-gray-900 text-sm">Benefit Package Assignment</h4>
-                <select value={formData.benefitPackageId}
-                  onChange={e => setFormData(p => ({...p, benefitPackageId: e.target.value}))}
-                  className="block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500 sm:text-sm p-2 border">
-                  <option value="">-- No Package --</option>
-                  {benefitPackages.filter(p => p.type === formData.type).map(p => (
-                    <option key={p.id} value={p.id}>{p.name}</option>
-                  ))}
-                </select>
+                <div className="flex items-center justify-between">
+                  <h4 className="font-bold text-gray-900 text-sm">Benefit Package Assignment</h4>
+                  <span className="text-xs text-blue-700 bg-blue-100/80 px-2.5 py-0.5 rounded-full font-medium">
+                    Plan Type: <strong className="capitalize">{formData.type}</strong>
+                  </span>
+                </div>
+
                 {(() => {
-                  const pkg = benefitPackages.find(p => String(p.id) === formData.benefitPackageId);
+                  const matchingPackages = benefitPackages.filter(p => p.type === formData.type);
+                  const otherPackages = benefitPackages.filter(p => p.type !== formData.type);
+
+                  return (
+                    <>
+                      <select
+                        value={formData.benefitPackageId}
+                        onChange={e => setFormData(p => ({ ...p, benefitPackageId: e.target.value }))}
+                        className="block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500 sm:text-sm p-2 border bg-white"
+                      >
+                        <option value="">-- No Package --</option>
+                        {matchingPackages.length > 0 && (
+                          <optgroup label={`Packages for ${formData.type.toUpperCase()} Plans`}>
+                            {matchingPackages.map(p => (
+                              <option key={p.id} value={p.id}>
+                                {p.name} ({p.benefits?.length || 0} benefits)
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
+                        {otherPackages.length > 0 && (
+                          <optgroup label="Packages for Other Plan Types">
+                            {otherPackages.map(p => (
+                              <option key={p.id} value={p.id}>
+                                {p.name} ({p.type} plan — {p.benefits?.length || 0} benefits)
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
+                      </select>
+
+                      {benefitPackages.length === 0 ? (
+                        <p className="text-xs text-gray-500">
+                          No benefit packages created yet. You can create one in the <strong>Packages</strong> tab.
+                        </p>
+                      ) : matchingPackages.length === 0 && otherPackages.length > 0 ? (
+                        <div className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-2.5 space-y-1">
+                          <p className="font-semibold flex items-center gap-1.5">
+                            <span>ℹ️</span> Found {otherPackages.length} package(s) configured for other plan types:
+                          </p>
+                          <ul className="list-disc list-inside text-amber-700 pl-1">
+                            {otherPackages.map(p => (
+                              <li key={p.id}>
+                                <strong>"{p.name}"</strong> (Type: <em>{p.type}</em>)
+                              </li>
+                            ))}
+                          </ul>
+                          <p className="text-amber-600 pt-0.5">
+                            You can assign it from the dropdown above, or switch the <strong>Type</strong> field at the top to match.
+                          </p>
+                        </div>
+                      ) : null}
+                    </>
+                  );
+                })()}
+
+                {(() => {
+                  const pkg = benefitPackages.find(p => String(p.id) === String(formData.benefitPackageId));
                   if (!pkg?.benefits?.length) return null;
                   return (
-                    <ul className="mt-2 space-y-1">
-                      {pkg.benefits.map((b, i) => (
-                        <li key={i} className="text-xs bg-white/60 rounded px-3 py-1.5 border border-blue-200/50">
-                          <span className="font-semibold text-blue-900">{b.feature?.name || b.featureName || b.featureCode}</span>
-                        </li>
-                      ))}
-                    </ul>
+                    <div className="pt-2">
+                      <p className="text-xs font-semibold text-gray-700 mb-1.5">Included Benefits in "{pkg.name}":</p>
+                      <ul className="space-y-1 max-h-36 overflow-y-auto">
+                        {pkg.benefits.map((b, i) => (
+                          <li key={i} className="text-xs bg-white/80 rounded px-3 py-1.5 border border-blue-200/50 flex justify-between items-center">
+                            <span className="font-semibold text-blue-900">{b.feature?.name || b.featureName || b.featureCode}</span>
+                            <span className="text-gray-500 text-[11px] capitalize">{b.limitType}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
                   );
                 })()}
               </div>

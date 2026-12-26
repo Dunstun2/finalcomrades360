@@ -2,7 +2,7 @@ const { Op } = require('sequelize');
 const path = require('path');
 const { v4: uuidv4 } = require('uuid');
 const { Product, ProductReview, User, Category, Subcategory, ProductDeletionRequest, sequelize } = require('../../../database/models.registry');
-const { Subscription, Plan, PlanBenefit, Feature } = require('../../../database/models.registry');
+const { Subscription, Plan, Benefit, Feature } = require('../../../database/models.registry');
 const relatedProductsModule = require('../../relatedProducts');
 const { validateAndNormalizeImages, validateImageFile, generateUniqueFilename, cleanupOrphanedImages, ensureImagesExist, optimizeImage } = require('../../../utils/imageValidation');
 const cacheService = require('../../../scripts/services/cacheService');
@@ -276,7 +276,7 @@ const createProduct = async (req, res, next) => {
       try {
         const activeSubs = await Subscription.findAll({
           where: { userId: sellerId, status: ['Active', 'Trial'] },
-          include: [{ model: Plan, as: 'plan', include: [{ model: PlanBenefit, as: 'benefits', include: [{ model: Feature, as: 'feature' }] }] }]
+          include: [{ model: Plan, as: 'plan', include: [{ model: Benefit, as: 'benefits', include: [{ model: Feature, as: 'feature' }] }] }]
         });
 
         let maxProductsLimit = null; // null means unlimited (no subscription or no limit set)
@@ -2789,7 +2789,7 @@ const toggleProductBoost = async (req, res) => {
       // Check subscription quota
       const activeSubs = await Subscription.findAll({
         where: { userId: product.sellerId, status: ['Active', 'Trial'] },
-        include: [{ model: Plan, as: 'plan', include: [{ model: PlanBenefit, as: 'benefits', include: [{ model: Feature, as: 'feature' }] }] }]
+        include: [{ model: Plan, as: 'plan', include: [{ model: Benefit, as: 'benefits', include: [{ model: Feature, as: 'feature' }] }] }]
       });
 
       let boostLimit = null;
@@ -2848,7 +2848,7 @@ const toggleProductFeature = async (req, res) => {
       // Check if seller has featured_product benefit
       const activeSubs = await Subscription.findAll({
         where: { userId: product.sellerId, status: ['Active', 'Trial'] },
-        include: [{ model: Plan, as: 'plan', include: [{ model: PlanBenefit, as: 'benefits', include: [{ model: Feature, as: 'feature' }] }] }]
+        include: [{ model: Plan, as: 'plan', include: [{ model: Benefit, as: 'benefits', include: [{ model: Feature, as: 'feature' }] }] }]
       });
 
       let hasFeatureBenefit = false;
