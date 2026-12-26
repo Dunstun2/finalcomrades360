@@ -1,5 +1,55 @@
 const { PaymentMethod, Op, sequelize } = require('../../../database/models.registry');
 
+// Short-lived in-memory cache for active payment methods so Checkout / Wallet / Vouchers
+// don't hit MySQL repeatedly when total changes or concurrent requests arrive.
+const ENABLED_METHODS_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
+let enabledMethodsCache = {
+  data: null,
+  expiresAt: 0,
+  inFlight: null
+};
+
+const getEnabledPaymentMethodsCached = async () => {
+  const now = Date.now();
+  if (Array.isArray(enabledMethodsCache.data) && enabledMethodsCache.expiresAt > now) {
+    return enabledMethodsCache.data;
+  }
+  if (enabledMethodsCache.inFlight) {
+    return enabledMethodsCache.inFlight;
+  }
+
+  enabledMethodsCache.inFlight = PaymentMethod.findAll({
+    where: {
+      isEnabled: true,
+      isLocked: false
+    },
+    order: [['displayOrder', 'ASC']],
+    raw: true
+  })
+    .then((rows) => {
+      enabledMethodsCache = {
+        data: rows,
+        expiresAt: Date.now() + ENABLED_METHODS_CACHE_TTL_MS,
+        inFlight: null
+      };
+      return rows;
+    })
+    .catch((err) => {
+      enabledMethodsCache.inFlight = null;
+      throw err;
+    });
+
+  return enabledMethodsCache.inFlight;
+};
+
+const invalidatePaymentMethodsCache = () => {
+  enabledMethodsCache = {
+    data: null,
+    expiresAt: 0,
+    inFlight: null
+  };
+};
+
 class PaymentMethodController {
   /**
    * Public: Get all active payment methods matching the current scope, cart amount, and context
@@ -25,14 +75,8 @@ class PaymentMethodController {
         }
       }
 
-      // Fetch all enabled payment methods
-      const allEnabled = await PaymentMethod.findAll({
-        where: {
-          isEnabled: true,
-          isLocked: false
-        },
-        order: [['displayOrder', 'ASC']]
-      });
+      // Serve enabled payment methods from cache (sub-millisecond in production)
+      const allEnabled = await getEnabledPaymentMethodsCached();
 
       const filtered = allEnabled.filter(method => {
         // For wallet_deposit scope: exclude internal/non-fundable methods
@@ -231,6 +275,8 @@ class PaymentMethodController {
         lockedReason: null
       });
 
+      invalidatePaymentMethodsCache();
+
       return res.status(201).json({
         success: true,
         message: `Payment method "${method.name}" created successfully.`,
@@ -302,6 +348,7 @@ class PaymentMethodController {
       if (badgeText !== undefined) updates.badgeText = badgeText ? badgeText.trim() : null;
 
       await method.update(updates);
+      invalidatePaymentMethodsCache();
 
       return res.json({
         success: true,
@@ -336,6 +383,7 @@ class PaymentMethodController {
 
       const newStatus = !method.isEnabled;
       await method.update({ isEnabled: newStatus });
+      invalidatePaymentMethodsCache();
 
       return res.json({
         success: true,
@@ -368,6 +416,7 @@ class PaymentMethodController {
           );
         }
         await t.commit();
+        invalidatePaymentMethodsCache();
         return res.json({ success: true, message: 'Payment methods display order updated.' });
       } catch (e) {
         await t.rollback();
@@ -402,6 +451,7 @@ class PaymentMethodController {
       }
 
       await method.destroy();
+      invalidatePaymentMethodsCache();
 
       return res.json({
         success: true,

@@ -1,14 +1,41 @@
 const express = require('express');
 const router = express.Router();
 const paymentMethodController = require('../controllers/paymentMethod.controller');
-const { auth, adminOnly, optionalAuth } = require('../../../middleware/auth');
+const { auth, adminOnly } = require('../../../middleware/auth');
+const jwt = require('jsonwebtoken');
+
+/**
+ * Lightweight optional token parser for /available: avoids an extra User.findByPk
+ * MySQL query on every checkout load while still recognizing logged-in user roles.
+ */
+const parseOptionalRoleOnly = (req, _res, next) => {
+  const token = req.header('Authorization')?.replace('Bearer ', '') ||
+    req.header('x-access-token') ||
+    req.header('X-Access-Token') ||
+    req.query.token;
+
+  if (token && process.env.JWT_SECRET) {
+    try {
+      const decoded = jwt.verify(token, process.env.JWT_SECRET);
+      if (decoded?.id) {
+        req.user = {
+          id: decoded.id,
+          role: decoded.role || 'customer',
+          roles: decoded.roles || [decoded.role || 'customer']
+        };
+      }
+    } catch (_) {
+      // Invalid/expired token — proceed as guest
+    }
+  }
+  next();
+};
 
 /**
  * Public Route:
  * Fetch active, eligible payment methods for storefront (Marketplace, FastFood, Vouchers, Subscriptions)
- * Optional auth attaches user info (role) if logged in, but guests can check out too.
  */
-router.get('/available', optionalAuth, (req, res) => paymentMethodController.getAvailablePaymentMethods(req, res));
+router.get('/available', parseOptionalRoleOnly, (req, res) => paymentMethodController.getAvailablePaymentMethods(req, res));
 
 /**
  * Admin Management Routes:
