@@ -168,10 +168,11 @@ const getUltraFastHomepageProducts = async (req, res) => {
 const getHomepageBatchData = async (req, res) => {
   const startTime = Date.now();
   const isMarketing = req.query.marketing === 'true';
+  const includeCategories = req.query.includeCategories !== 'false';
 
   try {
-    // FORCE CACHE BUST FROM V9 -> V10
-    const cacheKey = `homepage:batch:v10:${isMarketing ? 'marketing' : 'standard'}`;
+    // Keep response variants separate because homepage requests can omit categories.
+    const cacheKey = `homepage:batch:v11:${isMarketing ? 'marketing' : 'standard'}:${includeCategories ? 'with-categories' : 'without-categories'}`;
     const ignoreCache = req.query.ignoreCache === 'true';
     const cachedData = ignoreCache ? null : await cacheService.get(cacheKey);
     if (cachedData) {
@@ -227,7 +228,7 @@ const getHomepageBatchData = async (req, res) => {
               required: false
             }],
             order: [['createdAt', 'DESC']],
-            limit: 48,
+            limit: 18,
             subQuery: false
           }),
           Product.count({ where: whereClause })
@@ -241,6 +242,7 @@ const getHomepageBatchData = async (req, res) => {
 
     const fetchCategories = async () => {
       try {
+        if (!includeCategories) return [];
         const { Category, Subcategory, Product } = require('../../../database/models.registry');
 
         // 1. Fetch base categories
@@ -323,7 +325,7 @@ const getHomepageBatchData = async (req, res) => {
               limit: 1
             }],
             order: [['createdAt', 'DESC']],
-            limit: 48
+            limit: 18
           }),
           Service.count({ where: whereClause })
         ]);
@@ -372,7 +374,7 @@ const getHomepageBatchData = async (req, res) => {
               { model: User, as: 'vendorDetail', attributes: ['id', 'name', 'businessName', 'fastFoodDeliveryFee'] }
             ],
             order: [['createdAt', 'DESC']],
-            limit: 48
+            limit: 18
           }),
           FastFood.count({ where: whereClause }),
           FastFood.count({
