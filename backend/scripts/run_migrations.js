@@ -125,4 +125,18 @@ async function runMigrations() {
   }
 }
 
-runMigrations();
+// Kill the process after 60s to prevent cPanel deploy from hanging forever
+const deployTimeout = setTimeout(() => {
+  console.error('\n❌ Migration timed out after 60 seconds. Forcing exit.');
+  process.exit(1);
+}, 60000);
+deployTimeout.unref();
+
+runMigrations().then(() => {
+  clearTimeout(deployTimeout);
+  process.exit(0);
+}).catch((err) => {
+  clearTimeout(deployTimeout);
+  console.error(err);
+  process.exit(1);
+});

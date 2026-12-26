@@ -5,13 +5,13 @@ if ('serviceWorker' in navigator) {
     for (const registration of registrations) {
       registration.unregister();
     }
-  }).catch(() => {});
+  }).catch(() => { });
   // Also clear API-related caches left by old SWs
   caches.keys().then((cacheNames) => {
     cacheNames.forEach((cacheName) => {
       caches.delete(cacheName);
     });
-  }).catch(() => {});
+  }).catch(() => { });
 }
 
 import React from 'react'
@@ -19,7 +19,6 @@ import { createRoot } from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
 import { BrowserRouter } from 'react-router-dom'
-import { ToastProvider, ToastViewport } from '@/shared/components/toast'
 import App from '@/App.jsx'
 import { PlatformProvider } from '@/contexts/PlatformContext';
 import '@/styles/global.css' // Global styles with standard dimensions

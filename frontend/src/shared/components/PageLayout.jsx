@@ -21,7 +21,10 @@ const PageLayout = ({ children, title, description, fluid = false }) => {
     document.head.appendChild(fontPreload);
 
     return () => {
-      document.head.removeChild(fontPreload);
+      // Guard against double-cleanup from React Strict Mode or Suspense re-mounts
+      if (document.head.contains(fontPreload)) {
+        document.head.removeChild(fontPreload);
+      }
     };
   }, []);
 

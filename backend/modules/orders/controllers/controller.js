@@ -1,39 +1,29 @@
-const { sequelize } = require('../../../database/database');
-// Safe cache import — falls back to no-op stub if Redis/cache service unavailable
+﻿const { sequelize } = require('../../../database/database');
+// Safe cache import ΓÇö falls back to no-op stub if Redis/cache service unavailable
 let cacheService;
 try {
   cacheService = require('../../../scripts/services/cacheService');
 } catch (e) {
-  cacheService = { delPattern: async () => { }, get: async () => null, set: async () => { }, del: async () => { } };
+  cacheService = { delPattern: async () => {}, get: async () => null, set: async () => {}, del: async () => {} };
   console.warn('[orderController] cacheService not found, cache invalidation disabled:', e.message);
 }
-const { Product, User, Wallet, Transaction, Order, OrderItem, Commission, DeliveryAgentProfile, Cart, FastFood, Service, DeliveryTask, DeliveryCharge, Warehouse, PickupStation, FastFoodPickupPoint, PlatformConfig, Notification, HandoverCode, Batch, Payment, Otp, Subscription, Plan } = require('../../../database/models.registry');
+const { Product, User, Wallet, Transaction, Order, OrderItem, Commission, DeliveryAgentProfile, Cart, FastFood, Service, DeliveryTask, DeliveryCharge, Warehouse, PickupStation, FastFoodPickupPoint, PlatformConfig, Notification, HandoverCode, Batch, Payment, Otp } = require('../../../database/models.registry');
 
 const { calculateCommission: createCommissionRecords } = require('../../finance/controllers/commission.controller');
 const { isValidTransition, getValidTransitionsForOrder, autoCreateDeliveryTask } = require('./transition.controller');
 const { calculateItemCommission } = require('../../../utils/commissionUtils');
 const { sendEmail } = require('../../../utils/mailer');
-const {
-  sendMessage
+const { 
+  sendMessage 
 } = require('../../../utils/messageService');
-const {
+const { 
   notifyCustomerReadyForPickupStation,
   notifyCustomerSellerConfirmed,
   notifyCustomerOrderCancelled,
   notifyCustomerOrderPlaced,
   notifyMarketerOrderPlaced,
-  resolveCodMobileMoneyDetails,
   logNotify
 } = require('../../../utils/notificationHelpers');
-
-// FastFood Worker Notifier (notify assigned kitchen workers on new orders)
-let fastfoodWorkerNotifier;
-try {
-  fastfoodWorkerNotifier = require('../../../utils/fastfoodWorkerNotifier');
-} catch (e) {
-  fastfoodWorkerNotifier = { notifyFastFoodWorkersOnNewOrder: async () => { } };
-  console.warn('[orderController] fastfoodWorkerNotifier not found:', e.message);
-}
 const { Op } = require('sequelize');
 const bcrypt = require('bcryptjs');
 const { creditPending, revertPending } = require('../../../utils/walletHelpers');
@@ -76,10 +66,10 @@ const resolveVariantDetails = (product, type, variantId, comboId) => {
     const target = String(variantId).toLowerCase();
     const matched = Array.isArray(variants)
       ? variants.find((v) => {
-        if (!v || typeof v !== 'object') return false;
-        const candidates = [v.id, v.name, v.size, v.sku].filter(Boolean).map((x) => String(x).toLowerCase());
-        return candidates.includes(target);
-      })
+          if (!v || typeof v !== 'object') return false;
+          const candidates = [v.id, v.name, v.size, v.sku].filter(Boolean).map((x) => String(x).toLowerCase());
+          return candidates.includes(target);
+        })
       : null;
 
     if (matched) {
@@ -391,7 +381,7 @@ const getOrderRoutePolicy = async (orderId, transaction = undefined) => {
 
 // Create order from cart (checkout)
 const createOrderFromCart = async (req, res) => {
-  console.log('🔍 DEBUG: [orderController.js] createOrderFromCart called - VERIFY_CODE_V2_ACTIVE');
+  console.log('≡ƒöì DEBUG: [orderController.js] createOrderFromCart called - VERIFY_CODE_V2_ACTIVE');
 
   const {
     deliveryAddress,
@@ -411,85 +401,47 @@ const createOrderFromCart = async (req, res) => {
     paymentProofUrl,
     paymentId, // New field to link pre-initiated payment
     deliveryTimePreference, // New optional field
-    promoCode, // Promo code logic
-    voucherCode // Voucher credit logic
+    promoCode // Promo code logic
   } = req.body;
-
+  
   // Safely extract userId - will be null for guest checkouts
   const userId = req.user ? req.user.id : null;
   const effectiveReferralCode = referralCode || primaryReferralCode;
   const customerPhone = req.body.customerPhone;
   const isMarketingOrder = req.body.isMarketingOrder || false;
 
-  // Verification Check: Force verified phone for all customers placing orders (except marketer proxy orders)
-  let orderUser = null;
-  if (!isMarketingOrder) {
-    if (userId) {
-      orderUser = await User.findByPk(userId);
-      const hasRealPhone = Boolean(
-        orderUser?.phone &&
-        !String(orderUser.phone).startsWith('nophone_') &&
-        !String(orderUser.phone).startsWith('placeholder-')
-      );
+  // Guest Verification Check: Force OTP verification for non-logged in users
+  if (!userId && !isMarketingOrder) {
+    if (!customerPhone) {
+      return res.status(400).json({ success: false, message: 'Phone number is required for guest checkout' });
+    }
+    
+    try {
+      const { normalizeKenyanPhone } = require('../../../middleware/validators');
+      const normalizedPhone = normalizeKenyanPhone(customerPhone);
+      
+      const verifiedOtp = await Otp.findOne({
+        where: {
+          phone: normalizedPhone,
+          isVerified: true
+        }
+      });
 
-      if (!hasRealPhone || !orderUser.phoneVerified) {
+      if (!verifiedOtp || new Date() > verifiedOtp.expiresAt) {
         return res.status(403).json({
           success: false,
-          code: 'PHONE_VERIFICATION_REQUIRED',
-          message: 'A verified phone number is required to place an order. Please verify your phone number at checkout first.'
+          message: 'Phone number verification required. Please verify your phone number via OTP first.'
         });
       }
-    } else {
-      // Guest Verification Check: Force OTP verification for non-logged in users
-      if (!customerPhone) {
-        return res.status(400).json({ success: false, message: 'Phone number is required for guest checkout' });
-      }
-
-      try {
-        const { normalizeKenyanPhone } = require('../../../middleware/validators');
-        const normalizedPhone = normalizeKenyanPhone(customerPhone);
-
-        let verifiedOtp = await Otp.findOne({
-          where: {
-            phone: normalizedPhone,
-            isVerified: true
-          }
-        });
-
-        // Also accept active OTP verification completed on the voucher's registered phone
-        if ((!verifiedOtp || new Date() > verifiedOtp.expiresAt) && voucherCode) {
-          const { Voucher } = require('../../../database/models.registry');
-          const linkedVoucher = await Voucher.findOne({ where: { code: String(voucherCode).trim().toUpperCase() } });
-          const vPhone = linkedVoucher && (linkedVoucher.isGift && linkedVoucher.recipientPhone ? linkedVoucher.recipientPhone : linkedVoucher.buyerPhone);
-          if (vPhone && vPhone !== 'System') {
-            try {
-              const normalizedVoucherPhone = normalizeKenyanPhone(vPhone);
-              verifiedOtp = await Otp.findOne({
-                where: {
-                  phone: normalizedVoucherPhone,
-                  isVerified: true
-                }
-              });
-            } catch (_) { }
-          }
-        }
-
-        if (!verifiedOtp || new Date() > verifiedOtp.expiresAt) {
-          return res.status(403).json({
-            success: false,
-            message: 'Phone number verification required. Please verify your phone number via OTP first.'
-          });
-        }
-
-        console.log(`✅ Guest phone ${normalizedPhone} verified. Proceeding with order...`);
-      } catch (err) {
-        console.error('Guest verification error:', err);
-        // If normalization fails, we'll catch it later or here
-      }
+      
+      console.log(`Γ£à Guest phone ${normalizedPhone} verified. Proceeding with order...`);
+    } catch (err) {
+      console.error('Guest verification error:', err);
+      // If normalization fails, we'll catch it later or here
     }
   }
 
-  console.log('⚙️ Backend: Starting order creation process...');
+  console.log('ΓÜÖ∩╕Å Backend: Starting order creation process...');
 
   // Step 1: Validate required fields
   if (deliveryMethod === 'home_delivery' && !deliveryAddress) {
@@ -515,14 +467,14 @@ const createOrderFromCart = async (req, res) => {
 
   const t = await sequelize.transaction();
   try {
-    console.log('📦 Backend: Getting user cart...');
+    console.log('≡ƒôª Backend: Getting user cart...');
 
     // Step 2: Get user's cart or use provided items
     let cartItems;
     if (items && items.length > 0) {
       // Use provided items from frontend
       cartItems = [];
-      console.log('🔍 Backend Debug: Processing provided items:', JSON.stringify(items, null, 2));
+      console.log('≡ƒöì Backend Debug: Processing provided items:', JSON.stringify(items, null, 2));
       for (const item of items) {
         let product;
         if (item.type === 'fastfood') {
@@ -549,7 +501,7 @@ const createOrderFromCart = async (req, res) => {
           throw new Error(`Item not found: ${item.type} with ID ${item.productId}`);
         }
       }
-      console.log('✅ Backend: All provided items resolved successfully. Count:', cartItems.length);
+      console.log('Γ£à Backend: All provided items resolved successfully. Count:', cartItems.length);
     } else {
       // Get cart from database
       cartItems = await Cart.findAll({
@@ -580,11 +532,11 @@ const createOrderFromCart = async (req, res) => {
     try {
       const config = await PlatformConfig.findOne({ where: { key: 'batch_system_enabled' }, transaction: t });
       batchSystemEnabled = config && config.value === 'true';
-
+      
       if (batchSystemEnabled) {
         const rawStatusCandidates = ['Scheduled', 'In Progress', 'scheduled', 'in progress', 'in_progress', 'active'];
         activeBatchCount = await Batch.count({
-          where: {
+          where: { 
             status: { [Op.in]: rawStatusCandidates },
             isActive: true
           },
@@ -603,7 +555,7 @@ const createOrderFromCart = async (req, res) => {
       });
     }
 
-    console.log(`✅ Backend: Cart retrieved (${cartItems.length} items), validating items... Batch System: ${batchSystemEnabled}`);
+    console.log(`Γ£à Backend: Cart retrieved (${cartItems.length} items), validating items... Batch System: ${batchSystemEnabled}`);
 
     // Step 3: Validate cart items and extract one shared fastfood batchId
     let sharedBatchId = null;
@@ -611,13 +563,13 @@ const createOrderFromCart = async (req, res) => {
     for (const cartItem of cartItems) {
       const product = cartItem.product;
       const isFastFood = cartItem.type === 'fastfood';
-
+      
       if (isFastFood) {
         if (batchSystemEnabled && cartItem.batchId) {
           fastFoodBatchIds.add(String(cartItem.batchId));
         }
       }
-      console.log(`🔍 Backend Debug: Validating item ${product?.name} (Type: ${cartItem.type})`);
+      console.log(`≡ƒöì Backend Debug: Validating item ${product?.name} (Type: ${cartItem.type})`);
 
       // Check if active/approved
       const isActive = isFastFood ? product.isActive : product.approved;
@@ -658,11 +610,6 @@ const createOrderFromCart = async (req, res) => {
 
     if (fastFoodBatchIds.size === 1) {
       sharedBatchId = Number(Array.from(fastFoodBatchIds)[0]);
-    } else if (!sharedBatchId && req.body.batchId) {
-      const parsedBodyBatchId = Number(req.body.batchId);
-      if (!Number.isNaN(parsedBodyBatchId) && parsedBodyBatchId > 0) {
-        sharedBatchId = parsedBodyBatchId;
-      }
     }
 
     const hasAnyFastFood = cartItems.some(item => item.type === 'fastfood');
@@ -677,7 +624,7 @@ const createOrderFromCart = async (req, res) => {
       }
     }
 
-    console.log('✅ Backend: Items validated, creating unified order...');
+    console.log('Γ£à Backend: Items validated, creating unified order...');
 
     // Step 4: Collect unique sellers (for notifications/wallet credits later)
     const sellerSet = new Set();
@@ -689,7 +636,7 @@ const createOrderFromCart = async (req, res) => {
         if (sellerExists) {
           sellerSet.add(rawSellerId);
         } else {
-          console.warn(`⚠️  Seller ID ${rawSellerId} for item ${product.name} does not exist in Users table.`);
+          console.warn(`ΓÜá∩╕Å  Seller ID ${rawSellerId} for item ${product.name} does not exist in Users table.`);
         }
       }
     }
@@ -697,11 +644,11 @@ const createOrderFromCart = async (req, res) => {
     // Robust detection for Fast Food Only orders
     let hasFastFood = false;
     let hasProduct = false;
-
+    
     for (const item of cartItems) {
       const itemType = (item.type || item.itemType || '').toLowerCase().trim();
       const isItemFastFood = itemType === 'fastfood' || !!item.fastFoodId;
-
+      
       console.log(`[DEBUG] createOrderFromCart item loop: `, JSON.stringify({
         id: item.productId,
         fastFoodId: item.fastFoodId,
@@ -715,7 +662,7 @@ const createOrderFromCart = async (req, res) => {
         hasProduct = true;
       }
     }
-
+    
     const isFastFoodOnly = hasFastFood && !hasProduct;
     console.log(`[DEBUG] isFastFoodOnly: ${isFastFoodOnly} (FastFood: ${hasFastFood}, Product/Service: ${hasProduct})`);
 
@@ -723,18 +670,10 @@ const createOrderFromCart = async (req, res) => {
     const checkoutGroupId = req.body.checkoutGroupId || `GRP-${Date.now()}-${Math.floor(Math.random() * 999)}`;
     const orderNumber = gen(); // Single unified order number
     let orderStatus = 'order_placed';
-    // wallet and loyalty_points are pre-paid — mark confirmed immediately
-    const paymentConfirmed = false; // updated later via isDirectlyPaid block
+    const paymentConfirmed = paymentType === 'cash_on_delivery' ? false : false;
     const trackingNumber = `TRK-${Date.now()}-${Math.floor(Math.random() * 9999)}`;
-    const { computeEstimatedDelivery } = require('../../../utils/orderHelpers');
-    const rawDeliveryTimePref = deliveryTimePreference || req.body.deliveryTimePreference || null;
-    const { estimatedDelivery, resolvedTimePreference } = await computeEstimatedDelivery({
-      isFastFoodOnly,
-      batchId: sharedBatchId,
-      deliveryTimePreference: rawDeliveryTimePref,
-      items: cartItems,
-      transaction: t
-    });
+    const estimatedDelivery = new Date();
+    estimatedDelivery.setDate(estimatedDelivery.getDate() + 3);
     const shippingType = req.body.shippingType || 'shipped_from_seller';
 
     // Fast Food Auto-Routing bypasses Admin
@@ -754,7 +693,7 @@ const createOrderFromCart = async (req, res) => {
       }
     }
 
-    console.log(`📝 Backend: Creating single order ${orderNumber} with ${cartItems.length} items. isFastFoodOnly: ${isFastFoodOnly}`);
+    console.log(`≡ƒô¥ Backend: Creating single order ${orderNumber} with ${cartItems.length} items. isFastFoodOnly: ${isFastFoodOnly}`);
 
     // Marketing Order Custom Logic: Associate with real user if email matches
     let effectiveUserId = userId;
@@ -776,7 +715,7 @@ const createOrderFromCart = async (req, res) => {
           });
 
           if (existingCustomer) {
-            console.log(`🎯 Marketing order associated with existing customer by email: ${existingCustomer.id} (${existingCustomer.email})`);
+            console.log(`≡ƒÄ» Marketing order associated with existing customer by email: ${existingCustomer.id} (${existingCustomer.email})`);
           }
         }
 
@@ -789,7 +728,7 @@ const createOrderFromCart = async (req, res) => {
           });
 
           if (existingCustomer) {
-            console.log(`🎯 Marketing order associated with existing customer by phone: ${existingCustomer.id} (${existingCustomer.phone})`);
+            console.log(`≡ƒÄ» Marketing order associated with existing customer by phone: ${existingCustomer.id} (${existingCustomer.phone})`);
           }
         }
 
@@ -797,7 +736,7 @@ const createOrderFromCart = async (req, res) => {
           effectiveUserId = existingCustomer.id;
           effectiveMarketerId = userId; // The original userId from token is the marketer
         } else {
-          console.log(`⚠️ Marketing order: No existing customer found for email/phone. Creating as guest order.`);
+          console.log(`ΓÜá∩╕Å Marketing order: No existing customer found for email/phone. Creating as guest order.`);
           effectiveUserId = null; // Fix: do not assign to marketer
           effectiveMarketerId = userId;
         }
@@ -808,7 +747,7 @@ const createOrderFromCart = async (req, res) => {
       }
     }
 
-    console.log('🚀 Step 5: Creating single unified Order in database...');
+    console.log('≡ƒÜÇ Step 5: Creating single unified Order in database...');
 
     let appliedPromoCode = null;
     let appliedPromoDiscountPercentage = 0;
@@ -826,24 +765,24 @@ const createOrderFromCart = async (req, res) => {
         if (promo.validUntil && new Date(promo.validUntil) < now) { isPromoValid = false; promoError = 'Promo code expired.'; }
         if (promo.maxUsageLimit && promo.usageCount >= promo.maxUsageLimit) { isPromoValid = false; promoError = 'Promo code usage limit reached.'; }
         if (promo.targetAudience === 'new_users') {
-          if (!effectiveUserId) {
-            let hasPreviousOrders = false;
-            if (req.body.customerPhone) {
-              const { normalizeKenyanPhone } = require('../../../middleware/validators');
-              try {
-                const phone = normalizeKenyanPhone(req.body.customerPhone);
-                const previousOrders = await Order.count({ where: { customerPhone: phone }, transaction: t });
+          if (!effectiveUserId) { 
+             let hasPreviousOrders = false;
+             if (req.body.customerPhone) {
+                const { normalizeKenyanPhone } = require('../../../middleware/validators');
+                try {
+                  const phone = normalizeKenyanPhone(req.body.customerPhone);
+                  const previousOrders = await Order.count({ where: { customerPhone: phone }, transaction: t });
+                  if (previousOrders > 0) hasPreviousOrders = true;
+                } catch(e) {}
+             }
+             if (!hasPreviousOrders && req.body.customerEmail) {
+                const previousOrders = await Order.count({ where: { customerEmail: req.body.customerEmail.toLowerCase() }, transaction: t });
                 if (previousOrders > 0) hasPreviousOrders = true;
-              } catch (e) { }
-            }
-            if (!hasPreviousOrders && req.body.customerEmail) {
-              const previousOrders = await Order.count({ where: { customerEmail: req.body.customerEmail.toLowerCase() }, transaction: t });
-              if (previousOrders > 0) hasPreviousOrders = true;
-            }
+             }
 
-            if (hasPreviousOrders) {
-              isPromoValid = false; promoError = 'For new users only. This contact info has been used before.';
-            }
+             if (hasPreviousOrders) {
+                isPromoValid = false; promoError = 'For new users only. This contact info has been used before.';
+             }
           }
           else {
             const previousOrders = await Order.count({ where: { userId: effectiveUserId }, transaction: t });
@@ -855,10 +794,10 @@ const createOrderFromCart = async (req, res) => {
           appliedPromoDiscountPercentage = promo.discountPercentage;
           appliedPromoCode = promo.code;
           appliedPromoObj = promo;
-          console.log(`✅ Promo code ${appliedPromoCode} ready to be applied: ${appliedPromoDiscountPercentage}%`);
+          console.log(`Γ£à Promo code ${appliedPromoCode} ready to be applied: ${appliedPromoDiscountPercentage}%`);
         } else {
-          await t.rollback();
-          return res.status(400).json({ success: false, message: promoError });
+           await t.rollback();
+           return res.status(400).json({ success: false, message: promoError });
         }
       }
     }
@@ -907,22 +846,18 @@ const createOrderFromCart = async (req, res) => {
       }]),
       isMarketingOrder: req.body.isMarketingOrder || false,
       customerName: req.body.customerName || null,
-      customerPhone: req.body.customerPhone
-        ? require('../../../middleware/validators').normalizeKenyanPhone(req.body.customerPhone)
-        : (orderUser?.phone || null),
+      customerPhone: req.body.customerPhone ? require('../../../middleware/validators').normalizeKenyanPhone(req.body.customerPhone) : null,
       customerEmail: req.body.customerEmail || null,
       marketingDeliveryAddress: req.body.marketingDeliveryAddress || null,
       deliveryAddress: req.body.deliveryAddress || null,
       deliveryInstructions: deliveryInstructions || req.body.specialInstructions || null,
-      deliveryTimePreference: resolvedTimePreference || null,
+      deliveryTimePreference: deliveryTimePreference || req.body.deliveryTimePreference || null,
       promoCode: appliedPromoCode, // Add promo code here
-      voucherCode: voucherCode ? String(voucherCode).trim().toUpperCase() : null,
-      voucherAmount: 0,
       batchId: sharedBatchId ? Number(sharedBatchId) : null,
       paymentProofUrl: paymentProofUrl || null
     }, { transaction: t });
 
-    console.log(`✅ Order created with ID: ${order.id}. Step 6: Creating OrderItems...`);
+    console.log(`Γ£à Order created with ID: ${order.id}. Step 6: Creating OrderItems...`);
     // Step 6: Create OrderItems with sellerId populated from product
     let orderSubtotal = 0;
     let orderBaseSubtotal = 0;
@@ -931,7 +866,6 @@ const createOrderFromCart = async (req, res) => {
     let fastFoodPickupPointFee = null;
     let totalOrderCommission = 0;
     const sellerEarnings = {}; // Track earnings per seller for wallet credits
-    const sellerOrderLines = {}; // Track per-seller bulleted lines with seller base price
 
     const fastFoodQuantities = {};
     const fastFoodBaseFees = {};
@@ -941,23 +875,16 @@ const createOrderFromCart = async (req, res) => {
       const product = cartItem.product;
       const rawSellerId = product.sellerId || product.vendor || product.userId;
       let sellerId = null;
-      let sellerFastFoodFee = null;
       if (rawSellerId) {
         const sellerExists = await User.findByPk(rawSellerId, { transaction: t });
         if (sellerExists) {
           sellerId = rawSellerId;
-          if (sellerExists.fastFoodDeliveryFee !== null && sellerExists.fastFoodDeliveryFee !== undefined) {
-            const parsedSellerFee = Number(sellerExists.fastFoodDeliveryFee);
-            if (Number.isFinite(parsedSellerFee) && parsedSellerFee >= 0) {
-              sellerFastFoodFee = parsedSellerFee;
-            }
-          }
         } else {
-          console.warn(`⚠️  Seller ID ${rawSellerId} not found for item ${product.name}. Setting sellerId to NULL.`);
+          console.warn(`ΓÜá∩╕Å  Seller ID ${rawSellerId} not found for item ${product.name}. Setting sellerId to NULL.`);
         }
       }
       const { variantName, comboName, variantPrice, variantBasePrice } = resolveVariantDetails(product, cartItem.type || 'product', cartItem.variantId, cartItem.comboId);
-
+      
       const productFallbackPrice = Number(product.discountPrice || product.displayPrice || product.basePrice || 0);
       const price = Number(cartItem.price || variantPrice || productFallbackPrice);
       const itemQtyTotal = price * cartItem.quantity;
@@ -969,27 +896,7 @@ const createOrderFromCart = async (req, res) => {
 
       let itemDeliveryFee = Number(cartItem.deliveryFee);
       if (cartItem.type === 'fastfood') {
-        if (sellerFastFoodFee !== null) {
-          itemDeliveryFee = sellerFastFoodFee;
-        } else {
-          const prepType = String(product?.preparationType || '').toLowerCase();
-          const isBoth = prepType === 'both' || (prepType === 'made_to_order' && Number(product?.readyQuantity || 0) > 0);
-          const isReady = prepType === 'ready' || prepType === 'ready_to_order' || (isBoth && cartItem.preparationChoice === 'ready');
-          if (isReady) {
-            let systemRouteFee = 0;
-            try {
-              const routeFeesConfig = await PlatformConfig.findOne({ where: { key: 'delivery_route_fees' }, transaction: t });
-              if (routeFeesConfig) {
-                const routeFees = typeof routeFeesConfig.value === 'string' ? JSON.parse(routeFeesConfig.value) : routeFeesConfig.value;
-                systemRouteFee = Number(routeFees?.seller_to_customer?.fee || 0);
-              }
-            } catch (e) { }
-            itemDeliveryFee = systemRouteFee > 0 ? systemRouteFee : Number(product?.deliveryFee || 0);
-          } else {
-            // Made to order: unique per-item delivery fee set by admin
-            itemDeliveryFee = Number(product?.deliveryFee || 0);
-          }
-        }
+        itemDeliveryFee = Number(product?.deliveryFee || 0);
       } else if (!Number.isFinite(itemDeliveryFee)) {
         const baseFee = Number(product?.deliveryFee || cartItem.deliveryFee || 0);
         itemDeliveryFee = Number(cartItem.quantity || 0) > 0 ? baseFee * Number(cartItem.quantity || 0) : baseFee;
@@ -1016,7 +923,7 @@ const createOrderFromCart = async (req, res) => {
       if (appliedPromoObj && appliedPromoObj.applicableProductIds) {
         let promoProductIds = appliedPromoObj.applicableProductIds;
         if (typeof promoProductIds === 'string') {
-          try { promoProductIds = JSON.parse(promoProductIds); } catch (e) { promoProductIds = []; }
+          try { promoProductIds = JSON.parse(promoProductIds); } catch(e) { promoProductIds = []; }
         }
         if (Array.isArray(promoProductIds) && promoProductIds.length > 0) {
           const typePrefixId = `${cartItem.type}_${product.id}`;
@@ -1036,7 +943,7 @@ const createOrderFromCart = async (req, res) => {
         if (fastFoodPickupPointFee === null && destinationFastFoodPickupPointId) {
           const point = await FastFoodPickupPoint.findByPk(destinationFastFoodPickupPointId);
           fastFoodPickupPointFee = point ? Number(point.deliveryFee) : 0;
-          console.log(`🚚 Backend: Auto-routing to Fast Food Pickup Point. Fee: ${fastFoodPickupPointFee}`);
+          console.log(`≡ƒÜÜ Backend: Auto-routing to Fast Food Pickup Point. Fee: ${fastFoodPickupPointFee}`);
         }
       } else {
         if (cartItem.type !== 'fastfood') {
@@ -1048,11 +955,6 @@ const createOrderFromCart = async (req, res) => {
       if (sellerId) {
         if (!sellerEarnings[sellerId]) sellerEarnings[sellerId] = 0;
         sellerEarnings[sellerId] += itemBaseTotal;
-        if (!sellerOrderLines[sellerId]) sellerOrderLines[sellerId] = [];
-        const sellerItemName = itemLabel || product.name || 'Item';
-        sellerOrderLines[sellerId].push(
-          `* ${sellerItemName} x${cartItem.quantity} - KES ${Number(itemBaseTotal || 0).toLocaleString()}`
-        );
       }
 
       await OrderItem.create({
@@ -1072,12 +974,12 @@ const createOrderFromCart = async (req, res) => {
         itemLabel,
         name: product.name || 'Unknown Item'
       }, { transaction: t });
-      console.log(`✅ Created OrderItem for: ${product.name} (${cartItem.type || 'product'})`);
+      console.log(`Γ£à Created OrderItem for: ${product.name} (${cartItem.type || 'product'})`);
 
       // Stock reduction
       if (cartItem.type !== 'fastfood' && cartItem.type !== 'service') {
         const qty = parseInt(cartItem.quantity) || 0;
-
+        
         if (cartItem.variantId) {
           let variants = product.variants;
           if (typeof variants === 'string') {
@@ -1091,7 +993,7 @@ const createOrderFromCart = async (req, res) => {
           // Find which variant group and option matches the selected variant
           // ComradesProductForm structure: variants: [{ name: "Size", options: [...], optionDetails: { "XL": { stock: 10 } } }]
           const target = String(cartItem.variantId).toLowerCase();
-
+          
           for (let vGroup of variants) {
             if (vGroup.optionDetails) {
               for (let optName of Object.keys(vGroup.optionDetails)) {
@@ -1110,7 +1012,7 @@ const createOrderFromCart = async (req, res) => {
           if (variantUpdated) {
             product.variants = variants;
             product.changed('variants', true);
-
+            
             // Recalculate total product stock from the updated variant group
             const vGroup = variants.find(v => v.name === variantGroupName);
             if (vGroup && vGroup.optionDetails) {
@@ -1152,7 +1054,7 @@ const createOrderFromCart = async (req, res) => {
         const baseFee = fastFoodBaseFees[vendorKey] || 0;
         const incrementalFee = baseFee + (baseFee * 0.55 * Math.max(0, qty - 1));
         orderDeliveryFee += incrementalFee;
-        console.log(`🚚 Backend: Applied Fast Food Incremental Fee: ${incrementalFee} for vendor: ${vendorKey} (Base: ${baseFee}, Qty: ${qty})`);
+        console.log(`≡ƒÜÜ Backend: Applied Fast Food Incremental Fee: ${incrementalFee} for vendor: ${vendorKey} (Base: ${baseFee}, Qty: ${qty})`);
       }
     }
 
@@ -1161,17 +1063,18 @@ const createOrderFromCart = async (req, res) => {
       const { Payment } = require('../../../database/models.registry');
       const payment = await Payment.findByPk(paymentId, { transaction: t });
       if (payment) {
-        await payment.update({
+        await payment.update({ 
           orderId: order.id,
           // If payment was already completed via callback, update order status
           ...(payment.status === 'completed' && { status: 'completed' })
         }, { transaction: t });
 
         if (payment.status === 'completed') {
-          await order.update({
-            paymentConfirmed: true
+          await order.update({ 
+            paymentConfirmed: true, 
+            status: 'paid' 
           }, { transaction: t });
-
+          
           // Emit socket update if possible
           try {
             const { getIO } = require('../../../realtime/socket');
@@ -1183,19 +1086,19 @@ const createOrderFromCart = async (req, res) => {
                 orderId: order.id
               });
             }
-          } catch (e) { }
+          } catch (e) {}
         }
       }
     }
 
-    console.log('🚀 Step 7: Updating order total and commission...');
-
+    console.log('≡ƒÜÇ Step 7: Updating order total and commission...');
+    
     // Apply pickup point fee if applicable (Fast Food)
     if (adminRoutingStrategy === 'fastfood_pickup_point' && fastFoodPickupPointFee !== null) {
       const x = totalFastFoodQty;
       const incrementalFee = fastFoodPickupPointFee + (fastFoodPickupPointFee * 0.55 * Math.max(0, x - 1));
       orderDeliveryFee = incrementalFee;
-      console.log(`🚚 Backend: Applied Fast Food Pickup Point Incremental Fee: ${incrementalFee} (Base: ${fastFoodPickupPointFee}, Total Qty x: ${x})`);
+      console.log(`≡ƒÜÜ Backend: Applied Fast Food Pickup Point Incremental Fee: ${incrementalFee} (Base: ${fastFoodPickupPointFee}, Total Qty x: ${x})`);
     } else if (deliveryMethod === 'pick_station' && (orderDeliveryFee === 0)) {
       // Regular orders: If fee is still 0, try to fetch from PickupStation model
       try {
@@ -1205,10 +1108,10 @@ const createOrderFromCart = async (req, res) => {
         } else if (pickStation) {
           station = await PickupStation.findOne({ where: { name: pickStation }, transaction: t });
         }
-
+        
         if (station) {
           orderDeliveryFee = Number(station.price || 0);
-          console.log(`🚚 Backend: Applied station fee: ${orderDeliveryFee} for station: ${station.name}`);
+          console.log(`≡ƒÜÜ Backend: Applied station fee: ${orderDeliveryFee} for station: ${station.name}`);
         }
       } catch (err) {
         console.warn('Failed to fetch pickup station fee:', err.message);
@@ -1221,7 +1124,7 @@ const createOrderFromCart = async (req, res) => {
           const routeFees = typeof routeFeesConfig.value === 'string' ? JSON.parse(routeFeesConfig.value) : routeFeesConfig.value;
           if (routeFees && routeFees.seller_to_customer && routeFees.seller_to_customer.fee !== undefined) {
             orderDeliveryFee = parseFloat(routeFees.seller_to_customer.fee);
-            console.log(`🚚 Backend: Applied route fee: ${orderDeliveryFee} for home delivery`);
+            console.log(`≡ƒÜÜ Backend: Applied route fee: ${orderDeliveryFee} for home delivery`);
           }
         }
       } catch (err) {
@@ -1229,84 +1132,9 @@ const createOrderFromCart = async (req, res) => {
       }
     }
 
-    // Apply active subscription benefits (Free Delivery, Reduced Delivery Fee, Order/Meal Discounts)
-    let subscriptionDiscountAmount = 0;
-    if (effectiveUserId) {
-      try {
-        const { Subscription } = require('../../../database/models.registry');
-        const BenefitService = require('../../subscriptions/services/BenefitService');
-        const UsageService = require('../../subscriptions/services/UsageService');
-        const activeSub = await Subscription.findOne({
-          where: {
-            userId: effectiveUserId,
-            status: { [Op.in]: ['Active', 'Trial', 'Grace'] }
-          },
-          transaction: t
-        });
-
-        if (activeSub) {
-          // 1. Free Delivery Check
-          const freeDelivBenefit = await BenefitService.getActiveBenefit(activeSub, 'free_delivery');
-          if (freeDelivBenefit && orderDeliveryFee > 0) {
-            const remaining = await UsageService.getRemaining(activeSub.id, 'free_delivery', { transaction: t });
-            if (remaining > 0) {
-              const minSpend = parseFloat(freeDelivBenefit.value?.conditions?.minOrderValue || freeDelivBenefit.value?.minOrderValue || 0);
-              if (orderSubtotal >= minSpend) {
-                console.log(`🎁 Subscription benefit applied: Free Delivery for order #${orderNumber}`);
-                orderDeliveryFee = 0;
-                await UsageService.trackUsage(activeSub.id, 'free_delivery', 1, { transaction: t });
-              }
-            }
-          } else {
-            // 2. Reduced Delivery Fee Check
-            const reducedDelivBenefit = await BenefitService.getActiveBenefit(activeSub, 'reduced_delivery_fee');
-            if (reducedDelivBenefit && orderDeliveryFee > 0) {
-              const remaining = await UsageService.getRemaining(activeSub.id, 'reduced_delivery_fee', { transaction: t });
-              if (remaining > 0) {
-                const discountPct = parseFloat(reducedDelivBenefit.value?.discountPercent || reducedDelivBenefit.value?.percentage || 0);
-                if (discountPct > 0) {
-                  const feeDiscount = (orderDeliveryFee * discountPct) / 100;
-                  orderDeliveryFee = Math.max(0, orderDeliveryFee - feeDiscount);
-                  console.log(`🎁 Subscription benefit applied: ${discountPct}% off delivery fee for order #${orderNumber}`);
-                  await UsageService.trackUsage(activeSub.id, 'reduced_delivery_fee', 1, { transaction: t });
-                }
-              }
-            }
-          }
-
-          // 3. Order / Meal Discount Check (if not already promo-discounted)
-          const discountFeatureCode = isFastFoodOnly ? 'meal_discount' : 'disc';
-          let discountBenefit = await BenefitService.getActiveBenefit(activeSub, discountFeatureCode);
-          if (!discountBenefit && !isFastFoodOnly) {
-            discountBenefit = await BenefitService.getActiveBenefit(activeSub, 'order_discount');
-          }
-
-          if (discountBenefit && !appliedPromoObj) {
-            const remaining = await UsageService.getRemaining(activeSub.id, discountBenefit.featureCode, { transaction: t });
-            if (remaining > 0) {
-              const minSpend = parseFloat(discountBenefit.value?.conditions?.minOrderValue || discountBenefit.value?.minOrderValue || 0);
-              if (orderSubtotal >= minSpend) {
-                const discountPct = parseFloat(discountBenefit.value?.discountPercent || 0);
-                if (discountPct > 0) {
-                  let disc = (orderSubtotal * discountPct) / 100;
-                  const maxDisc = parseFloat(discountBenefit.value?.maxDiscount || 0);
-                  if (maxDisc > 0 && disc > maxDisc) disc = maxDisc;
-                  subscriptionDiscountAmount = disc;
-                  console.log(`🎁 Subscription benefit applied: ${discountPct}% order discount (KES ${disc}) for order #${orderNumber}`);
-                  await UsageService.trackUsage(activeSub.id, discountBenefit.featureCode, 1, { transaction: t });
-                }
-              }
-            }
-          }
-        }
-      } catch (subBenefitErr) {
-        console.warn('Could not apply subscription order benefits:', subBenefitErr.message);
-      }
-    }
-
     const preDiscountTotal = orderSubtotal + orderDeliveryFee;
-    let computedDiscountAmount = subscriptionDiscountAmount;
-
+    let computedDiscountAmount = 0;
+    
     if (appliedPromoObj) {
       if (appliedPromoObj.minOrderValue && preDiscountTotal < appliedPromoObj.minOrderValue) {
         await t.rollback();
@@ -1319,7 +1147,7 @@ const createOrderFromCart = async (req, res) => {
       }
 
       computedDiscountAmount = (orderDiscountableSubtotal * appliedPromoDiscountPercentage) / 100;
-
+      
       if (appliedPromoObj.maxDiscountAmount && computedDiscountAmount > appliedPromoObj.maxDiscountAmount) {
         computedDiscountAmount = appliedPromoObj.maxDiscountAmount;
       }
@@ -1327,284 +1155,19 @@ const createOrderFromCart = async (req, res) => {
       appliedPromoObj.usageCount += 1;
       await appliedPromoObj.save({ transaction: t });
     }
-
-    const orderTotal = Math.max(0, preDiscountTotal - computedDiscountAmount);
-
-    // ── Voucher Credit Redemption ─────────────────────────────────────────────
-    let appliedVoucherCode = null;
-    let appliedVoucherAmount = 0;
-    let finalPayableTotal = orderTotal;
-
-    if (voucherCode) {
-      try {
-        const voucherService = require('../../vouchers/services/voucherService');
-        const orderScope = isFastFoodOnly ? 'fastfood' : 'products';
-        const vValidation = await voucherService.validateVoucherForCheckout(
-          voucherCode,
-          orderTotal,
-          orderScope,
-          effectiveUserId,
-          req.body.customerPhone
-        );
-
-        if (!vValidation.isValid) {
-          await t.rollback();
-          return res.status(400).json({ success: false, message: vValidation.error });
-        }
-
-        appliedVoucherCode = vValidation.voucher.code;
-        appliedVoucherAmount = Math.min(Number(vValidation.voucher.currentBalance), orderTotal);
-
-        await voucherService.deductBalance({
-          voucherId: vValidation.voucher.id,
-          amount: appliedVoucherAmount,
-          orderId: order.id,
-          orderNumber: order.orderNumber,
-          performedBy: effectiveUserId ? `User#${effectiveUserId}` : (req.body.customerPhone || 'Guest'),
-          transaction: t
-        });
-
-        finalPayableTotal = Math.max(0, Number((orderTotal - appliedVoucherAmount).toFixed(2)));
-        console.log(`🎟️ Voucher ${appliedVoucherCode} redeemed: -KES ${appliedVoucherAmount}. Remaining payable: KES ${finalPayableTotal}`);
-      } catch (vErr) {
-        await t.rollback();
-        return res.status(400).json({ success: false, message: vErr.message || 'Failed to process voucher.' });
-      }
-    }
-
-    const isFullyCoveredByVoucher = appliedVoucherAmount > 0 && finalPayableTotal === 0;
-
-    // ── Internal Wallet Payment Deduction ─────────────────────────────────────
-    let isWalletPaid = false;
-
-    // Handle Loyalty Points Payment
-    if (paymentMethod === 'loyalty_points' && finalPayableTotal > 0 && effectiveUserId) {
-      const loyaltyService = require('../../loyalty/services/LoyaltyPointsService');
-
-      // Get the actual conversion rate from config
-      const { LoyaltyPointsConfig } = require('../../../database/models.registry');
-      const redemptionConfig = await LoyaltyPointsConfig.findOne({
-        where: { key: 'redemption_rate', isActive: true },
-        transaction: t
-      });
-
-      const pointsAmount = redemptionConfig?.pointsAmount || 10;
-      const kesAmount = redemptionConfig?.kesAmount || 1;
-      const pointsNeeded = Math.ceil(finalPayableTotal * (pointsAmount / kesAmount));
-
-      try {
-        const loyaltySummary = await loyaltyService.getUserLoyaltySummary(effectiveUserId);
-
-        if (!loyaltySummary || loyaltySummary.currentBalance < pointsNeeded) {
-          await t.rollback();
-          return res.status(400).json({
-            success: false,
-            code: 'INSUFFICIENT_LOYALTY_POINTS',
-            message: `Insufficient loyalty points. You have ${loyaltySummary?.currentBalance || 0} points but need ${pointsNeeded} points.`
-          });
-        }
-
-        // Convert loyalty points to wallet credit (which pays for the order)
-        console.log(`🎁 [Loyalty Payment] Processing: userId=${effectiveUserId}, pointsNeeded=${pointsNeeded}, config=${pointsAmount}:${kesAmount}`);
-
-        const conversionResult = await loyaltyService.convertPointsToWallet({
-          userId: effectiveUserId,
-          points: pointsNeeded,
-          transaction: t
-        });
-
-        // Check if conversion was successful
-        if (!conversionResult.success) {
-          console.error(`❌ [Loyalty Payment] Conversion failed:`, conversionResult);
-          await t.rollback();
-          return res.status(400).json({
-            success: false,
-            code: 'LOYALTY_CONVERSION_FAILED',
-            message: conversionResult.error || 'Failed to convert loyalty points'
-          });
-        }
-
-        console.log(`🎁 [Loyalty Payment] Conversion result:`, {
-          pointsConverted: conversionResult.pointsConverted,
-          walletCreditAdded: conversionResult.walletCreditAdded,
-          newLoyaltyBalance: conversionResult.newLoyaltyBalance
-        });
-
-        // Create ledger entry for the order payment
-        const { LoyaltyPointsLedger } = require('../../../database/models.registry');
-        try {
-          await LoyaltyPointsLedger.create({
-            userId: effectiveUserId,
-            transactionType: 'order_payment',
-            amount: -pointsNeeded,
-            orderId: order.id,
-            orderNumber: orderNumber,
-            description: `Paid for Order #${orderNumber} using ${pointsNeeded} loyalty points (KES ${finalPayableTotal})`,
-            previousBalance: conversionResult.previousLoyaltyBalance,
-            newBalance: conversionResult.newLoyaltyBalance,
-            performedBy: 'customer',
-            status: 'completed',
-            metadata: JSON.stringify({
-              conversionRate: `${pointsAmount}:${kesAmount}`,
-              walletCredit: conversionResult.walletCreditAdded,
-              orderNumber: orderNumber
-            })
-          }, { transaction: t });
-          console.log(`✅ Ledger entry created for order payment`);
-        } catch (ledgerErr) {
-          console.error('⚠️ Warning: Failed to create ledger entry:', ledgerErr.message);
-          // Don't fail the order if ledger creation fails - this is non-critical
-        }
-
-        // Record the loyalty points payment
-        await Transaction.create({
-          userId: effectiveUserId,
-          amount: finalPayableTotal,
-          type: 'debit',
-          status: 'completed',
-          description: `Payment for Order #${orderNumber} via Loyalty Points (${pointsNeeded} points)`,
-          orderId: order.id,
-          walletType: 'customer',
-          metadata: JSON.stringify({
-            source: 'loyalty_points_payment',
-            pointsUsed: pointsNeeded,
-            conversionRate: `${pointsAmount}:${kesAmount}`,
-            conversionResult: conversionResult
-          })
-        }, { transaction: t });
-
-        isWalletPaid = true;
-        console.log(`🎁 Loyalty Points payment: ${pointsNeeded} points (KES ${finalPayableTotal}) for order ${orderNumber}`);
-
-        // Notify customer
-        try {
-          const { createNotification } = require('../../../utils/notificationHelpers');
-          await createNotification(
-            effectiveUserId,
-            '🎁 Order Paid with Loyalty Points',
-            `Your order #${orderNumber} has been paid using ${pointsNeeded} loyalty points (KES ${finalPayableTotal.toFixed(2)}).`,
-            'success'
-          );
-        } catch (notifyErr) {
-          console.error('Error sending loyalty payment notification:', notifyErr.message);
-        }
-      } catch (loyaltyErr) {
-        await t.rollback();
-        console.error('Error processing loyalty points payment:', loyaltyErr);
-        return res.status(400).json({
-          success: false,
-          message: 'Failed to process loyalty points payment: ' + (loyaltyErr.message || 'Unknown error')
-        });
-      }
-    }
-
-    const isWalletPayment = paymentMethod === 'wallet' || (typeof paymentMethod === 'string' && paymentMethod.toLowerCase().startsWith('wallet'));
-
-    if (isWalletPayment && finalPayableTotal > 0) {
-      if (!effectiveUserId) {
-        await t.rollback();
-        return res.status(400).json({
-          success: false,
-          code: 'AUTH_REQUIRED_FOR_WALLET',
-          message: 'Comrades360 Internal Wallet payment requires a logged-in account. Please log in or select another payment option.'
-        });
-      }
-
-      let userWallet = await Wallet.findOne({
-        where: { userId: effectiveUserId },
-        transaction: t,
-        lock: t.LOCK.UPDATE
-      });
-
-      const currentBalance = userWallet ? Number(userWallet.balance || 0) : 0;
-      if (currentBalance < finalPayableTotal) {
-        await t.rollback();
-        return res.status(400).json({
-          success: false,
-          code: 'INSUFFICIENT_WALLET_BALANCE',
-          message: `Insufficient internal wallet balance. Available: KES ${currentBalance.toLocaleString()}, Required: KES ${finalPayableTotal.toLocaleString()}. Please fund your wallet or choose another payment method.`
-        });
-      }
-
-      // Deduct payable amount from wallet
-      await userWallet.decrement({ balance: finalPayableTotal }, { transaction: t });
-
-      // Record completed debit transaction in customer wallet
-      await Transaction.create({
-        userId: effectiveUserId,
-        amount: finalPayableTotal,
-        type: 'debit',
-        status: 'completed',
-        description: `Payment for Order #${orderNumber} via Comrades360 Internal Wallet`,
-        orderId: order.id,
-        walletType: 'customer'
-      }, { transaction: t });
-
-      isWalletPaid = true;
-      console.log(`👛 Internal Wallet debited: -KES ${finalPayableTotal} for user ${effectiveUserId}. New balance: ${currentBalance - finalPayableTotal}`);
-
-      // Notify customer about wallet debit
-      try {
-        const { createNotification } = require('../../../utils/notificationHelpers');
-        await createNotification(
-          effectiveUserId,
-          '🛍️ Payment Processed from Wallet',
-          `KES ${finalPayableTotal.toFixed(2)} has been deducted from your wallet for order #${orderNumber}.`,
-          'info'
-        );
-      } catch (notifyErr) {
-        console.error('Error sending wallet debit notification:', notifyErr.message);
-      }
-    }
-
-    const isDirectlyPaid = isFullyCoveredByVoucher || isWalletPaid;
-
-    let matchedGuestUserId = null;
-    if (!effectiveUserId && !req.body.isMarketingOrder) {
-      try {
-        const guestOr = [];
-        const rawGuestPhone = req.body.customerPhone ? String(req.body.customerPhone).replace(/\D/g, '') : '';
-        if (rawGuestPhone.length >= 9) {
-          const last9 = rawGuestPhone.slice(-9);
-          guestOr.push({ phone: { [Op.like]: `%${last9}` } });
-          guestOr.push({ businessPhone: { [Op.like]: `%${last9}` } });
-        }
-        if (req.body.customerEmail && String(req.body.customerEmail).trim().includes('@')) {
-          guestOr.push({ email: String(req.body.customerEmail).trim().toLowerCase() });
-        }
-        if (guestOr.length > 0) {
-          const matchedGuestUser = await User.findOne({
-            where: { [Op.or]: guestOr },
-            attributes: ['id'],
-            transaction: t
-          });
-          if (matchedGuestUser) {
-            matchedGuestUserId = matchedGuestUser.id;
-          }
-        }
-      } catch (matchErr) {
-        console.warn('Guest-to-user matching skipped:', matchErr.message);
-      }
-    }
+    
+    const orderTotal = preDiscountTotal - computedDiscountAmount;
 
     await order.update({
-      ...(matchedGuestUserId && !order.userId ? { userId: matchedGuestUserId } : {}),
-      total: finalPayableTotal,
+      total: orderTotal,
       deliveryFee: orderDeliveryFee,
       items: cartItems.length,
       paymentId: req.body.paymentId || null,
       totalCommission: totalOrderCommission,
-      discountAmount: computedDiscountAmount,
-      voucherCode: appliedVoucherCode,
-      voucherAmount: appliedVoucherAmount,
-      ...(isDirectlyPaid && {
-        paymentConfirmed: true,
-        paymentMethod: isFullyCoveredByVoucher ? 'voucher' : (paymentMethod === 'loyalty_points' ? 'loyalty_points' : 'wallet'),
-        status: isFastFoodOnly ? 'super_admin_confirmed' : 'order_placed'
-      })
+      discountAmount: computedDiscountAmount
     }, { transaction: t });
 
-    console.log('🚀 Step 8: Crediting seller pending wallets...');
+    console.log('≡ƒÜÇ Step 8: Crediting seller pending wallets...');
     for (const sellerId of Object.keys(sellerEarnings)) {
       const earnings = sellerEarnings[sellerId];
       if (earnings > 0) {
@@ -1632,24 +1195,21 @@ const createOrderFromCart = async (req, res) => {
 
       for (const sellerId of uniqueSellers) {
         const sellerAmount = sellerEarnings[sellerId] || 0;
-
+        
         // Gather items for this specific seller
         const sellerItems = cartItems.filter(item => {
           const product = item.product;
           const sId = product.sellerId || product.vendor || product.userId;
           return String(sId) === String(sellerId);
         });
-
-        const itemsListSummary = sellerItems.map(i => `${i.quantity}x ${i.product?.name || 'Item'}`).join(', ');
-        const truncatedItems = itemsListSummary.length > 100 ? itemsListSummary.substring(0, 97) + '...' : itemsListSummary;
-        const formattedSellerItemsList = (sellerOrderLines[sellerId] && sellerOrderLines[sellerId].length > 0)
-          ? sellerOrderLines[sellerId].join('\n')
-          : sellerItems.map(i => `* ${i.product?.name || 'Item'} x${i.quantity} - KES ${Number((parseFloat(i.product?.basePrice || i.product?.price || 0)) * (parseInt(i.quantity, 10) || 1)).toLocaleString()}`).join('\n');
+        
+        const itemsList = sellerItems.map(i => `${i.quantity}x ${i.product?.name || 'Item'}`).join(', ');
+        const truncatedItems = itemsList.length > 100 ? itemsList.substring(0, 97) + '...' : itemsList;
 
         await Notification.create({
           userId: sellerId,
-          title: '🛍️ New Order Received',
-          message: isFastFoodOnly
+          title: '≡ƒ¢ì∩╕Å New Order Received',
+          message: isFastFoodOnly 
             ? `You have a new fast food order ${orderNumber} (${truncatedItems}) totaling ${sellerAmount} KES. Confirm here: https://comrades360.shop/seller/orders`
             : `You have items in order ${orderNumber} (${truncatedItems}) totaling ${sellerAmount} KES. Confirm here: https://comrades360.shop/seller/orders`,
           type: 'order_update'
@@ -1660,7 +1220,7 @@ const createOrderFromCart = async (req, res) => {
           const { notifySellerOrderPlaced } = require('../../../utils/notificationHelpers');
           const sellerUser = await User.findByPk(sellerId, { transaction: t });
           if (sellerUser && notifySellerOrderPlaced) {
-            notifySellerOrderPlaced(order, sellerUser, sellerAmount, formattedSellerItemsList).catch(e => console.warn('Seller external notification failed:', e.message));
+            notifySellerOrderPlaced(order, sellerUser, sellerAmount, itemsList).catch(e => console.warn('Seller external notification failed:', e.message));
           }
         } catch (e) {
           console.warn('Failed to trigger seller external notification:', e.message);
@@ -1685,38 +1245,38 @@ const createOrderFromCart = async (req, res) => {
     // Step 11: Clear the cart
     // FIX: Only clear cart if user is logged in
     if (userId) {
-      console.log(`🚀 Step 11: Clearing cart for user ID ${userId}...`);
+      console.log(`≡ƒÜÇ Step 11: Clearing cart for user ID ${userId}...`);
       await Cart.destroy({
         where: { userId },
         transaction: t
       });
     } else {
-      console.log('🚀 Step 11: Guest checkout - skipping database cart clearing (handled by frontend local storage)');
+      console.log('≡ƒÜÇ Step 11: Guest checkout - skipping database cart clearing (handled by frontend local storage)');
     }
 
     // Commit the transaction
     await t.commit();
-    console.log('✅ Backend: Order creation completed successfully');
-
+    console.log('Γ£à Backend: Order creation completed successfully');
+    
     // Step 12: Background Notifications (Real-time and External) & Cache Invalidation
     // We send the response to the user immediately and process heavy work in the background
     setImmediate(async () => {
-      logNotify(`\n🧵 [Background Task] Starting notifications for order ${order.orderNumber}...`);
-
+      logNotify(`\n≡ƒº╡ [Background Task] Starting notifications for order ${order.orderNumber}...`);
+      
       // Background cache invalidation
       try {
         await cacheService.delPattern('products:*');
         await cacheService.delPattern('homepage:*');
-        console.log('✅ [Background] Caches invalidated after checkout');
+        console.log('Γ£à [Background] Caches invalidated after checkout');
       } catch (cacheErr) {
-        console.error('⚠️ [Background] Failed to invalidate cache:', cacheErr.message);
+        console.error('ΓÜá∩╕Å [Background] Failed to invalidate cache:', cacheErr.message);
       }
 
       try {
         const { getIO } = require('../../../realtime/socket');
         const io = getIO();
         if (io) {
-          logNotify(`📡 [Real-time] Emitting socket updates to ${uniqueSellers.length} sellers...`);
+          logNotify(`≡ƒôí [Real-time] Emitting socket updates to ${uniqueSellers.length} sellers...`);
           // Notify each seller involved in the order
           for (const sellerId of uniqueSellers) {
             io.to(`user:${sellerId}`).emit('orderNotification', {
@@ -1725,7 +1285,7 @@ const createOrderFromCart = async (req, res) => {
               message: 'New order received - please confirm',
               type: 'new_order'
             });
-
+            
             if (isFastFoodOnly) {
               io.to(`user:${sellerId}`).emit('orderStatusUpdate', {
                 orderId: order.id,
@@ -1735,10 +1295,10 @@ const createOrderFromCart = async (req, res) => {
               });
             }
           }
-
+  
           if (!isFastFoodOnly) {
             // Notify super admins
-            logNotify(`📡 [Real-time] Notifying super admins...`);
+            logNotify(`≡ƒôí [Real-time] Notifying super admins...`);
             const superAdmins = await User.findAll({ where: { role: 'super_admin' } });
             for (const admin of superAdmins) {
               io.to(`user:${admin.id}`).emit('orderNotification', {
@@ -1748,32 +1308,20 @@ const createOrderFromCart = async (req, res) => {
               });
             }
           }
-
-          // Broadcast to admin room so AdminOrders dashboard updates instantly
-          // (covers all logged-in admins without needing their individual user IDs)
-          logNotify(`📡 [Real-time] Broadcasting new order to admin rooms...`);
-          const newOrderPayload = {
-            scope: 'orders',
-            orderId: order.id,
-            orderNumber: order.orderNumber,
-            event: 'new_order',
-          };
-          io.to('admin_room').emit('realtime:update', newOrderPayload);
-          io.to('admin').emit('realtime:update', newOrderPayload);
         }
 
         // Customer Notifications (WhatsApp/SMS/Email)
         try {
           const userId = order.userId;
-          logNotify(`👤 [Customer Notif] Resolution Strategy: UserID=${userId || 'GUEST'}`);
-
+          logNotify(`≡ƒæñ [Customer Notif] Resolution Strategy: UserID=${userId || 'GUEST'}`);
+          
           let customer = null;
           if (userId) {
-            customer = await User.findByPk(userId);
-            if (customer) logNotify(`👤 [Customer Notif] Found user record for ${customer.name}`);
+              customer = await User.findByPk(userId);
+              if (customer) logNotify(`≡ƒæñ [Customer Notif] Found user record for ${customer.name}`);
           }
 
-          logNotify(`📝 [Customer Notif] Mapping ${cartItems.length} items for notification body...`);
+          logNotify(`≡ƒô¥ [Customer Notif] Mapping ${cartItems.length} items for notification body...`);
           // Safer item name resolution for different product types
           const itemNames = cartItems.map(item => {
             const name = item.product?.name || item.name || 'Item';
@@ -1784,49 +1332,31 @@ const createOrderFromCart = async (req, res) => {
 
           // Pass the order and customer (even if null) to the helper which handles fallbacks
           notifyCustomerOrderPlaced(order, customer, cartItems.length, itemNames).catch(e => console.error('Customer notification failed:', e.message));
-
-          // Notify assigned FastFood kitchen workers (always attempt — notifier filters internally)
-          try {
-            const enrichedOrderItems = await OrderItem.findAll({
-              where: { orderId: order.id },
-              include: [
-                { model: FastFood, as: 'FastFood', required: false }
-              ]
-            });
-            // notifyFastFoodWorkersOnNewOrder bails early if no fastfood items found
-            fastfoodWorkerNotifier.notifyFastFoodWorkersOnNewOrder(order, enrichedOrderItems).catch(e =>
-              console.warn('[Workers Notif] Failed to notify fastfood workers:', e.message)
-            );
-          } catch (wErr) {
-            console.warn('[Workers Notif] Error resolving order items for worker notification:', wErr.message);
-          }
-
+          
           // NEW: Also notify the MARKETER who placed this order
           if (order.isMarketingOrder && order.marketerId) {
-            logNotify(`📢 [Marketer Notif] Notifying marketer ID=${order.marketerId}`);
+            logNotify(`≡ƒôó [Marketer Notif] Notifying marketer ID=${order.marketerId}`);
             const marketerUser = await User.findByPk(order.marketerId);
             if (marketerUser) {
               notifyMarketerOrderPlaced(order, marketerUser, (customer?.name || order.customerName), order.totalCommission).catch(e => console.error('Marketer notification failed:', e.message));
             }
           }
-
+          
         } catch (innerError) {
-          logNotify(`⚠️ [Customer Notif] Inner failure: ${innerError.message}`);
-          console.warn('⚠️ [Customer Notif] Detailed background notification error:', innerError.message);
+          logNotify(`ΓÜá∩╕Å [Customer Notif] Inner failure: ${innerError.message}`);
+          console.warn('ΓÜá∩╕Å [Customer Notif] Detailed background notification error:', innerError.message);
         }
       } catch (bgError) {
-        logNotify(`⚠️ [Background Task] Fatal error: ${bgError.message}`);
-        console.warn('⚠️ [Background Task] Fatal notification error:', bgError.message);
+        logNotify(`ΓÜá∩╕Å [Background Task] Fatal error: ${bgError.message}`);
+        console.warn('ΓÜá∩╕Å [Background Task] Fatal notification error:', bgError.message);
       }
-      logNotify(`🏁 [Background Task] Completed for order ${order.orderNumber}\n`);
+      logNotify(`≡ƒÅü [Background Task] Completed for order ${order.orderNumber}\n`);
     });
 
     // Step 13: Return unified order response
     setImmediate(() => {
       triggerAutoConfirmation(order.id).catch(err => console.error('[Background AutoConfirm] Error:', err));
     });
-
-    const mobileMoneyDetails = await resolveCodMobileMoneyDetails(order);
 
     res.status(201).json({
       success: true,
@@ -1836,29 +1366,20 @@ const createOrderFromCart = async (req, res) => {
         orderNumber: order.orderNumber,
         status: order.status,
         total: order.total,
-        deliveryFee: order.deliveryFee,
-        discountAmount: order.discountAmount,
-        promoCode: order.promoCode,
-        voucherCode: order.voucherCode,
-        voucherAmount: order.voucherAmount,
-        estimatedDelivery: order.estimatedDelivery,
-        deliveryTimePreference: order.deliveryTimePreference,
-        paymentConfirmed: order.paymentConfirmed,
         deliveryAddress: deliveryMethod === 'home_delivery' ? deliveryAddress : null,
         deliveryMethod,
         pickStation: deliveryMethod === 'pick_station' ? pickStation : null,
-        paymentMethod: order.paymentMethod,
+        paymentMethod,
         paymentType,
         paymentSubType,
         paymentId: req.body.paymentId || null,
-        mobileMoneyDetails,
         items: cartItems.length
       }
     });
 
   } catch (error) {
     await t.rollback();
-    console.error('❌ Backend: Error creating order from cart:', error);
+    console.error('Γ¥î Backend: Error creating order from cart:', error);
     if (error.fields) console.error('Error Fields:', error.fields);
     if (error.original) console.error('Original Error:', error.original);
 
@@ -1866,7 +1387,7 @@ const createOrderFromCart = async (req, res) => {
     const fs = require('fs');
     const path = require('path');
     const logPath = path.join(__dirname, '../checkout_error.log');
-
+    
     let fkViolations = [];
     try {
       if (sequelize.getDialect() === 'sqlite') {
@@ -1886,12 +1407,12 @@ const createOrderFromCart = async (req, res) => {
       `Original: ${JSON.stringify(error.original || {})}\n` +
       `FK Violations: ${JSON.stringify(fkViolations || [])}\n` +
       `Body: ${JSON.stringify(req.body || {})}\n`;
-
+    
     try {
       fs.appendFileSync(logPath, logDetail);
-      console.log('✅ Wrote error to:', logPath);
+      console.log('Γ£à Wrote error to:', logPath);
     } catch (logErr) {
-      console.error('❌ Failed to write log file:', logErr.message);
+      console.error('Γ¥î Failed to write log file:', logErr.message);
     }
 
     res.status(500).json({
@@ -1923,83 +1444,14 @@ const myOrders = async (req, res) => {
         ]
       };
     } else {
-      // Personal history: orders where user is the RECIPIENT (not the marketer),
-      // plus any unlinked guest orders (userId IS NULL) matching this user's phone, email, or vouchers.
-      const extractPhoneLast9 = (raw) => {
-        if (!raw) return null;
-        const str = String(raw).trim();
-        if (!str || str.startsWith('nophone_') || str.startsWith('placeholder-') || str === 'System') return null;
-        const digits = str.replace(/\D/g, '');
-        return digits.length >= 9 ? digits.slice(-9) : null;
-      };
-      const normalizeRealEmail = (raw) => {
-        if (!raw) return null;
-        const str = String(raw).trim().toLowerCase();
-        if (!str || str.startsWith('noemail_') || str.startsWith('placeholder-') || !str.includes('@')) return null;
-        return str;
-      };
-
-      const currentUser = await User.findByPk(userId, {
-        attributes: ['id', 'phone', 'businessPhone', 'email']
-      });
-      const phoneLast9Set = new Set(
-        [extractPhoneLast9(currentUser?.phone), extractPhoneLast9(currentUser?.businessPhone)].filter(Boolean)
-      );
-      const userEmail = normalizeRealEmail(currentUser?.email);
-
-      // Find voucher codes belonging to this user (including guest-purchased or gifted vouchers)
-      let userVoucherCodes = [];
-      try {
-        const { Voucher } = require('../../../database/models.registry');
-        const voucherOwners = [{ userId }];
-        for (const p9 of phoneLast9Set) {
-          voucherOwners.push({ buyerPhone: { [Op.like]: `%${p9}` } });
-          voucherOwners.push({ recipientPhone: { [Op.like]: `%${p9}` } });
-        }
-        if (userEmail) {
-          voucherOwners.push({ buyerEmail: userEmail });
-          voucherOwners.push({ recipientEmail: userEmail });
-        }
-        const ownedVouchers = await Voucher.findAll({
-          where: { [Op.or]: voucherOwners },
-          attributes: ['code']
-        });
-        userVoucherCodes = [...new Set(ownedVouchers.map(v => String(v.code || '').trim().toUpperCase()).filter(Boolean))];
-      } catch (vErr) {
-        console.warn('[myOrders] Failed resolving user voucher codes:', vErr.message);
-      }
-
-      const guestIdentityMatchers = [];
-      for (const p9 of phoneLast9Set) {
-        guestIdentityMatchers.push({ customerPhone: { [Op.like]: `%${p9}` } });
-      }
-      if (userEmail) {
-        guestIdentityMatchers.push({ customerEmail: userEmail });
-      }
-      if (userVoucherCodes.length > 0) {
-        guestIdentityMatchers.push({ voucherCode: { [Op.in]: userVoucherCodes } });
-      }
-
-      const recipientOrConditions = [
-        {
-          userId,
-          [Op.or]: [
-            { isMarketingOrder: false },
-            { isMarketingOrder: true, marketerId: { [Op.ne]: userId } }
-          ]
-        }
-      ];
-
-      if (guestIdentityMatchers.length > 0) {
-        recipientOrConditions.push({
-          userId: null,
-          [Op.or]: guestIdentityMatchers
-        });
-      }
-
+      // Personal history: orders where user is the RECIPIENT (not the marketer)
+      // Include marketing orders placed FOR this user by a marketer, but exclude orders where this user IS the marketer
       whereClause = {
-        orderNumber: { [Op.notLike]: 'SUB-%' },
-        [Op.or]: recipientOrConditions
+        userId,
+        [Op.or]: [
+          { isMarketingOrder: false },
+          { isMarketingOrder: true, marketerId: { [Op.ne]: userId } }
+        ]
       };
     }
 
@@ -2017,14 +1469,7 @@ const myOrders = async (req, res) => {
           include: [{ model: User, as: 'deliveryAgent', attributes: ['id', 'name', 'phone', 'businessName'] }]
         },
         { model: Batch, as: 'batch', attributes: ['id', 'name', 'expectedDelivery'], required: false },
-        { model: User, as: 'marketer', attributes: ['id', 'name', 'phone', 'email'], required: false },
-        {
-          model: Subscription,
-          as: 'subscription',
-          attributes: ['id', 'planId'],
-          required: false,
-          include: [{ model: Plan, as: 'plan', attributes: ['id', 'name', 'type'] }]
-        }
+        { model: User, as: 'marketer', attributes: ['id', 'name', 'phone', 'email'], required: false }
       ],
       order: [
         ['createdAt', 'DESC'],
@@ -2034,17 +1479,6 @@ const myOrders = async (req, res) => {
 
     if (orders.length === 0) {
       return res.json([]);
-    }
-
-    // Auto-backfill userId on unlinked guest orders returned for this customer
-    if (req.query.marketing !== 'true') {
-      const unlinkedIds = orders.filter(o => !o.userId).map(o => o.id);
-      if (unlinkedIds.length > 0) {
-        Order.unscoped().update(
-          { userId },
-          { where: { id: { [Op.in]: unlinkedIds }, userId: null } }
-        ).catch(err => console.warn('[myOrders] Guest order backfill failed:', err.message));
-      }
     }
 
     const orderIds = orders.map(o => o.id);
@@ -2111,8 +1545,7 @@ const myOrders = async (req, res) => {
         paidOrderIds.has(plain.id) ||
         (plain.checkoutGroupId && paidCheckoutGroupIds.has(plain.checkoutGroupId));
 
-      const isWalletOrLoyaltyPaid = plain.paymentMethod === 'wallet' || plain.paymentMethod === 'loyalty_points';
-      plain.paymentConfirmed = Boolean(plain.paymentConfirmed || codDelivered || paymentCompleted || isWalletOrLoyaltyPaid);
+      plain.paymentConfirmed = Boolean(plain.paymentConfirmed || codDelivered || paymentCompleted);
       return plain;
     });
 
@@ -2139,15 +1572,15 @@ const myOrders = async (req, res) => {
 
     res.json(rows);
   } catch (error) {
-    console.error('❌ [OrderController] Error fetching myOrders:', {
+    console.error('Γ¥î [OrderController] Error fetching myOrders:', {
       message: error.message,
       stack: error.stack,
       query: req.query,
       userId: req.user?.id
     });
-    res.status(500).json({
-      message: 'Failed to fetch orders',
-      error: process.env.NODE_ENV === 'development' ? error.message : undefined
+    res.status(500).json({ 
+      message: 'Failed to fetch orders', 
+      error: process.env.NODE_ENV === 'development' ? error.message : undefined 
     });
   }
 };
@@ -2163,23 +1596,23 @@ const getSuperAdminProductOrders = async (req, res) => {
 
     // Find all products and fast foods added by this super admin or where they are the seller
     const [products, fastFoods] = await Promise.all([
-      Product.findAll({
-        where: {
+      Product.findAll({ 
+        where: { 
           [Op.or]: [
             { addedBy: superAdminId },
             { sellerId: superAdminId }
           ]
-        },
-        attributes: ['id']
+        }, 
+        attributes: ['id'] 
       }),
-      FastFood.findAll({
-        where: {
+      FastFood.findAll({ 
+        where: { 
           [Op.or]: [
             { addedBy: superAdminId },
             { vendor: superAdminId }
           ]
-        },
-        attributes: ['id']
+        }, 
+        attributes: ['id'] 
       })
     ]);
 
@@ -2270,7 +1703,7 @@ const listAllOrders = async (req, res) => {
     // Exclude returns from standard order list unless specifically requested
     // (but even then, we want to separate them now)
     if (!req.query.status && !req.query.workflowFilter) {
-      where.status = { [Op.notIn]: ['returned', 'return_in_progress'] };
+        where.status = { [Op.notIn]: ['returned', 'return_in_progress'] };
     }
     if (status) {
       if (status.includes(',')) {
@@ -2332,102 +1765,102 @@ const listAllOrders = async (req, res) => {
     const includeUserForSearch = q ? [{ model: User, as: 'user', attributes: [] }] : [];
 
     try {
-      const shouldComputeStats = page === 1
-        && !status
-        && (!workflowFilter || workflowFilter === 'all')
-        && !q
-        && !from
-        && !to;
+    const shouldComputeStats = page === 1
+      && !status
+      && (!workflowFilter || workflowFilter === 'all')
+      && !q
+      && !from
+      && !to;
 
-      const canUseCachedStats = shouldComputeStats
-        && orderStatsCache.value
-        && (Date.now() - orderStatsCache.computedAt) < ORDER_STATS_CACHE_TTL_MS;
+    const canUseCachedStats = shouldComputeStats
+      && orderStatsCache.value
+      && (Date.now() - orderStatsCache.computedAt) < ORDER_STATS_CACHE_TTL_MS;
 
-      // Step 1: Run ID fetch and Stats fetch in parallel
-      const [idResult, statusCounts] = await Promise.all([
-        // Fetch only IDs for pagination first (this is much faster in SQLite)
-        Order.findAndCountAll({
-          where,
-          include: includeUserForSearch,
-          limit: pageSize,
-          offset,
-          distinct: true,
-          attributes: ['id'],
-          order: [['createdAt', 'DESC'], ['id', 'DESC']]
-        }),
-        // Only fetch stats when useful and not already cached.
-        canUseCachedStats
-          ? Promise.resolve(orderStatsCache.value)
-          : shouldComputeStats
-            ? Order.findAll({
+    // Step 1: Run ID fetch and Stats fetch in parallel
+    const [idResult, statusCounts] = await Promise.all([
+      // Fetch only IDs for pagination first (this is much faster in SQLite)
+      Order.findAndCountAll({
+        where,
+        include: includeUserForSearch,
+        limit: pageSize,
+        offset,
+        distinct: true,
+        attributes: ['id'],
+        order: [['createdAt', 'DESC'], ['id', 'DESC']]
+      }),
+      // Only fetch stats when useful and not already cached.
+      canUseCachedStats
+        ? Promise.resolve(orderStatsCache.value)
+        : shouldComputeStats
+          ? Order.findAll({
               attributes: ['status', [sequelize.fn('COUNT', sequelize.col('id')), 'count']],
               group: ['status'],
               raw: true
             })
-            : Promise.resolve(null)
+          : Promise.resolve(null)
+    ]);
+
+    const { rows: idRows, count } = idResult;
+    let rows = [];
+
+    if (idRows.length > 0) {
+      const orderIds = idRows.map(o => o.id);
+
+      // Step 2: Fetch full details for the specific IDs found
+      rows = await Order.findAll({
+        where: { id: { [Op.in]: orderIds } },
+        attributes: { exclude: ['communicationLog', 'trackingUpdates', 'deliveryReview', 'deliveryNotes', 'cancelReason', 'addressDetails'] },
+        include: [
+          { model: Warehouse, as: 'Warehouse', attributes: ['id', 'name', 'address', 'landmark', 'contactPhone'] },
+          { model: PickupStation, as: 'PickupStation', attributes: ['id', 'name', 'location', 'contactPhone'] },
+          { model: Warehouse, as: 'DestinationWarehouse', attributes: ['id', 'name', 'address'] },
+          { model: PickupStation, as: 'DestinationPickStation', attributes: ['id', 'name', 'location'] },
+          { model: FastFoodPickupPoint, as: 'DestinationFastFoodPickupPoint', attributes: ['id', 'name', 'address'] },
+          { model: User, as: 'user', attributes: ['id', 'name', 'email', 'phone'] },
+          { model: User, as: 'seller', attributes: ['id', 'name', 'email', 'phone', 'businessAddress', 'businessName'] },
+          { model: User, as: 'deliveryAgent', attributes: ['id', 'name', 'phone'] },
+          { model: Batch, as: 'batch' }
+        ],
+        order: [['createdAt', 'DESC'], ['id', 'DESC']]
+      });
+
+      // Step 3: Fetch items and tasks for these specific orders
+      const [orderItems, deliveryTasks] = await Promise.all([
+        OrderItem.findAll({
+          where: { orderId: { [Op.in]: orderIds } },
+          attributes: ['id', 'orderId', 'total', 'commissionAmount', 'quantity', 'price', 'basePrice', 'itemType', 'fastFoodId', 'productId']
+        }),
+        DeliveryTask.findAll({
+          where: { orderId: { [Op.in]: orderIds } },
+          attributes: ['id', 'orderId', 'status', 'assignedAt', 'deliveryAgentId', 'createdAt'],
+          include: [{ model: User, as: 'deliveryAgent', attributes: ['id', 'name', 'phone'] }],
+          order: [['createdAt', 'DESC']]
+        })
       ]);
 
-      const { rows: idRows, count } = idResult;
-      let rows = [];
+      const itemsByOrderId = orderItems.reduce((acc, item) => {
+        if (!acc[item.orderId]) acc[item.orderId] = [];
+        acc[item.orderId].push(item);
+        return acc;
+      }, {});
 
-      if (idRows.length > 0) {
-        const orderIds = idRows.map(o => o.id);
+      const tasksByOrderId = deliveryTasks.reduce((acc, task) => {
+        if (!acc[task.orderId]) acc[task.orderId] = [];
+        acc[task.orderId].push(task);
+        return acc;
+      }, {});
 
-        // Step 2: Fetch full details for the specific IDs found
-        rows = await Order.findAll({
-          where: { id: { [Op.in]: orderIds } },
-          attributes: { exclude: ['communicationLog', 'trackingUpdates', 'deliveryReview', 'deliveryNotes', 'cancelReason', 'addressDetails'] },
-          include: [
-            { model: Warehouse, as: 'Warehouse', attributes: ['id', 'name', 'address', 'landmark', 'contactPhone'] },
-            { model: PickupStation, as: 'PickupStation', attributes: ['id', 'name', 'location', 'contactPhone'] },
-            { model: Warehouse, as: 'DestinationWarehouse', attributes: ['id', 'name', 'address'] },
-            { model: PickupStation, as: 'DestinationPickStation', attributes: ['id', 'name', 'location'] },
-            { model: FastFoodPickupPoint, as: 'DestinationFastFoodPickupPoint', attributes: ['id', 'name', 'address'] },
-            { model: User, as: 'user', attributes: ['id', 'name', 'email', 'phone'] },
-            { model: User, as: 'seller', attributes: ['id', 'name', 'email', 'phone', 'businessAddress', 'businessName'] },
-            { model: User, as: 'deliveryAgent', attributes: ['id', 'name', 'phone'] },
-            { model: Batch, as: 'batch' }
-          ],
-          order: [['createdAt', 'DESC'], ['id', 'DESC']]
-        });
+      rows = rows.map(order => {
+        const plain = order.get ? order.get({ plain: true }) : order;
+        plain.OrderItems = itemsByOrderId[plain.id] || [];
+        plain.deliveryTasks = tasksByOrderId[plain.id] || [];
+        return plain;
+      });
+    }
 
-        // Step 3: Fetch items and tasks for these specific orders
-        const [orderItems, deliveryTasks] = await Promise.all([
-          OrderItem.findAll({
-            where: { orderId: { [Op.in]: orderIds } },
-            attributes: ['id', 'orderId', 'total', 'commissionAmount', 'quantity', 'price', 'basePrice', 'itemType', 'fastFoodId', 'productId']
-          }),
-          DeliveryTask.findAll({
-            where: { orderId: { [Op.in]: orderIds } },
-            attributes: ['id', 'orderId', 'status', 'assignedAt', 'deliveryAgentId', 'createdAt'],
-            include: [{ model: User, as: 'deliveryAgent', attributes: ['id', 'name', 'phone'] }],
-            order: [['createdAt', 'DESC']]
-          })
-        ]);
-
-        const itemsByOrderId = orderItems.reduce((acc, item) => {
-          if (!acc[item.orderId]) acc[item.orderId] = [];
-          acc[item.orderId].push(item);
-          return acc;
-        }, {});
-
-        const tasksByOrderId = deliveryTasks.reduce((acc, task) => {
-          if (!acc[task.orderId]) acc[task.orderId] = [];
-          acc[task.orderId].push(task);
-          return acc;
-        }, {});
-
-        rows = rows.map(order => {
-          const plain = order.get ? order.get({ plain: true }) : order;
-          plain.OrderItems = itemsByOrderId[plain.id] || [];
-          plain.deliveryTasks = tasksByOrderId[plain.id] || [];
-          return plain;
-        });
-      }
-
-      // Step 4: Process stats
-      let stats = null;
-      if (Array.isArray(statusCounts)) {
+    // Step 4: Process stats
+    let stats = null;
+    if (Array.isArray(statusCounts)) {
         const countMap = statusCounts.reduce((acc, curr) => {
           acc[curr.status] = parseInt(curr.count, 10);
           return acc;
@@ -2461,15 +1894,15 @@ const listAllOrders = async (req, res) => {
             computedAt: Date.now()
           };
         }
-      }
+    }
 
-      res.set('X-Total-Count', count);
-      res.set('X-Page', page);
-      res.set('X-Page-Size', pageSize);
-      res.set('X-Total-Pages', Math.ceil(count / pageSize));
-      res.json({ orders: rows, stats });
+    res.set('X-Total-Count', count);
+    res.set('X-Page', page);
+    res.set('X-Page-Size', pageSize);
+    res.set('X-Total-Pages', Math.ceil(count / pageSize));
+    res.json({ orders: rows, stats });
     } catch (dbError) {
-      console.error('❌ [listAllOrders] DATABASE ERROR:', dbError);
+      console.error('Γ¥î [listAllOrders] DATABASE ERROR:', dbError);
       if (dbError.name) console.error('Error Name:', dbError.name);
       if (dbError.message) console.error('Error Message:', dbError.message);
       if (dbError.sql) console.error('SQL:', dbError.sql);
@@ -2533,13 +1966,13 @@ const updateOrderStatus = async (req, res) => {
   }
 
   const createdDeliveryTask = await autoCreateDeliveryTask(order, prevStatus, status);
-
+  
   const updates = { status };
   if (['at_warehouse', 'at_warehouse', 'at_pick_station', 'ready_for_pickup'].includes(status)) {
     updates.warehouseArrivalDate = (status === 'at_warehouse' || status === 'at_warehouse') ? new Date() : order.warehouseArrivalDate;
     updates.deliveryAgentId = null; // Clear agent so new one can be assigned for next leg
     updates.deliveryType = null; // Clear previous routing leg so admin must re-assign in modal
-
+    
     // Mark any active delivery task for this order as completed
     const { DeliveryTask } = require('../../../database/models.registry');
     await DeliveryTask.update(
@@ -2547,22 +1980,8 @@ const updateOrderStatus = async (req, res) => {
       { where: { orderId: order.id, status: { [Op.in]: ['assigned', 'accepted', 'arrived_at_pickup', 'in_progress'] } } }
     );
   }
-
+  
   await order.update(updates);
-
-  // Award loyalty points when order is delivered/completed
-  if (['delivered', 'completed'].includes(status) && !['delivered', 'completed'].includes(prevStatus)) {
-    try {
-      const { awardPointsOnOrderDelivery } = require('../../loyalty/helpers/orderIntegration');
-      const loyaltyResult = await awardPointsOnOrderDelivery(order);
-      if (loyaltyResult.success) {
-        console.log(`✅ Loyalty points awarded for order ${order.orderNumber}`);
-      }
-    } catch (loyaltyErr) {
-      console.error('⚠️ Failed to award loyalty points:', loyaltyErr.message);
-      // Don't fail the status update if loyalty points fail
-    }
-  }
 
   // When dispatching out for delivery from warehouse, apply per-product delivery fees
   if (status === 'in_transit' && prevStatus !== 'in_transit') {
@@ -2589,10 +2008,10 @@ const updateOrderStatus = async (req, res) => {
           deliveryFee: totalDeliveryFee,
           total: (parseFloat(order.total) || 0) + totalDeliveryFee
         });
-        console.log(`📦 Delivery fee applied: KES ${totalDeliveryFee} for order ${order.orderNumber}`);
+        console.log(`≡ƒôª Delivery fee applied: KES ${totalDeliveryFee} for order ${order.orderNumber}`);
       }
     } catch (feeErr) {
-      console.warn('⚠️ Failed to apply per-product delivery fee:', feeErr.message);
+      console.warn('ΓÜá∩╕Å Failed to apply per-product delivery fee:', feeErr.message);
       // Don't fail the status update if fee calculation has an issue
     }
   }
@@ -2686,8 +2105,8 @@ const assignDeliveryAgent = async (req, res) => {
   const t = await sequelize.transaction();
   try {
     const { password, deliveryAgentId, deliveryAgentIds, deliveryType, pickupLocation, deliveryLocation, notes, deliveryFee, warehouseId, pickupStationId } = req.body;
-    const agentIds = Array.isArray(deliveryAgentIds) && deliveryAgentIds.length > 0
-      ? deliveryAgentIds
+    const agentIds = Array.isArray(deliveryAgentIds) && deliveryAgentIds.length > 0 
+      ? deliveryAgentIds 
       : (deliveryAgentId ? [deliveryAgentId] : []);
 
     if (agentIds.length === 0) {
@@ -2716,7 +2135,7 @@ const assignDeliveryAgent = async (req, res) => {
     for (const id of agentIds) {
       const agentProfile = await DeliveryAgentProfile.findOne({ where: { userId: id }, transaction: t });
       if (!agentProfile || !agentProfile.isActive) continue;
-
+      
       const agentUser = await User.findByPk(id, { transaction: t });
       const { isComplete, missing } = checkProfileCompleteness(agentProfile, agentUser || {});
       if (isComplete) {
@@ -2728,7 +2147,7 @@ const assignDeliveryAgent = async (req, res) => {
 
     if (validAgentIds.length === 0) {
       await t.rollback();
-      return res.status(400).json({
+      return res.status(400).json({ 
         error: 'Cannot assign: None of the selected agents are ONLINE or have a complete profile.',
         missingFields: lastMissingFields
       });
@@ -2928,14 +2347,14 @@ const assignDeliveryAgent = async (req, res) => {
       }
 
       if (['seller_to_pickup_station', 'warehouse_to_pickup_station', 'customer_to_pickup_station'].includes(dType)) {
-        if (order.adminRoutingStrategy === 'fastfood_pickup_point' && targetPsId) {
-          const fp = await FastFoodPickupPoint.findByPk(targetPsId, { transaction: t });
-          if (fp) return `${fp.name} - ${fp.address}`;
-        }
+          if (order.adminRoutingStrategy === 'fastfood_pickup_point' && targetPsId) {
+            const fp = await FastFoodPickupPoint.findByPk(targetPsId, { transaction: t });
+            if (fp) return `${fp.name} - ${fp.address}`;
+          }
 
-        const ps = await PickupStation.findByPk(targetPsId, { transaction: t });
-        if (ps) return `${ps.name} - ${ps.location || ps.address}`;
-      }
+          const ps = await PickupStation.findByPk(targetPsId, { transaction: t });
+          if (ps) return `${ps.name} - ${ps.location || ps.address}`;
+        }
 
       return order.deliveryAddress;
     })();
@@ -2947,14 +2366,14 @@ const assignDeliveryAgent = async (req, res) => {
     });
 
     for (const pendingTask of existingPendingTasks) {
-      if (pendingTask.deliveryAgentId) {
-        const oldShare = parseFloat(pendingTask.agentShare) || 70;
-        const oldEarnings = (parseFloat(pendingTask.deliveryFee) || 0) * (oldShare / 100);
-        if (oldEarnings > 0) {
-          await revertPending(pendingTask.deliveryAgentId, oldEarnings, order.id, t);
-        }
-      }
-      await pendingTask.update({ status: 'cancelled', rejectionReason: 'Order re-assigned by admin.' }, { transaction: t });
+       if (pendingTask.deliveryAgentId) {
+          const oldShare = parseFloat(pendingTask.agentShare) || 70;
+          const oldEarnings = (parseFloat(pendingTask.deliveryFee) || 0) * (oldShare / 100);
+          if (oldEarnings > 0) {
+             await revertPending(pendingTask.deliveryAgentId, oldEarnings, order.id, t);
+          }
+       }
+       await pendingTask.update({ status: 'cancelled', rejectionReason: 'Order re-assigned by admin.' }, { transaction: t });
     }
 
     // Calculate earnings from the task-level fee selected during assignment.
@@ -2963,33 +2382,33 @@ const assignDeliveryAgent = async (req, res) => {
 
     // Create new tasks and credit pending for each agent
     for (const agentId of validAgentIds) {
-      const newTask = await DeliveryTask.create({
-        orderId: order.id,
-        deliveryAgentId: agentId,
-        deliveryType: dType,
-        pickupLocation: derivedPickup,
-        deliveryLocation: derivedDelivery,
-        deliveryFee: finalFee,
-        agentShare: currentShare,
-        status: 'assigned',
-        assignedAt: new Date()
-      }, { transaction: t });
-      createdTasks.push(newTask);
+       const newTask = await DeliveryTask.create({
+          orderId: order.id,
+          deliveryAgentId: agentId,
+          deliveryType: dType,
+          pickupLocation: derivedPickup,
+          deliveryLocation: derivedDelivery,
+          deliveryFee: finalFee,
+          agentShare: currentShare,
+          status: 'assigned',
+          assignedAt: new Date()
+       }, { transaction: t });
+       createdTasks.push(newTask);
 
-      if (agentEarnings > 0) {
-        await creditPending(agentId, agentEarnings, `Delivery Earning for Order #${order.orderNumber} (${dType})`, order.id, t, 'delivery_agent');
-      }
+       if (agentEarnings > 0) {
+          await creditPending(agentId, agentEarnings, `Delivery Earning for Order #${order.orderNumber} (${dType})`, order.id, t, 'delivery_agent');
+       }
     }
 
     if (createdTasks.length > 0) {
-      // Attach the charge against the seller/order using the first task (they all have identical fees/shares)
-      const primaryTask = createdTasks[0];
-      await upsertDeliveryChargeForTask({
-        DeliveryCharge, transaction: t, order, task: primaryTask, deliveryFee: finalFee, agentSharePercent: currentShare, deliveryType: dType, deliveryAgentId: primaryTask.deliveryAgentId
-      });
-      await invoiceSellerChargeImmediately({
-        DeliveryCharge, Wallet, Transaction, transaction: t, task: primaryTask, order
-      });
+       // Attach the charge against the seller/order using the first task (they all have identical fees/shares)
+       const primaryTask = createdTasks[0];
+       await upsertDeliveryChargeForTask({
+          DeliveryCharge, transaction: t, order, task: primaryTask, deliveryFee: finalFee, agentSharePercent: currentShare, deliveryType: dType, deliveryAgentId: primaryTask.deliveryAgentId
+       });
+       await invoiceSellerChargeImmediately({
+          DeliveryCharge, Wallet, Transaction, transaction: t, task: primaryTask, order
+       });
     }
 
     // Add tracking update
@@ -3025,7 +2444,7 @@ const assignDeliveryAgent = async (req, res) => {
     // Notify agents
     const { notifyDeliveryAgentAssignment } = require('../../../utils/notificationHelpers');
     const { getIO } = require('../../../realtime/socket');
-
+    
     for (const agentId of validAgentIds) {
       const agent = await User.findByPk(agentId);
       if (agent && updatedOrder) {
@@ -3153,22 +2572,22 @@ const publicTrackOrder = async (req, res) => {
     if (!trackingNumber) return res.status(400).json({ error: 'Tracking number, order number, or phone is required' });
 
     const { Op } = require('sequelize');
-
+    
     // Support phone number search
     const cleanQuery = trackingNumber.trim().replace(/[\s\-\(\)]/g, '');
     let phoneVariations = [cleanQuery];
-
+    
     // If it looks like a Kenyan phone number, add variations
     if (/^(\+?254|0)?[17]\d{8}$/.test(cleanQuery)) {
-      let base = cleanQuery;
-      if (base.startsWith('+254')) base = base.slice(4);
-      else if (base.startsWith('254')) base = base.slice(3);
-      else if (base.startsWith('0')) base = base.slice(1);
-
-      phoneVariations.push(base); // 712...
-      phoneVariations.push('0' + base); // 0712...
-      phoneVariations.push('254' + base); // 254712...
-      phoneVariations.push('+254' + base); // +254712...
+        let base = cleanQuery;
+        if (base.startsWith('+254')) base = base.slice(4);
+        else if (base.startsWith('254')) base = base.slice(3);
+        else if (base.startsWith('0')) base = base.slice(1);
+        
+        phoneVariations.push(base); // 712...
+        phoneVariations.push('0' + base); // 0712...
+        phoneVariations.push('254' + base); // 254712...
+        phoneVariations.push('+254' + base); // +254712...
     }
 
     const include = [
@@ -3196,25 +2615,25 @@ const publicTrackOrder = async (req, res) => {
     // Fallback: If not found by phone/number, try searching by user phone ONLY if we have an associated user
     // (This prevents Sequelize from failing on joined where clauses for orders without users)
     if (!order) {
-      const userOrder = await Order.findOne({
-        include: [
-          ...include,
-          {
-            model: User,
-            as: 'user',
-            where: { phone: { [Op.in]: phoneVariations } },
-            required: true
-          }
-        ],
-        order: [['createdAt', 'DESC']]
-      });
-      if (userOrder) order = userOrder;
+       const userOrder = await Order.findOne({
+         include: [
+           ...include,
+           { 
+             model: User, 
+             as: 'user', 
+             where: { phone: { [Op.in]: phoneVariations } },
+             required: true 
+           }
+         ],
+         order: [['createdAt', 'DESC']]
+       });
+       if (userOrder) order = userOrder;
     }
 
     if (!order) return res.status(404).json({ error: 'Order not found' });
 
     let trackingUpdates = [];
-    try { trackingUpdates = order.trackingUpdates ? JSON.parse(order.trackingUpdates) : []; } catch (_) { }
+    try { trackingUpdates = order.trackingUpdates ? JSON.parse(order.trackingUpdates) : []; } catch (_) {}
     trackingUpdates.sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
 
     const agentPhone = order.deliveryAgent?.phone || order.deliveryAgent?.businessPhone || null;
@@ -3342,10 +2761,10 @@ const getOrderTracking = async (req, res) => {
 
     // Authorization: allow owner, delivery agent, seller, or admins
     // For groups, we check if user owns/manages ANY of the orders
-    const isAuthorized = orders.some(o =>
-      requester.id === o.userId ||
-      (requester.id && requester.id === o.deliveryAgentId) ||
-      (requester.id && requester.id === o.sellerId) ||
+    const isAuthorized = orders.some(o => 
+      requester.id === o.userId || 
+      (requester.id && requester.id === o.deliveryAgentId) || 
+      (requester.id && requester.id === o.sellerId) || 
       isAdminRole
     );
 
@@ -3471,7 +2890,7 @@ const bulkSellerConfirm = async (req, res) => {
         body: { warehouseId, pickupStationId, submissionDeadline, shippingType, message },
         user: req.user
       };
-
+      
       let responseData = null;
       const fakeRes = {
         status: (code) => ({
@@ -3575,7 +2994,7 @@ const sellerUpdateStatus = async (req, res) => {
       updates.sellerConfirmed = true;
       updates.sellerConfirmedAt = new Date();
       updates.sellerConfirmedBy = req.user.id;
-      // NOTE: deliveryType is NOT set here — admin sets it during assignment.
+      // NOTE: deliveryType is NOT set here ΓÇö admin sets it during assignment.
     }
 
     await order.update(updates);
@@ -3705,7 +3124,7 @@ const confirmWarehouseArrival = async (req, res) => {
       });
 
       if (pendingSiblingsCount === 0) {
-        console.log(`🎊 [confirmWarehouseArrival] Group ${order.checkoutGroupId} is now fully consolidated at warehouse!`);
+        console.log(`≡ƒÄè [confirmWarehouseArrival] Group ${order.checkoutGroupId} is now fully consolidated at warehouse!`);
         // We could update all members with a specific flag or note, 
         // but the fact that they all have status 'at_warehouse' is the key indicator for the UI.
       }
@@ -3750,23 +3169,6 @@ const bulkUpdateOrderStatus = async (req, res) => {
     }
 
     await Order.update({ status }, { where: { id: { [Op.in]: orderIds } } });
-
-    // Award loyalty points for orders moving to delivered/completed
-    if (['delivered', 'completed'].includes(status)) {
-      try {
-        const { awardPointsOnOrderDelivery } = require('../../loyalty/helpers/orderIntegration');
-        const ordersToAward = await Order.findAll({ where: { id: { [Op.in]: orderIds } } });
-        for (const order of ordersToAward) {
-          try {
-            await awardPointsOnOrderDelivery(order);
-          } catch (err) {
-            console.error(`⚠️ Failed to award loyalty points for order ${order.orderNumber}:`, err.message);
-          }
-        }
-      } catch (loyaltyErr) {
-        console.error('⚠️ Bulk loyalty points error:', loyaltyErr.message);
-      }
-    }
 
     // Real-time status update via Socket.IO
     const { getIO } = require('../../../realtime/socket');
@@ -4195,7 +3597,7 @@ const sellerConfirmOrder = async (req, res) => {
         if (shippingType) updates.shippingType = shippingType;
       }
       if (Object.keys(updates).length > 0) await order.update(updates);
-      return res.json({ success: true, message: 'Order already confirmed — details updated.', order });
+      return res.json({ success: true, message: 'Order already confirmed ΓÇö details updated.', order });
     }
 
     // Standard confirmation from order_placed or super_admin_confirmed
@@ -4237,7 +3639,7 @@ const sellerConfirmOrder = async (req, res) => {
       try {
         const { autoCreateDeliveryTask } = require('./transition.controller');
         await autoCreateDeliveryTask(order, oldStatus, updates.status);
-
+        
         const autoDispatchService = require('../../../services/autoDispatchService');
         const configRecord = await PlatformConfig.findOne({ where: { key: 'logistic_settings' } });
         const settings = configRecord ? (typeof configRecord.value === 'string' ? JSON.parse(configRecord.value) : configRecord.value) : {};
@@ -4261,7 +3663,7 @@ const sellerConfirmOrder = async (req, res) => {
 
     // Sync destination across group if this is the first one picking a destination
     if (!routePolicy.isFastFoodOnlyOrder && (warehouseId || pickupStationId) && order.checkoutGroupId) {
-      console.log(`📦 [sellerConfirmOrder] Syncing destination (W: ${warehouseId}, P: ${pickupStationId}) for group ${order.checkoutGroupId}`);
+      console.log(`≡ƒôª [sellerConfirmOrder] Syncing destination (W: ${warehouseId}, P: ${pickupStationId}) for group ${order.checkoutGroupId}`);
       const siblingUpdates = {
         warehouseId: warehouseId || null,
         pickupStationId: pickupStationId || null,
@@ -4960,12 +4362,12 @@ const cancelOrder = async (req, res) => {
     if (isGroup) {
       orders = await Order.findAll({
         where: { checkoutGroupId: groupId },
-        // required: false → LEFT JOIN keeps OrderItems with null productId/fastFoodId (fastfood rows)
+        // required: false ΓåÆ LEFT JOIN keeps OrderItems with null productId/fastFoodId (fastfood rows)
         include: [{ model: OrderItem, as: 'OrderItems', include: [{ model: Product, as: 'Product', required: false }, { model: FastFood, as: 'FastFood', required: false }] }]
       });
     } else {
       const order = await Order.findByPk(orderId, {
-        // required: false → LEFT JOIN keeps OrderItems with null productId/fastFoodId (fastfood rows)
+        // required: false ΓåÆ LEFT JOIN keeps OrderItems with null productId/fastFoodId (fastfood rows)
         include: [{ model: OrderItem, as: 'OrderItems', include: [{ model: Product, as: 'Product', required: false }, { model: FastFood, as: 'FastFood', required: false }] }]
       });
       if (order) orders = [order];
@@ -4979,7 +4381,7 @@ const cancelOrder = async (req, res) => {
     // Authorization & Validation
     for (const order of orders) {
       const isAssociatedMarketer = req.user.role === 'marketer' && order.marketerId === req.user.id;
-
+      
       if (order.userId !== req.user.id && req.user.role !== 'admin' && req.user.role !== 'super_admin' && req.user.role !== 'superadmin' && !isAssociatedMarketer) {
         await t.rollback();
         return res.status(403).json({ error: 'Forbidden: You do not own or have association with this order' });
@@ -5122,43 +4524,9 @@ const cancelOrder = async (req, res) => {
         { status: 'cancelled', notes: `Cancelled: ${reason}` },
         { where: { orderId: order.id, status: { [Op.notIn]: ['delivered', 'completed', 'cancelled'] } }, transaction: t }
       );
-
-      // Restore Voucher Balance if order was paid with voucher
-      if (order.voucherCode && Number(order.voucherAmount) > 0) {
-        try {
-          const voucherService = require('../../vouchers/services/voucherService');
-          const { Voucher } = require('../../../database/models.registry');
-          const voucherRecord = await Voucher.findOne({ where: { code: order.voucherCode }, transaction: t });
-          if (voucherRecord) {
-            await voucherService.restoreBalance({
-              voucherId: voucherRecord.id,
-              amount: Number(order.voucherAmount),
-              orderId: order.id,
-              orderNumber: order.orderNumber,
-              notes: `Auto-restoration upon order cancellation: ${reason || 'Cancelled'}`,
-              performedBy: cancelledBy || (req.user?.role || 'system'),
-              transaction: t
-            });
-            console.log(`🎟️ [cancelOrder] Restored KES ${order.voucherAmount} to voucher ${order.voucherCode}`);
-          }
-        } catch (vErr) {
-          console.warn('[cancelOrder] Voucher restoration error:', vErr.message);
-        }
-      }
     }
 
     // Update Payments if any
-    // Auto-backfill userId on unlinked guest orders returned for this customer
-    if (req.query.marketing !== 'true') {
-      const unlinkedIds = orders.filter(o => !o.userId).map(o => o.id);
-      if (unlinkedIds.length > 0) {
-        Order.unscoped().update(
-          { userId },
-          { where: { id: { [Op.in]: unlinkedIds }, userId: null } }
-        ).catch(err => console.warn('[myOrders] Guest order backfill failed:', err.message));
-      }
-    }
-
     const orderIds = orders.map(o => o.id);
     const payments = await Payment.findAll({
       where: {
@@ -5197,7 +4565,7 @@ const cancelOrder = async (req, res) => {
     } catch (notifyErr) {
       console.warn('[cancelOrder] Notification failed:', notifyErr.message);
     }
-
+    
     res.json({ success: true, message: isGroup ? 'Checkout group cancelled successfully' : 'Order cancelled successfully' });
 
   } catch (error) {
@@ -5282,11 +4650,11 @@ const editOrder = async (req, res) => {
   try {
     const { orderId } = req.params;
     const { deliveryAddress, customerName, customerPhone, deliveryInstructions, items } = req.body;
-
+    
     const order = await Order.findByPk(orderId, {
       include: [{ model: OrderItem, as: 'OrderItems' }]
     });
-
+    
     if (!order) {
       await t.rollback();
       return res.status(404).json({ error: 'Order not found' });
@@ -5295,7 +4663,7 @@ const editOrder = async (req, res) => {
     // Authorization: Admin or Associated Marketer
     const isAssociatedMarketer = req.user.role === 'marketer' && order.marketerId === req.user.id;
     const isPrivileged = ['admin', 'super_admin', 'superadmin'].includes(req.user.role);
-
+    
     if (!isPrivileged && !isAssociatedMarketer) {
       await t.rollback();
       return res.status(403).json({ error: 'Forbidden: You do not have permission to edit this order' });
@@ -5314,7 +4682,7 @@ const editOrder = async (req, res) => {
     if (customerName !== undefined) updateData.customerName = customerName;
     if (customerPhone !== undefined) updateData.customerPhone = customerPhone;
     if (deliveryInstructions !== undefined) updateData.deliveryInstructions = deliveryInstructions;
-
+    
     if (Object.keys(updateData).length > 0) {
       await order.update(updateData, { transaction: t });
     }
@@ -5353,20 +4721,20 @@ const editOrder = async (req, res) => {
           }
         }
       }
-
+      
       // Recalculate Order Total
       const updatedItems = await OrderItem.findAll({ where: { orderId }, transaction: t });
       const subtotal = updatedItems.reduce((sum, item) => sum + (parseFloat(item.total) || 0), 0);
-
+      
       // Keep delivery fee as is for now, or recalculate if needed.
       // We'll keep it as is unless we want to implement the complex formula here too.
       const total = subtotal + (parseFloat(order.deliveryFee) || 0);
-
+      
       await order.update({ total, subtotal }, { transaction: t });
     }
 
     await t.commit();
-
+    
     // Notify Seller
     try {
       const { User, Product, FastFood } = require('../../../database/models.registry');
@@ -5377,7 +4745,7 @@ const editOrder = async (req, res) => {
           { model: FastFood, as: 'FastFood', required: false }
         ]
       });
-
+      
       const itemsList = updatedItems.map(i => {
         const name = i.Product?.name || i.FastFood?.name || 'Item';
         return `${name} x${i.quantity}`;
@@ -5396,7 +4764,7 @@ const editOrder = async (req, res) => {
     } catch (notifyErr) {
       console.warn('[editOrder] Notification failed:', notifyErr.message);
     }
-
+    
     res.json({ success: true, message: 'Order edited successfully' });
   } catch (error) {
     if (t) await t.rollback();
@@ -5410,45 +4778,45 @@ const getOrderDetails = async (req, res) => {
   try {
     let order;
     const include = [
-      {
-        model: OrderItem,
-        as: 'OrderItems',
-        include: [
-          { model: User, as: 'seller', required: false, attributes: ['id', 'name', 'email', 'phone'] },
-          {
-            model: Product,
-            required: false,
-            attributes: ['id', 'name', 'coverImage', 'galleryImages', 'images', 'sellerId', 'basePrice', 'deliveryFee'],
-            include: [{ model: User, as: 'seller', attributes: ['id', 'name', 'businessName'] }]
-          },
-          {
-            model: FastFood,
-            required: false,
-            attributes: ['id', 'name', 'mainImage', 'vendor', 'ingredients', 'allergens', 'basePrice', 'deliveryFee'],
-            include: [{ model: User, as: 'vendorDetail', attributes: ['id', 'name', 'businessName'] }]
-          },
-          {
-            model: Service,
-            required: false,
-            attributes: ['id', 'title', 'coverImage', 'marketingCommission', 'marketingCommissionType', 'marketingEnabled'],
-            include: [{ model: User, as: 'provider', attributes: ['id', 'name', 'businessName'] }]
-          }
-        ]
-      },
-      { model: User, as: 'user', attributes: ['id', 'name', 'email', 'phone', 'businessName'] },
-      { model: User, as: 'seller', attributes: ['id', 'name', 'email', 'phone', 'businessName'] },
-      { model: Warehouse, as: 'Warehouse', attributes: ['id', 'name', 'address', 'landmark', 'contactPhone', 'lat', 'lng'] },
-      { model: PickupStation, as: 'PickupStation', attributes: ['id', 'name', 'location', 'contactPhone', 'lat', 'lng'] },
-      { model: User, as: 'deliveryAgent', attributes: ['id', 'name', 'email', 'phone', 'businessPhone', 'businessName'] },
-      {
-        model: DeliveryTask,
-        as: 'deliveryTasks',
-        required: false,
-        include: [{ model: User, as: 'deliveryAgent', attributes: ['id', 'name', 'email', 'phone', 'businessPhone', 'businessName'] }]
-      },
-      { model: Batch, as: 'batch' },
-      { model: User, as: 'marketer', attributes: ['id', 'name', 'phone', 'email'], required: false },
-      { model: DeliveryCharge, as: 'deliveryCharges' }
+        {
+          model: OrderItem,
+          as: 'OrderItems',
+          include: [
+            { model: User, as: 'seller', required: false, attributes: ['id', 'name', 'email', 'phone'] },
+            {
+              model: Product,
+              required: false,
+              attributes: ['id', 'name', 'coverImage', 'galleryImages', 'images', 'sellerId', 'basePrice', 'deliveryFee'],
+              include: [{ model: User, as: 'seller', attributes: ['id', 'name', 'businessName'] }]
+            },
+            {
+              model: FastFood,
+              required: false,
+              attributes: ['id', 'name', 'mainImage', 'vendor', 'ingredients', 'allergens', 'basePrice', 'deliveryFee'],
+              include: [{ model: User, as: 'vendorDetail', attributes: ['id', 'name', 'businessName'] }]
+            },
+            {
+              model: Service,
+              required: false,
+              attributes: ['id', 'title', 'coverImage', 'marketingCommission', 'marketingCommissionType', 'marketingEnabled'],
+              include: [{ model: User, as: 'provider', attributes: ['id', 'name', 'businessName'] }]
+            }
+          ]
+        },
+        { model: User, as: 'user', attributes: ['id', 'name', 'email', 'phone', 'businessName'] },
+        { model: User, as: 'seller', attributes: ['id', 'name', 'email', 'phone', 'businessName'] },
+        { model: Warehouse, as: 'Warehouse', attributes: ['id', 'name', 'address', 'landmark', 'contactPhone', 'lat', 'lng'] },
+        { model: PickupStation, as: 'PickupStation', attributes: ['id', 'name', 'location', 'contactPhone', 'lat', 'lng'] },
+        { model: User, as: 'deliveryAgent', attributes: ['id', 'name', 'email', 'phone', 'businessPhone', 'businessName'] },
+        {
+          model: DeliveryTask,
+          as: 'deliveryTasks',
+          required: false,
+          include: [{ model: User, as: 'deliveryAgent', attributes: ['id', 'name', 'email', 'phone', 'businessPhone', 'businessName'] }]
+        },
+        { model: Batch, as: 'batch' },
+        { model: User, as: 'marketer', attributes: ['id', 'name', 'phone', 'email'], required: false },
+        { model: DeliveryCharge, as: 'deliveryCharges' }
     ];
 
     if (orderId && String(orderId).includes('group')) {
@@ -5491,7 +4859,7 @@ const getOrderDetails = async (req, res) => {
         status: orders.every(o => o.status === first.status) ? first.status : 'delivered'
       };
     } else {
-      const dbOrder = await Order.unscoped().findByPk(orderId, {
+      const dbOrder = await Order.unscoped().findByPk(orderId, { 
         include,
         order: [[{ model: DeliveryTask, as: 'deliveryTasks' }, 'createdAt', 'DESC']]
       });
@@ -5514,11 +4882,6 @@ const getOrderDetails = async (req, res) => {
     try { trackingUpdates = order.trackingUpdates ? (typeof order.trackingUpdates === 'string' ? JSON.parse(order.trackingUpdates) : order.trackingUpdates) : []; } catch (_) { }
     let communicationLog = [];
     try { communicationLog = order.communicationLog ? (typeof order.communicationLog === 'string' ? JSON.parse(order.communicationLog) : order.communicationLog) : []; } catch (_) { }
-
-    // Ensure wallet/loyalty_points orders are always marked as confirmed
-    if (order.paymentMethod === 'wallet' || order.paymentMethod === 'loyalty_points') {
-      order.paymentConfirmed = true;
-    }
 
     return res.json({ ...order, trackingUpdates, communicationLog });
   } catch (error) {
@@ -5738,8 +5101,8 @@ const triggerAutoConfirmation = async (orderId) => {
   try {
     const { Order, OrderItem, User } = require('../../../database/models.registry');
     const order = await Order.findByPk(orderId, {
-      include: [{
-        model: OrderItem,
+      include: [{ 
+        model: OrderItem, 
         as: 'OrderItems'
       }]
     });
@@ -5749,11 +5112,11 @@ const triggerAutoConfirmation = async (orderId) => {
     // Get the primary seller/vendor
     // Note: Multi-seller support might need more granular item-level confirmation in the future
     let sellerId = order.sellerId;
-
+    
     if (!sellerId && order.OrderItems && order.OrderItems.length > 0) {
       sellerId = order.OrderItems[0].sellerId;
     }
-
+    
     if (!sellerId) return;
 
     const seller = await User.findByPk(sellerId);
@@ -5780,7 +5143,7 @@ const triggerAutoConfirmation = async (orderId) => {
 
     if (shouldConfirm) {
       console.log(`[AutoConfirm] Automatically confirming order ${order.orderNumber} for seller ${seller.name || sellerId}`);
-
+      
       await order.update({
         status: 'seller_confirmed',
         sellerConfirmed: true,
@@ -5872,4 +5235,3 @@ module.exports = {
   getOrdersByBatch,
   triggerAutoConfirmation
 };
-
