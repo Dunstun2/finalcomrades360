@@ -506,7 +506,9 @@ export default function ProductDetails() {
         }
       }
     } catch (e) {
-      alert(e?.response?.data?.message || 'Unable to update cart');
+      if (isItemInCart) {
+        alert(e?.response?.data?.message || 'Unable to update cart');
+      }
     } finally {
       setPrimaryButtonBusy(false);
     }
@@ -518,7 +520,7 @@ export default function ProductDetails() {
       await addToCart(id, 1, { product });
       navigate('/cart');
     } catch (e) {
-      alert(e?.response?.data?.message || 'Unable to proceed');
+      console.error('Buy now cart operation failed:', e);
     }
   };
 

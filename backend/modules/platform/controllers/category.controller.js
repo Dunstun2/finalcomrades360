@@ -5,27 +5,28 @@ const getCategories = async (req, res) => {
   try {
     console.log('[CategoryController] Fetching all categories');
 
-    // Get all parent categories
+    // Fetch categories and subcategories together instead of issuing one query
+    // per category.
     const categories = await models.Category.findAll({
       where: { parentId: null },
+      include: [{
+        model: models.Subcategory,
+        as: 'Subcategory',
+        separate: true,
+        order: [['name', 'ASC']]
+      }],
       order: [['name', 'ASC']]
     });
 
-    // Get subcategories for each category from the Subcategory table
-    const categoriesWithSubcategories = await Promise.all(
-      categories.map(async (category) => {
-        const subcategories = await models.Subcategory.findAll({
-          where: { categoryId: category.id },
-          order: [['name', 'ASC']]
-        });
-
-        return {
-          ...category.toJSON(),
-          Subcategory: subcategories, // Use capital S to match existing code expectations
-          subcategories: subcategories // Add lowercase plural for frontend consistency
-        };
-      })
-    );
+    const categoriesWithSubcategories = categories.map((category) => {
+      const data = category.toJSON();
+      const subcategories = data.Subcategory || [];
+      return {
+        ...data,
+        Subcategory: subcategories,
+        subcategories
+      };
+    });
 
     console.log('[CategoryController] Returning categories:', categoriesWithSubcategories.length);
 
@@ -43,58 +44,57 @@ const getCategoriesWithProductCounts = async (req, res) => {
   try {
     console.log('[CategoryController] Fetching categories with product counts');
 
-    // Get all categories (parent categories)
+    // Fetch category taxonomy and product counts in three queries rather than
+    // issuing count and subcategory queries for every category.
     const categories = await models.Category.findAll({
       where: { parentId: null },
+      include: [{
+        model: models.Subcategory,
+        as: 'Subcategory',
+        separate: true,
+        order: [['name', 'ASC']]
+      }],
       order: [['name', 'ASC']]
     });
 
-    // Get product counts for each category
-    const categoriesWithCounts = await Promise.all(
-      categories.map(async (category) => {
-        // Count products in this category
-        const productCount = await models.Product.count({
-          where: {
-            categoryId: category.id,
-            approved: true,
-            visibilityStatus: { [Op.ne]: 'hidden' },
-            stock: { [Op.gt]: 0 }
-          }
-        });
+    const productCounts = await models.Product.findAll({
+      where: {
+        approved: true,
+        visibilityStatus: { [Op.ne]: 'hidden' },
+        stock: { [Op.gt]: 0 }
+      },
+      attributes: [
+        'categoryId',
+        'subcategoryId',
+        [models.sequelize.fn('COUNT', models.sequelize.col('id')), 'count']
+      ],
+      group: ['categoryId', 'subcategoryId'],
+      raw: true
+    });
+    const categoryCounts = new Map();
+    const subcategoryCounts = new Map();
+    productCounts.forEach(({ categoryId, subcategoryId, count }) => {
+      if (categoryId !== null) {
+        categoryCounts.set(String(categoryId), (categoryCounts.get(String(categoryId)) || 0) + Number(count));
+      }
+      if (subcategoryId !== null) {
+        subcategoryCounts.set(String(subcategoryId), Number(count));
+      }
+    });
 
-        // Get subcategories for this category from the Subcategory model
-        const subcategories = await models.Subcategory.findAll({
-          where: { categoryId: category.id },
-          order: [['name', 'ASC']]
-        });
-
-        // Get product counts for each subcategory
-        const subcategoriesWithCounts = await Promise.all(
-          subcategories.map(async (subcategory) => {
-            const subcategoryCount = await models.Product.count({
-              where: {
-                subcategoryId: subcategory.id,
-                approved: true,
-                visibilityStatus: { [Op.ne]: 'hidden' },
-                stock: { [Op.gt]: 0 }
-              }
-            });
-
-            return {
-              ...subcategory.toJSON(),
-              productCount: subcategoryCount
-            };
-          })
-        );
-
-        return {
-          ...category.toJSON(),
-          productCount,
-          subcategories: subcategoriesWithCounts,
-          Subcategory: subcategoriesWithCounts // Added for compatibility with codebase expecting capital S
-        };
-      })
-    );
+    const categoriesWithCounts = categories.map((category) => {
+      const data = category.toJSON();
+      const subcategories = (data.Subcategory || []).map((subcategory) => ({
+        ...subcategory,
+        productCount: subcategoryCounts.get(String(subcategory.id)) || 0
+      }));
+      return {
+        ...data,
+        productCount: categoryCounts.get(String(data.id)) || 0,
+        subcategories,
+        Subcategory: subcategories
+      };
+    });
 
     console.log('[CategoryController] Returning categories with counts:', categoriesWithCounts.length);
 

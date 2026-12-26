@@ -41,11 +41,18 @@ const HeroSlider = ({ items = [], onAddToCart = null }) => {
     const loadedImagesRef = useRef(new Set());
     const [imageLoaded, setImageLoaded] = useState(true);
 
-    // Instant preloading of all slides' media into memory so transitions are immediate
+    // Preload only the current and next slides to avoid competing with page content.
     useEffect(() => {
         if (!slides || slides.length === 0) return;
-        slides.forEach((slide) => {
-            const mediaUrl = slide.customImageUrl || slide.image || slide.products?.[0]?.coverImage || slide.products?.[0]?.mainImage || slide.fastfoods?.[0]?.image;
+        const indexes = new Set([currentIndex, (currentIndex + 1) % slides.length]);
+        indexes.forEach((index) => {
+            const slide = slides[index];
+            const mediaUrl = slide.customImageUrl ||
+                slide.image ||
+                slide.products?.[0]?.coverImage ||
+                slide.products?.[0]?.mainImage ||
+                slide.fastfoods?.[0]?.mainImage ||
+                slide.fastfoods?.[0]?.image;
             if (mediaUrl) {
                 const resolved = resolveImageUrl(mediaUrl);
                 if (resolved && resolved !== FALLBACK_IMAGE) {
@@ -60,7 +67,7 @@ const HeroSlider = ({ items = [], onAddToCart = null }) => {
                 }
             }
         });
-    }, [slides]);
+    }, [currentIndex, slides]);
 
 
     // Touch & Swipe gesture state

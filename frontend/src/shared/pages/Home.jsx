@@ -632,7 +632,9 @@ function Home({ isMarketingMode: propMarketingMode }) {
 
   // Instant Loading Implementation
   // Determine API base URL (env or relative)
-const batchUrl = isMarketingMode ? '/ultra-fast/batch?marketing=true' : '/ultra-fast/batch';
+const batchUrl = isMarketingMode
+  ? '/ultra-fast/batch?marketing=true&includeCategories=false'
+  : '/ultra-fast/batch?includeCategories=false';
   const { data: homeBatchData, loading: hookLoading, error: hookError, refresh: refreshHomeData } = usePersistentFetch(
     // FORCE CACHE BUST FROM V19 -> V20
     `home_data_v20_critical_refresh_${isMarketingMode ? 'marketing' : 'personal'}`,
@@ -645,7 +647,8 @@ const batchUrl = isMarketingMode ? '/ultra-fast/batch?marketing=true' : '/ultra-
   );
 
   const processHomeData = useCallback((data) => {
-    const { products, categories, services: batchServices, fastFood, heroPromotions } = data;
+    const { products, services: batchServices, fastFood, heroPromotions } = data;
+    const categories = data.categories?.length ? data.categories : allCategories;
 
     // Get items per row for consistent 3-row display across all sections
     const itemsPerRow = getItemsPerRow();
@@ -738,7 +741,7 @@ const batchUrl = isMarketingMode ? '/ultra-fast/batch?marketing=true' : '/ultra-
     });
 
     setApiStatus('connected');
-  }, [filterMarketingItems, getItemsPerRow, loadServicesWithFilter]);
+  }, [allCategories, filterMarketingItems, getItemsPerRow, loadServicesWithFilter]);
 
   // Sync hook data to component state
   useEffect(() => {
