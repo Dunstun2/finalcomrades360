@@ -170,14 +170,31 @@ app.use('/api', (req, res, next) => {
 
 function initializeRoutes(app) {
   console.error('ℹ️ Registering core API routes...');
-  app.use('/api/auth', require('./modules/auth/routes'));
-  app.use('/api/password-reset', require('./modules/auth/routes/passwordReset.routes'));
-  app.use('/api/2fa', require('./modules/auth/routes/twoFactorAuth.routes'));
-  app.use('/api/users', require('./modules/users/routes'));
-  app.use('/api/categories', require('./modules/platform/routes/category.routes'));
-  app.use('/api/cart', require('./modules/orders/routes/cart.routes'));
-  app.use('/api/wishlist', require('./modules/orders/routes/wishlist.routes'));
-  app.use('/api/ultra-fast', require('./modules/platform/routes/ultraFast.routes'));
+
+  // Wrap each require to identify which file fails with "Unexpected token 'const'"
+  const safeRequire = (path, name) => {
+    try {
+      console.error(`  → Loading ${name}...`);
+      const module = require(path);
+      console.error(`  ✅ ${name}`);
+      return module;
+    } catch (err) {
+      console.error(`  ❌ ${name} FAILED`);
+      console.error(`     Path: ${path}`);
+      console.error(`     Error: ${err.message}`);
+      console.error(`     Stack: ${err.stack.split('\n').slice(0, 5).join('\n')}`);
+      throw err;
+    }
+  };
+
+  app.use('/api/auth', safeRequire('./modules/auth/routes', 'auth'));
+  app.use('/api/password-reset', safeRequire('./modules/auth/routes/passwordReset.routes', 'password-reset'));
+  app.use('/api/2fa', safeRequire('./modules/auth/routes/twoFactorAuth.routes', '2fa'));
+  app.use('/api/users', safeRequire('./modules/users/routes', 'users'));
+  app.use('/api/categories', safeRequire('./modules/platform/routes/category.routes', 'categories'));
+  app.use('/api/cart', safeRequire('./modules/orders/routes/cart.routes', 'cart'));
+  app.use('/api/wishlist', safeRequire('./modules/orders/routes/wishlist.routes', 'wishlist'));
+  app.use('/api/ultra-fast', safeRequire('./modules/platform/routes/ultraFast.routes', 'ultra-fast'));
 
   console.error('ℹ️ Registering extended API modules...');
   app.use('/api/platform', require('./modules/platform/routes'));
@@ -690,6 +707,7 @@ async function startServer() {
             console.error('✨ ALL SERVICES INITIALIZED. Application is fully operational.');
           } catch (deferredErr) {
             console.error('⚠️ Critical Error during deferred initialization:', deferredErr.message);
+            console.error('Stack:', deferredErr.stack);
           }
         });
       });
@@ -735,6 +753,7 @@ async function startServer() {
         console.error('✨ Managed environment initialization complete.');
       } catch (err) {
         console.error('⚠️ Error in Passenger deferred init:', err.message);
+        console.error('Stack:', err.stack);
       }
     });
   }
