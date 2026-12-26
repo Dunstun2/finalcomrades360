@@ -667,6 +667,12 @@ export function CartProvider({ children }) {
         });
 
         const isExactMatch = !!exactMatch;
+
+        // Same item (same variant/combo/batch) — just increment, no dialog needed.
+        if (isExactMatch) {
+          return addToCartInternal(productId, quantity, { ...options, variantId, selectedVariant });
+        }
+
         const attemptedOptionLabel = options.selectedCombo?.name || options.selectedVariant?.name || options.selectedVariant?.size || comboId || variantId || 'Standard';
         const batchLabelStr = (bId) => bId ? ` (Batch ${bId})` : '';
 
@@ -742,7 +748,8 @@ export function CartProvider({ children }) {
       if (existingFastFoodItem) {
         const existingSellerId = existingFastFoodItem.fastFood?.vendor || existingFastFoodItem.product?.sellerId || existingFastFoodItem.sellerId;
 
-        if (existingSellerId && String(existingSellerId) !== String(sellerId)) {
+        // Only block if we actually know both seller IDs and they are different.
+        if (sellerId && existingSellerId && String(existingSellerId) !== String(sellerId)) {
           const existingSellerName = existingFastFoodItem.sellerBusinessName || existingFastFoodItem.fastFood?.vendorDetail?.businessName || existingFastFoodItem.fastFood?.vendorDetail?.name || existingFastFoodItem.product?.seller?.businessName || existingFastFoodItem.product?.seller?.name || existingFastFoodItem.kitchenVendor || 'Another Seller';
           const existingItemId = existingFastFoodItem.fastFoodId || existingFastFoodItem.productId || existingFastFoodItem.id;
           const newItemName = productData.name || 'New Item';
