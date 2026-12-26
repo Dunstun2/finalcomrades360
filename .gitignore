@@ -62,6 +62,10 @@ backend/.wwebjs_auth/
 .wwebjs_auth/
 .wwebjs_cache/
 
+# Leftover node_modules folders
+frontend/node_modules_old/
+node_modules_old/
+
 # AI Agent Temp Output
 scratch/
 backend/scratch/
