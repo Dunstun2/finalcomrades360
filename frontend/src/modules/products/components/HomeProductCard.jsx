@@ -171,11 +171,13 @@ function HomeProductCard({
       }
     } catch (error) {
       console.error('💥 Cart operation failed!', error);
-      toast({
-        title: 'Cart Error',
-        description: error.response?.data?.message || 'Failed to update cart. Please try again.',
-        variant: 'destructive'
-      });
+      if (wasInCart) {
+        toast({
+          title: 'Cart Error',
+          description: error.response?.data?.message || 'Failed to update cart. Please try again.',
+          variant: 'destructive'
+        });
+      }
     } finally {
       pendingRef.current = false;
     }

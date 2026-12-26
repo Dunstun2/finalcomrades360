@@ -446,7 +446,7 @@ export function CartProvider({ children }) {
     });
 
     try {
-      if (localStorage.getItem('token')) {
+      if (user || localStorage.getItem('token')) {
         const payload = { quantity, type: itemType, cartType, variantId, comboId, batchId };
         if (itemType === 'fastfood') payload.fastFoodId = productIdNum;
         else if (itemType === 'service') payload.serviceId = productIdNum;
@@ -479,10 +479,11 @@ export function CartProvider({ children }) {
     } catch (error) {
       toast({ title: "Error", description: error.response?.data?.message || "Failed to add to cart", variant: "destructive" });
       await refresh(true);
+      throw error;
     } finally {
       setAddingToCart(prev => { const next = new Set(prev); next.delete(productIdNum); return next; });
     }
-  }, [refresh, calculateSummary, getActiveCartType, toast]);
+  }, [refresh, calculateSummary, getActiveCartType, toast, user]);
 
   const clearCart = useCallback(async (scope = null) => {
     const cartType = getActiveCartType();
