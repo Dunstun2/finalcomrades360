@@ -188,15 +188,54 @@ class VoucherService {
       };
     }
 
-    // Optional ownership / phone verification if assigned
-    if (voucher.userId && userId && Number(voucher.userId) !== Number(userId)) {
-      const recPhoneNorm = resolveSafePhoneLast9(voucher.recipientPhone);
+    // Gift voucher ownership enforcement: ONLY the recipient may redeem a gifted voucher
+    const recPhoneNorm = resolveSafePhoneLast9(voucher.recipientPhone);
+    const recEmailNorm = voucher.recipientEmail && String(voucher.recipientEmail).includes('@')
+      ? String(voucher.recipientEmail).trim().toLowerCase()
+      : null;
+
+    if (voucher.isGift && (recPhoneNorm || recEmailNorm)) {
+      const custPhoneNorm = resolveSafePhoneLast9(customerPhone);
+
+      if (userId) {
+        const authUser = await User.findByPk(userId, { attributes: ['id', 'phone', 'businessPhone', 'email'] });
+        const authPhoneSet = new Set([
+          resolveSafePhoneLast9(authUser?.phone),
+          resolveSafePhoneLast9(authUser?.businessPhone)
+        ].filter(Boolean));
+        const authEmail = authUser?.email && String(authUser.email).includes('@')
+          ? String(authUser.email).trim().toLowerCase()
+          : null;
+
+        const matchesRecipient = Boolean(
+          (recPhoneNorm && authPhoneSet.has(recPhoneNorm)) ||
+          (recEmailNorm && authEmail && authEmail === recEmailNorm)
+        );
+
+        if (!matchesRecipient) {
+          return {
+            isValid: false,
+            error: `This voucher was gifted to ${voucher.recipientName || 'another recipient'} and can only be redeemed by the recipient.`
+          };
+        }
+      } else if (custPhoneNorm && recPhoneNorm && custPhoneNorm !== recPhoneNorm) {
+        return {
+          isValid: false,
+          error: `This voucher was gifted to ${voucher.recipientName || 'another recipient'} and belongs exclusively to the recipient.`
+        };
+      }
+    }
+
+    // Ownership / phone verification for non-gift vouchers
+    if (!voucher.isGift && voucher.userId && userId && Number(voucher.userId) !== Number(userId)) {
       const buyerPhoneNorm = resolveSafePhoneLast9(voucher.buyerPhone);
       const phoneCandidates = [resolveSafePhoneLast9(customerPhone)].filter(Boolean);
 
-      const authUser = await User.findByPk(userId, { attributes: ['id', 'phone'] });
+      const authUser = await User.findByPk(userId, { attributes: ['id', 'phone', 'businessPhone'] });
       const userPhoneNorm = resolveSafePhoneLast9(authUser?.phone);
+      const userBizPhoneNorm = resolveSafePhoneLast9(authUser?.businessPhone);
       if (userPhoneNorm) phoneCandidates.push(userPhoneNorm);
+      if (userBizPhoneNorm) phoneCandidates.push(userBizPhoneNorm);
 
       const matchesPhone = phoneCandidates.some(
         p => (recPhoneNorm && p === recPhoneNorm) || (buyerPhoneNorm && p === buyerPhoneNorm)
@@ -204,7 +243,7 @@ class VoucherService {
 
       let hasVerifiedVoucherOtp = false;
       if (!matchesPhone) {
-        const targetPhone = voucher.isGift && voucher.recipientPhone ? voucher.recipientPhone : voucher.buyerPhone;
+        const targetPhone = voucher.buyerPhone;
         const normalizedTarget = normalizePhoneSafe(targetPhone);
         if (normalizedTarget) {
           const verifiedOtp = await Otp.findOne({
@@ -393,7 +432,7 @@ class VoucherService {
    * Atomic balance deduction upon successful checkout order creation
    */
   async deductBalance({ voucherId, amount, orderId = null, orderNumber = null, performedBy = 'checkout', transaction = null }) {
-    const deductAmount = Number(amount);
+    const deductAmount = Number(Number(amount).toFixed(2));
     if (isNaN(deductAmount) || deductAmount <= 0) {
       throw new Error(`Invalid deduction amount: ${amount}`);
     }
@@ -453,7 +492,7 @@ class VoucherService {
    * Restores balance on order cancellation or admin refund
    */
   async restoreBalance({ voucherId, amount, orderId = null, orderNumber = null, notes = 'Order cancellation refund', performedBy = 'system', transaction = null }) {
-    const restoreAmount = Number(amount);
+    const restoreAmount = Number(Number(amount).toFixed(2));
     if (isNaN(restoreAmount) || restoreAmount <= 0) {
       return { success: false, message: 'Invalid restore amount' };
     }

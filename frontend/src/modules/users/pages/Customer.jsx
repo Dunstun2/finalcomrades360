@@ -67,6 +67,7 @@ export default function Customer() {
     { to: "/customer/returns", label: "My Returns", icon: "🔄" },
     { to: "/customer/wishlist", label: "Wishlist", icon: "❤️" },
     { to: "/customer/wallet", label: "Wallet", icon: "💰" },
+    { to: "/customer/vouchers", label: "My Vouchers", icon: "🎟️" },
     { to: "/customer/loyalty-points", label: "Loyalty Points", icon: "⭐" },
     {
       label: "Subscriptions",

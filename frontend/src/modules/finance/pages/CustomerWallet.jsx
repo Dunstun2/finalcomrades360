@@ -114,6 +114,16 @@ export default function CustomerWallet() {
 
   useEffect(() => { fetchWallet(); }, [fetchWallet]);
 
+  useEffect(() => {
+    const handleRealtimeUpdate = (e) => {
+      if (e.detail?.scope === 'wallet' || e.detail?.scope === 'orders') {
+        fetchWallet();
+      }
+    };
+    window.addEventListener('realtime:data-updated', handleRealtimeUpdate);
+    return () => window.removeEventListener('realtime:data-updated', handleRealtimeUpdate);
+  }, [fetchWallet]);
+
   // ── Real-time wallet notifications via Socket.IO ───────────
   // When the backend emits notification:new for a deposit or withdrawal event,
   // show a brief banner and refresh the wallet so balances are always current.

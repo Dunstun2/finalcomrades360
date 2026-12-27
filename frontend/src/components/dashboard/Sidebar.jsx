@@ -33,7 +33,8 @@ import {
   FaUndo,
   FaPlus,
   FaPen,
-  FaCreditCard
+  FaCreditCard,
+  FaGift
 } from 'react-icons/fa';
 import { useAuth } from '../../contexts/AuthContext';
 
@@ -232,6 +233,12 @@ const customerMenuItems = [
     name: 'Wallet',
     path: '/customer/wallet',
     icon: <FaMoneyBill className="mr-3" />,
+    roles: ['customer']
+  },
+  {
+    name: 'My Vouchers',
+    path: '/customer/vouchers',
+    icon: <FaGift className="mr-3" />,
     roles: ['customer']
   },
   {

@@ -20,6 +20,16 @@ const CustomerVouchers = () => {
     fetchMyVouchers();
   }, []);
 
+  useEffect(() => {
+    const handleRealtimeUpdate = (e) => {
+      if (e.detail?.scope === 'vouchers' || e.detail?.scope === 'orders') {
+        fetchMyVouchers();
+      }
+    };
+    window.addEventListener('realtime:data-updated', handleRealtimeUpdate);
+    return () => window.removeEventListener('realtime:data-updated', handleRealtimeUpdate);
+  }, []);
+
   const fetchMyVouchers = async () => {
     setLoading(true);
     setError(null);
@@ -48,10 +58,11 @@ const CustomerVouchers = () => {
   };
 
   // Metrics calculation
+  const round2 = (n) => Math.round(Number(n || 0) * 100) / 100;
   const totalActive = vouchers.filter(v => v.status === 'active' || v.status === 'partially_redeemed').length;
-  const totalAvailableBalance = vouchers.reduce((acc, v) => acc + Number(v.currentBalance || 0), 0);
-  const totalInitialValue = vouchers.reduce((acc, v) => acc + Number(v.initialValue || 0), 0);
-  const totalRedeemed = totalInitialValue - totalAvailableBalance;
+  const totalAvailableBalance = round2(vouchers.reduce((acc, v) => acc + Number(v.currentBalance || 0), 0));
+  const totalInitialValue = round2(vouchers.reduce((acc, v) => acc + Number(v.initialValue || 0), 0));
+  const totalRedeemed = round2(Math.max(0, totalInitialValue - totalAvailableBalance));
 
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 py-8 px-4 sm:px-6 lg:px-8">

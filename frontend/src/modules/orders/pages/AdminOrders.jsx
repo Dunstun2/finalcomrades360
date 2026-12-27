@@ -1947,7 +1947,21 @@ export default function AdminOrders() {
                       <td className="px-6 py-4">
                         <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase ${(order.paymentConfirmed || order.paymentMethod === 'wallet' || order.paymentMethod === 'loyalty_points') ? 'bg-green-100 text-green-800' : 'bg-yellow-100 text-yellow-800'
                           }`}>
-                          {(order.paymentConfirmed || order.paymentMethod === 'wallet' || order.paymentMethod === 'loyalty_points') ? (order.voucherCode ? 'Paid (Voucher + Prepaid)' : 'Paid') : (order.voucherCode ? 'Partially Paid (Voucher)' : 'Pending')}
+                          {(order.paymentConfirmed || order.paymentMethod === 'wallet' || order.paymentMethod === 'loyalty_points')
+                            ? (order.voucherCode
+                              ? (Number(order.total || 0) <= 0
+                                ? 'Paid (Voucher)'
+                                : order.paymentMethod === 'wallet'
+                                  ? 'Paid (Voucher + Wallet)'
+                                  : order.paymentMethod === 'loyalty_points'
+                                    ? 'Paid (Voucher + Loyalty)'
+                                    : 'Paid (Voucher + Prepaid)')
+                              : (order.paymentMethod === 'wallet'
+                                ? 'Paid (Wallet)'
+                                : order.paymentMethod === 'loyalty_points'
+                                  ? 'Paid (Loyalty)'
+                                  : 'Paid'))
+                            : (order.voucherCode ? 'Partially Paid (Voucher)' : 'Pending')}
                         </span>
                       </td>
                       <td className={`px-6 py-4 text-sm font-bold ${isParentRow ? 'text-orange-900' : 'text-gray-900'}`}>
@@ -2299,7 +2313,7 @@ export default function AdminOrders() {
                         <div className="flex justify-between font-extrabold text-blue-900 pt-1 border-t border-emerald-200">
                           <span>{(selectedOrder.paymentConfirmed || selectedOrder.paymentMethod === 'wallet' || selectedOrder.paymentMethod === 'loyalty_points') || Number(selectedOrder.total || 0) <= 0 ? 'Balance Paid:' : 'Balance Due on Delivery:'}</span>
                           <span className={`font-mono ${(selectedOrder.paymentConfirmed || selectedOrder.paymentMethod === 'wallet' || selectedOrder.paymentMethod === 'loyalty_points') || Number(selectedOrder.total || 0) <= 0 ? 'text-emerald-700' : 'text-orange-600'}`}>
-                            {formatPrice(selectedOrder.total)} {(selectedOrder.paymentConfirmed || selectedOrder.paymentMethod === 'wallet' || selectedOrder.paymentMethod === 'loyalty_points') || Number(selectedOrder.total || 0) <= 0 ? '(Paid)' : '(Collect on Delivery)'}
+                            {formatPrice(selectedOrder.total)} {Number(selectedOrder.total || 0) <= 0 ? '(Covered by Voucher)' : (selectedOrder.paymentConfirmed || selectedOrder.paymentMethod === 'wallet' || selectedOrder.paymentMethod === 'loyalty_points') ? `(Paid via ${selectedOrder.paymentMethod === 'wallet' ? 'Wallet' : selectedOrder.paymentMethod === 'loyalty_points' ? 'Loyalty Points' : 'Prepay'})` : '(Collect on Delivery)'}
                           </span>
                         </div>
                       </div>

@@ -298,25 +298,50 @@ class VoucherController {
       }
 
       const normalizedBuyerEmail = normalizeRealEmail(buyerEmail) || normalizeRealEmail(req.user?.email) || null;
+      const normalizedRecipientEmail = isGift ? normalizeRealEmail(recipientEmail) : null;
 
-      // Even for guest purchases, link to an existing user account if phone/email matches
-      let userId = authUserId;
-      if (!userId) {
-        const matchedUser = await findExistingUserForVoucher({
+      if (isGift && (!recipientName || !cleanRecPhone)) {
+        return res.status(400).json({
+          success: false,
+          message: 'Recipient name and phone number are required when gifting a voucher.'
+        });
+      }
+
+      // Resolve buyer account (for purchase limits & wallet billing only)
+      let buyerUserId = authUserId;
+      if (!buyerUserId) {
+        const matchedBuyer = await findExistingUserForVoucher({
           phone: cleanBuyerPhone,
           email: normalizedBuyerEmail
         });
-        if (matchedUser) {
-          userId = matchedUser.id;
+        if (matchedBuyer) {
+          buyerUserId = matchedBuyer.id;
         }
       }
 
-      // Check max purchase per user if logged in
-      if (pkg.maxPurchasePerUser && userId) {
+      // Resolve VOUCHER OWNER userId:
+      // - For a gift voucher, the owner is ONLY the recipient (never the buyer/admin).
+      // - For a self-purchase, the owner is the buyer.
+      let voucherOwnerUserId = null;
+      if (isGift) {
+        const matchedRecipient = await findExistingUserForVoucher({
+          phone: cleanRecPhone,
+          email: normalizedRecipientEmail
+        });
+        voucherOwnerUserId = matchedRecipient ? matchedRecipient.id : null;
+      } else {
+        voucherOwnerUserId = buyerUserId || null;
+      }
+
+      // Check max purchase per buyer if configured
+      if (pkg.maxPurchasePerUser && (buyerUserId || cleanBuyerPhone)) {
+        const buyerMatchers = [];
+        if (buyerUserId) buyerMatchers.push({ userId: buyerUserId, isGift: false });
+        if (cleanBuyerPhone) buyerMatchers.push({ buyerPhone: cleanBuyerPhone });
         const userPurchases = await Voucher.count({
           where: {
             voucherPackageId: pkg.id,
-            userId,
+            [Op.or]: buyerMatchers,
             paymentStatus: 'completed'
           }
         });
@@ -333,13 +358,13 @@ class VoucherController {
 
       // ── Handle Wallet Payment ───────────────────────────────────────────────
       if (paymentMethod === 'wallet') {
-        if (!userId) {
+        if (!authUserId) {
           return res.status(401).json({ success: false, message: 'You must be logged in to pay with wallet credit.' });
         }
 
         const t = await sequelize.transaction();
         try {
-          const userWallet = await Wallet.findOne({ where: { userId }, transaction: t });
+          const userWallet = await Wallet.findOne({ where: { userId: authUserId }, transaction: t });
           if (!userWallet || Number(userWallet.balance) < Number(pkg.purchasePrice)) {
             await t.rollback();
             return res.status(400).json({
@@ -352,17 +377,17 @@ class VoucherController {
           const newWalletBal = Number((userWallet.balance - pkg.purchasePrice).toFixed(2));
           await userWallet.update({ balance: newWalletBal }, { transaction: t });
 
-          // Create active voucher
+          // Create active voucher (owned by recipient when gifted)
           const voucher = await Voucher.create({
             code,
             voucherPackageId: pkg.id,
-            userId,
+            userId: voucherOwnerUserId,
             buyerName: buyerName.trim(),
             buyerEmail: normalizedBuyerEmail,
             buyerPhone: cleanBuyerPhone,
             isGift: !!isGift,
             recipientName: isGift && recipientName ? recipientName.trim() : null,
-            recipientEmail: isGift && recipientEmail ? recipientEmail.trim().toLowerCase() : null,
+            recipientEmail: normalizedRecipientEmail,
             recipientPhone: isGift ? cleanRecPhone : null,
             giftMessage: isGift ? (giftMessage || null) : null,
             purchasePrice: pkg.purchasePrice,
@@ -386,7 +411,7 @@ class VoucherController {
             amount: pkg.spendingValue,
             previousBalance: 0,
             newBalance: pkg.spendingValue,
-            performedBy: `User#${userId}`,
+            performedBy: `User#${authUserId}`,
             notes: `Purchased package "${pkg.name}" for KES ${pkg.purchasePrice} via Wallet`
           }, { transaction: t });
 
@@ -417,13 +442,13 @@ class VoucherController {
         const voucher = await Voucher.create({
           code,
           voucherPackageId: pkg.id,
-          userId: userId || null,
+          userId: voucherOwnerUserId,
           buyerName: buyerName.trim(),
           buyerEmail: normalizedBuyerEmail,
           buyerPhone: cleanBuyerPhone,
           isGift: !!isGift,
           recipientName: isGift && recipientName ? recipientName.trim() : null,
-          recipientEmail: isGift && recipientEmail ? recipientEmail.trim().toLowerCase() : null,
+          recipientEmail: normalizedRecipientEmail,
           recipientPhone: isGift ? cleanRecPhone : null,
           giftMessage: isGift ? (giftMessage || null) : null,
           purchasePrice: pkg.purchasePrice,
@@ -487,13 +512,13 @@ class VoucherController {
         const voucher = await Voucher.create({
           code,
           voucherPackageId: pkg.id,
-          userId: userId || null,
+          userId: voucherOwnerUserId,
           buyerName: buyerName.trim(),
           buyerEmail: normalizedBuyerEmail,
           buyerPhone: cleanBuyerPhone,
           isGift: !!isGift,
           recipientName: isGift && recipientName ? recipientName.trim() : null,
-          recipientEmail: isGift && recipientEmail ? recipientEmail.trim().toLowerCase() : null,
+          recipientEmail: normalizedRecipientEmail,
           recipientPhone: isGift ? cleanRecPhone : null,
           giftMessage: isGift ? (giftMessage || null) : null,
           purchasePrice: pkg.purchasePrice,
@@ -779,20 +804,47 @@ class VoucherController {
       );
       const userEmail = normalizeRealEmail(user?.email);
 
-      const whereConditions = [{ userId }];
+      // Non-gift vouchers: match by userId, buyer phone/email, or recipient phone/email.
+      // Gift vouchers: belong STRICTLY to the recipient (never to the buyer/sender).
+      const nonGiftOwnerConditions = [{ userId }];
+      const giftRecipientConditions = [];
       for (const phoneNorm of phoneLast9Set) {
-        whereConditions.push({ recipientPhone: { [Op.like]: `%${phoneNorm}` } });
-        whereConditions.push({ buyerPhone: { [Op.like]: `%${phoneNorm}` } });
+        nonGiftOwnerConditions.push({ buyerPhone: { [Op.like]: `%${phoneNorm}` } });
+        nonGiftOwnerConditions.push({ recipientPhone: { [Op.like]: `%${phoneNorm}` } });
+        giftRecipientConditions.push({ recipientPhone: { [Op.like]: `%${phoneNorm}` } });
       }
       if (userEmail) {
-        whereConditions.push({ recipientEmail: userEmail });
-        whereConditions.push({ buyerEmail: userEmail });
+        nonGiftOwnerConditions.push({ buyerEmail: userEmail });
+        nonGiftOwnerConditions.push({ recipientEmail: userEmail });
+        giftRecipientConditions.push({ recipientEmail: userEmail });
       }
+
+      const ownershipFilters = [
+        {
+          [Op.and]: [
+            { [Op.or]: [{ isGift: false }, { isGift: null }] },
+            { [Op.or]: nonGiftOwnerConditions }
+          ]
+        }
+      ];
+      if (giftRecipientConditions.length > 0) {
+        ownershipFilters.push({
+          isGift: true,
+          [Op.or]: giftRecipientConditions
+        });
+      }
+      // Fallback for gift vouchers with no recipient contact recorded (legacy only)
+      ownershipFilters.push({
+        isGift: true,
+        userId,
+        recipientPhone: null,
+        recipientEmail: null
+      });
 
       const vouchers = await Voucher.findAll({
         where: {
           [Op.and]: [
-            { [Op.or]: whereConditions },
+            { [Op.or]: ownershipFilters },
             {
               [Op.or]: [
                 { paymentStatus: 'completed' },
@@ -808,15 +860,27 @@ class VoucherController {
         order: [['createdAt', 'DESC']]
       });
 
-      // Backfill userId for previously purchased guest vouchers whose buyer matches this account
+      // Backfill userId strictly for true owners:
+      // non-gifts matching buyer/recipient OR gifts matching recipient (never link gift to buyer)
       const unlinkedIdsToClaim = vouchers
         .filter(v => {
           if (v.userId) return false;
+          const recPhoneNorm = extractPhoneLast9(v.recipientPhone);
+          const recEmailNorm = normalizeRealEmail(v.recipientEmail);
+          const matchesRec = Boolean(
+            (recPhoneNorm && phoneLast9Set.has(recPhoneNorm)) ||
+            (recEmailNorm && userEmail && recEmailNorm === userEmail)
+          );
+          if (v.isGift) {
+            return matchesRec;
+          }
           const buyerPhoneNorm = extractPhoneLast9(v.buyerPhone);
           const buyerEmailNorm = normalizeRealEmail(v.buyerEmail);
-          const matchesBuyerPhone = buyerPhoneNorm && phoneLast9Set.has(buyerPhoneNorm);
-          const matchesBuyerEmail = buyerEmailNorm && userEmail && buyerEmailNorm === userEmail;
-          return Boolean(matchesBuyerPhone || matchesBuyerEmail);
+          const matchesBuyer = Boolean(
+            (buyerPhoneNorm && phoneLast9Set.has(buyerPhoneNorm)) ||
+            (buyerEmailNorm && userEmail && buyerEmailNorm === userEmail)
+          );
+          return matchesRec || matchesBuyer;
         })
         .map(v => v.id);
 
@@ -1027,6 +1091,24 @@ class VoucherController {
 
       if (!voucher) {
         return res.status(404).json({ success: false, message: 'Voucher not found.' });
+      }
+
+      if (voucher.isGift) {
+        const claimingUser = await User.findByPk(userId, { attributes: ['id', 'phone', 'businessPhone', 'email'] });
+        const userPhones = new Set([extractPhoneLast9(claimingUser?.phone), extractPhoneLast9(claimingUser?.businessPhone)].filter(Boolean));
+        const userEmail = normalizeRealEmail(claimingUser?.email);
+        const recPhoneNorm = extractPhoneLast9(voucher.recipientPhone);
+        const recEmailNorm = normalizeRealEmail(voucher.recipientEmail);
+        const isRecipient = Boolean(
+          (recPhoneNorm && userPhones.has(recPhoneNorm)) ||
+          (recEmailNorm && userEmail && recEmailNorm === userEmail)
+        );
+        if (!isRecipient) {
+          return res.status(403).json({
+            success: false,
+            message: `This voucher was gifted to ${voucher.recipientName || 'another recipient'} and can only be claimed by the recipient.`
+          });
+        }
       }
 
       if (voucher.userId && Number(voucher.userId) === Number(userId)) {
@@ -1321,6 +1403,11 @@ class VoucherController {
         reason: reason || 'Manual admin balance adjustment'
       }).catch(err => console.error('[VoucherController.adjustBalance] Notification failed:', err.message));
 
+      try {
+        const { emitRealtimeUpdate } = require('../../../utils/realtimeEmitter');
+        emitRealtimeUpdate('vouchers', { voucherCode: result.voucher?.code, action: 'adjust', newBalance: result.newBalance });
+      } catch (_) { }
+
       return res.json({
         success: true,
         message: `Voucher balance adjusted from KES ${result.previousBalance} to KES ${result.newBalance}`,
@@ -1407,6 +1494,11 @@ class VoucherController {
         reason: reason || 'Revoked by admin'
       }).catch(err => console.error('[VoucherController.revokeVoucher] Notification failed:', err.message));
 
+      try {
+        const { emitRealtimeUpdate } = require('../../../utils/realtimeEmitter');
+        emitRealtimeUpdate('vouchers', { voucherCode: voucher.code, action: 'revoke' });
+      } catch (_) { }
+
       return res.json({
         success: true,
         message: `Voucher ${voucher.code} has been revoked.`,
@@ -1459,6 +1551,11 @@ class VoucherController {
       voucherService.sendVoucherNotifications(voucher, 'restored', {
         reason: reason || 'Admin verified customer ownership'
       }).catch(err => console.error('[VoucherController.restoreVoucher] Notification failed:', err.message));
+
+      try {
+        const { emitRealtimeUpdate } = require('../../../utils/realtimeEmitter');
+        emitRealtimeUpdate('vouchers', { voucherCode: voucher.code, action: 'restore' });
+      } catch (_) { }
 
       return res.json({
         success: true,
@@ -1676,6 +1773,11 @@ class VoucherController {
       // Notify buyer / gift recipient across enabled channels (non-blocking)
       voucherService.sendVoucherNotifications(voucher, 'activated', { packageName: pkg?.name })
         .catch(err => console.error('[VoucherController.approveManualPayment] Notification failed:', err.message));
+
+      try {
+        const { emitRealtimeUpdate } = require('../../../utils/realtimeEmitter');
+        emitRealtimeUpdate('vouchers', { voucherCode: voucher.code, action: 'approved' });
+      } catch (_) { }
 
       return res.json({
         success: true,

@@ -17,10 +17,10 @@ const AlertDialog = ({
   if (!isOpen) return null;
 
   const handleConfirm = () => {
+    onClose();
     if (onConfirm) {
       onConfirm();
     }
-    onClose();
   };
 
   const getIcon = () => {

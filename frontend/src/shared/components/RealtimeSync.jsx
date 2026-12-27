@@ -12,6 +12,8 @@ const SCOPE_TO_KEYS = {
   cart: ['cart'],
   wishlist: ['wishlist'],
   notifications: ['notifications', 'unread-count'],
+  vouchers: ['vouchers', 'my-vouchers', 'voucher-analytics'],
+  wallet: ['wallet', 'wallet-transactions'],
   users: ['users', 'profiles'],
   delivery: ['delivery', 'delivery-tasks'],
   marketing: ['marketing', 'analytics', 'commissions'],

@@ -8,11 +8,11 @@ export const formatKES = (amount, options = {}) => {
     showPlusSign = false,
     locale = 'en-KE',
     minimumFractionDigits = 0,
-    maximumFractionDigits = 0
+    maximumFractionDigits = 2
   } = options;
 
-  // Round to nearest whole number
-  const numAmount = Math.round(Number(amount || 0));
+  // Normalize to 2 decimal places without discarding legitimate half-shilling/cent amounts
+  const numAmount = Math.round(Number(amount || 0) * 100) / 100;
   const formattedNumber = numAmount.toLocaleString(locale, {
     minimumFractionDigits,
     maximumFractionDigits
@@ -29,8 +29,8 @@ export const formatKES = (amount, options = {}) => {
 export const formatPrice = (amount) => formatKES(amount);
 
 export const formatKESCompact = (amount) => {
-  const numAmount = Math.round(Number(amount || 0));
-  return `KES ${numAmount.toLocaleString('en-KE')}`;
+  const numAmount = Math.round(Number(amount || 0) * 100) / 100;
+  return `KES ${numAmount.toLocaleString('en-KE', { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
 };
 
 export const parsePriceInput = (value) => {

@@ -12,10 +12,12 @@ export const useAlert = () => {
         isOpen: false,
         title: '',
         message: '',
-        type: 'info'
+        type: 'info',
+        confirmText: 'OK',
+        onConfirm: null
     });
 
-    const showAlert = useCallback((message, type = 'info', title = '') => {
+    const showAlert = useCallback((message, type = 'info', title = '', options = {}) => {
         setAlertState({
             isOpen: true,
             title: title || (
@@ -25,7 +27,9 @@ export const useAlert = () => {
                 'Information'
             ),
             message,
-            type
+            type,
+            confirmText: options?.confirmText || 'OK',
+            onConfirm: typeof options?.onConfirm === 'function' ? options.onConfirm : null
         });
     }, []);
 
@@ -34,7 +38,9 @@ export const useAlert = () => {
             isOpen: false,
             title: '',
             message: '',
-            type: 'info'
+            type: 'info',
+            confirmText: 'OK',
+            onConfirm: null
         });
     }, []);
 
@@ -45,6 +51,8 @@ export const useAlert = () => {
             title: alertState.title,
             message: alertState.message,
             type: alertState.type,
+            confirmText: alertState.confirmText,
+            onConfirm: alertState.onConfirm,
             ...props
         });
     }, [alertState, closeAlert]);

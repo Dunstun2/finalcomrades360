@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { useNavigate, Link, useLocation } from 'react-router-dom';
 import { useCart } from '@/contexts/CartContext';
 import { useAuth } from '@/contexts/AuthContext';
@@ -94,6 +94,7 @@ function Checkout() {
   const { cart, loading: cartLoading, removeFromCart, clearCart, processQueue, queuedItems } = useCart();
   const { user } = useAuth();
   const { showAlert, alertState, closeAlert } = useAlert();
+  const checkoutFormRef = useRef(null);
   const navigate = useNavigate();
   const location = useLocation();
   const [loading, setLoading] = useState(false);
@@ -517,6 +518,15 @@ function Checkout() {
     }
   };
 
+  const showVerifiedPlaceOrderModal = useCallback((message) => {
+    showAlert(message, 'success', 'Success', {
+      confirmText: 'Place Order',
+      onConfirm: () => {
+        setTimeout(() => checkoutFormRef.current?.requestSubmit(), 0);
+      }
+    });
+  }, [showAlert]);
+
   const handleVerifyVoucherOtp = async (e) => {
     if (e && e.preventDefault) e.preventDefault();
     const code = (pendingVoucherCode || voucherCodeInput).trim().toUpperCase();
@@ -566,7 +576,7 @@ function Checkout() {
         sessionStorage.removeItem('autoApplyVoucher');
         sessionStorage.removeItem('pendingVoucherCode');
 
-        showAlert('Voucher successfully verified and applied to your order!', 'success');
+        showVerifiedPlaceOrderModal('Voucher successfully verified and applied to your order!');
       } else {
         setVoucherOtpError(res.data?.message || 'Invalid verification code.');
       }
@@ -878,6 +888,7 @@ function Checkout() {
       if (data.status === 'completed') {
         setPaymentCompleted(true);
         setPollingPayment(false);
+        showVerifiedPlaceOrderModal('Payment verified successfully! Ready to place your order.');
       } else if (data.status === 'failed') {
         setPollingPayment(false);
         setPaymentId(null);
@@ -890,7 +901,7 @@ function Checkout() {
     return () => {
       socket.off('paymentStatusUpdate', handleStatusUpdate);
     };
-  }, [user]);
+  }, [user, showVerifiedPlaceOrderModal, showAlert]);
 
   // Poll payment status for prepay orders (as fallback)
   useEffect(() => {
@@ -902,6 +913,7 @@ function Checkout() {
             if (statusResponse.payment.status === 'completed') {
               setPaymentCompleted(true);
               setPollingPayment(false);
+              showVerifiedPlaceOrderModal('Payment verified successfully! Ready to place your order.');
             } else if (statusResponse.payment.status === 'failed') {
               setPollingPayment(false);
               setPaymentId(null);
@@ -1490,12 +1502,18 @@ function Checkout() {
           // appliedVoucher state, which may be stale and would corrupt the payment label
           // for wallet/loyalty_points orders.
           const fallbackVoucherCode = data.order?.voucherCode || null;
-          const fallbackVoucherAmount = Number(data.order?.voucherAmount ?? 0);
+          const fallbackVoucherAmount = Number(data.order?.amountPaidByVoucher ?? data.order?.voucherAmount ?? 0);
           setCreatedOrder({
             ...data.order,
             voucherCode: fallbackVoucherCode,
             voucherAmount: fallbackVoucherAmount
           });
+          if (data.order?.voucherRemainingBalance != null) {
+            setAppliedVoucher(prev => prev ? { ...prev, balance: Number(data.order.voucherRemainingBalance) } : prev);
+          }
+          if (data.order?.walletRemainingBalance != null) {
+            setInternalWalletBalance(Number(data.order.walletRemainingBalance) || 0);
+          }
           setIsSuccessDialogOpen(true);
           // Show confirmation modal immediately instead of waiting on cart clear & profile refreshes
           setLoading(false);
@@ -1583,7 +1601,7 @@ function Checkout() {
           )}
         </div>
 
-        <form onSubmit={handleSubmit} className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        <form ref={checkoutFormRef} onSubmit={handleSubmit} className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           {/* Column 1: Order Summary */}
           <div className="space-y-6 order-1 lg:order-1">
             <div className="bg-white md:rounded-lg shadow-sm border-0 md:border border-gray-100 p-4 md:p-6 sticky top-4">
@@ -1721,15 +1739,27 @@ function Checkout() {
                 )}
 
                 {(() => {
-                  const grossOrderAmount = Math.max(0, (formData.deliveryMethod === 'home_delivery'
+                  const computedGrossOrderAmount = Math.max(0, (formData.deliveryMethod === 'home_delivery'
                     ? (scopedSummary.subtotal + scopedSummary.deliveryFee)
                     : formData.deliveryMethod === 'pick_station'
                       ? (scopedSummary.subtotal + (isFastFoodScope
                         ? calculateFastFoodPickupPointTotal(scopedItems, selectedStation?.price || 0)
                         : (selectedStation?.price || 0) * totalQuantity))
                       : scopedSummary.subtotal) - (appliedPromo ? scopedSummary.discountAmount : 0));
-                  const hasAppliedVoucher = Boolean(appliedVoucher && voucherCoverageAmount > 0);
-                  const balanceDueAmount = Math.max(0, Number((grossOrderAmount - voucherCoverageAmount).toFixed(2)));
+                  const usingOrderSnapshot = Boolean(createdOrder && scopedItems.length === 0);
+                  const grossOrderAmount = usingOrderSnapshot
+                    ? Number(createdOrder.grossOrderTotal ?? (Number(createdOrder.total || 0) + Number(createdOrder.voucherAmount || 0)))
+                    : computedGrossOrderAmount;
+                  const effectiveVoucherCovered = usingOrderSnapshot
+                    ? Number(createdOrder.amountPaidByVoucher ?? createdOrder.voucherAmount ?? 0)
+                    : voucherCoverageAmount;
+                  const effectiveVoucherRemaining = usingOrderSnapshot && createdOrder.voucherRemainingBalance != null
+                    ? Number(createdOrder.voucherRemainingBalance)
+                    : remainingVoucherBalance;
+                  const hasAppliedVoucher = Boolean((appliedVoucher || (usingOrderSnapshot && createdOrder.voucherCode)) && effectiveVoucherCovered > 0);
+                  const balanceDueAmount = usingOrderSnapshot
+                    ? Number(createdOrder.total || 0)
+                    : Math.max(0, Number((grossOrderAmount - effectiveVoucherCovered).toFixed(2)));
 
                   if (!hasAppliedVoucher) {
                     return (
@@ -1749,13 +1779,13 @@ function Checkout() {
                         <span>{formatPrice(grossOrderAmount)}</span>
                       </div>
                       <div className="flex justify-between text-sm text-emerald-700 font-bold bg-emerald-50 px-2.5 py-1.5 rounded-lg border border-emerald-200">
-                        <span>🎟️ Paid by Voucher ({appliedVoucher.code})</span>
-                        <span>-{formatPrice(voucherCoverageAmount)}</span>
+                        <span>🎟️ Paid by Voucher ({appliedVoucher?.code || createdOrder?.voucherCode})</span>
+                        <span>-{formatPrice(effectiveVoucherCovered)}</span>
                       </div>
-                      {remainingVoucherBalance > 0 && (
+                      {effectiveVoucherRemaining > 0 && (
                         <div className="flex justify-between text-xs text-emerald-700 font-semibold px-1">
                           <span>Voucher Balance Remaining</span>
-                          <span>{formatPrice(remainingVoucherBalance)}</span>
+                          <span>{formatPrice(effectiveVoucherRemaining)}</span>
                         </div>
                       )}
                       <div className="border-t border-gray-200 pt-2.5">
@@ -2892,7 +2922,22 @@ function Checkout() {
                                   </a>
                                 </div>
 
-                                {appliedVoucher ? (
+                                {appliedVoucher ? (() => {
+                                  const usePlacedSnapshot = Boolean(createdOrder && scopedItems.length === 0);
+                                  const displayOrderAmount = usePlacedSnapshot
+                                    ? Number(createdOrder.grossOrderTotal ?? (Number(createdOrder.total || 0) + Number(createdOrder.voucherAmount || 0)))
+                                    : scopedSummary.total;
+                                  const displayDeducted = usePlacedSnapshot
+                                    ? Number(createdOrder.amountPaidByVoucher ?? createdOrder.voucherAmount ?? 0)
+                                    : voucherCoverageAmount;
+                                  const displayVoucherRemaining = usePlacedSnapshot && createdOrder.voucherRemainingBalance != null
+                                    ? Number(createdOrder.voucherRemainingBalance)
+                                    : remainingVoucherBalance;
+                                  const displayPayableRemaining = usePlacedSnapshot
+                                    ? Number(createdOrder.total ?? 0)
+                                    : finalPayableTotal;
+
+                                  return (
                                   <div className="p-3.5 rounded-xl bg-white border border-emerald-300 shadow-xs space-y-1.5">
                                     <div className="flex justify-between items-center">
                                       <span className="text-xs font-bold text-emerald-900 flex items-center gap-1.5">
@@ -2917,30 +2962,31 @@ function Checkout() {
                                     </div>
                                     <div className="flex justify-between text-xs font-bold text-gray-900 pt-1">
                                       <span>Order Amount:</span>
-                                      <strong className="font-mono">{formatPrice(scopedSummary.total)}</strong>
+                                      <strong className="font-mono">{formatPrice(displayOrderAmount)}</strong>
                                     </div>
                                     <div className="flex justify-between text-xs text-gray-700">
                                       <span>Amount Deducted from Voucher:</span>
-                                      <strong className="text-emerald-700 font-mono">-{formatPrice(voucherCoverageAmount)}</strong>
+                                      <strong className="text-emerald-700 font-mono">-{formatPrice(displayDeducted)}</strong>
                                     </div>
-                                    {remainingVoucherBalance > 0 && (
+                                    {displayVoucherRemaining > 0 && (
                                       <div className="flex justify-between text-xs text-emerald-700">
                                         <span>Voucher Balance Remaining:</span>
-                                        <strong className="font-mono">{formatPrice(remainingVoucherBalance)}</strong>
+                                        <strong className="font-mono">{formatPrice(displayVoucherRemaining)}</strong>
                                       </div>
                                     )}
-                                    {finalPayableTotal === 0 ? (
+                                    {displayPayableRemaining === 0 ? (
                                       <p className="text-xs font-bold text-emerald-800 pt-1 border-t border-emerald-100">
                                         ✨ This order is 100% covered by your voucher! No extra payment required.
                                       </p>
                                     ) : (
                                       <div className="flex justify-between text-xs font-extrabold text-orange-600 pt-1 border-t border-amber-100">
                                         <span>{formData.paymentMethod === 'cash_on_delivery' ? 'Balance Due on Delivery:' : 'Remaining Balance to Pay:'}</span>
-                                        <strong className="font-mono">{formatPrice(finalPayableTotal)}</strong>
+                                        <strong className="font-mono">{formatPrice(displayPayableRemaining)}</strong>
                                       </div>
                                     )}
                                   </div>
-                                ) : applyingVoucher && !voucherOtpSent ? (
+                                  );
+                                })() : applyingVoucher && !voucherOtpSent ? (
                                   <div className="p-4 rounded-xl bg-white border border-emerald-300 shadow-xs flex items-center gap-2.5 text-xs text-emerald-800 font-semibold">
                                     <span className="inline-block w-4 h-4 border-2 border-emerald-200 border-t-emerald-600 rounded-full animate-spin shrink-0" />
                                     <span>Sending ownership verification code for <span className="font-mono font-bold">{pendingVoucherCode || voucherCodeInput}</span>...</span>
@@ -3252,6 +3298,7 @@ function Checkout() {
                                     onScreenshotUpload={(url) => {
                                       setFormData(prev => ({ ...prev, paymentProofUrl: url }));
                                       setPaymentCompleted(true);
+                                      showVerifiedPlaceOrderModal('Payment proof verified and attached! Ready to place your order.');
                                     }}
                                   />
                                 </div>
@@ -3356,50 +3403,96 @@ function Checkout() {
                 {createdOrder?.status === 'super_admin_confirmed' || createdOrder?.status === 'order_placed' ? 'Order Placed' : createdOrder?.status?.replace('_', ' ')}
               </span>
             </div>
-            {createdOrder?.voucherCode && Number(createdOrder?.voucherAmount) > 0 ? (() => {
-              const voucherPaid = Number(createdOrder.voucherAmount || 0);
-              const remainingDue = Number(createdOrder.total || 0);
-              const grossAmount = Number((remainingDue + voucherPaid).toFixed(2));
+            {(() => {
+              const voucherPaid = Number(createdOrder?.amountPaidByVoucher ?? createdOrder?.voucherAmount ?? 0);
+              const remainingDue = Number(createdOrder?.total ?? 0);
+              const grossAmount = Number(createdOrder?.grossOrderTotal ?? Number((remainingDue + voucherPaid).toFixed(2)));
+              const isWallet = createdOrder?.paymentMethod === 'wallet';
+              const isLoyalty = createdOrder?.paymentMethod === 'loyalty_points';
+              const isVoucherFull = voucherPaid > 0 && remainingDue <= 0;
+              const isSettled = Boolean(createdOrder?.paymentConfirmed) || isWallet || isLoyalty || isVoucherFull;
+              const paidMethodLabel = isVoucherFull
+                ? 'Voucher'
+                : isWallet
+                  ? 'Comrades360 Wallet'
+                  : isLoyalty
+                    ? 'Loyalty Points'
+                    : createdOrder?.paymentType === 'prepay'
+                      ? 'Prepaid'
+                      : (createdOrder?.paymentMethod || 'Prepaid');
+
+              if (voucherPaid > 0) {
+                return (
+                  <div className="space-y-1.5 pt-1 border-t border-gray-100">
+                    <div className="flex justify-between text-sm font-bold text-gray-900">
+                      <span>Order Amount:</span>
+                      <span>{formatPrice(grossAmount)}</span>
+                    </div>
+                    <div className="flex justify-between text-sm text-emerald-700 font-semibold">
+                      <span>🎟️ Paid by Voucher ({createdOrder.voucherCode}):</span>
+                      <span>-{formatPrice(voucherPaid)}</span>
+                    </div>
+                    {createdOrder?.voucherRemainingBalance != null && (
+                      <div className="flex justify-between text-xs text-emerald-700">
+                        <span>💳 Voucher Balance Remaining:</span>
+                        <span className="font-semibold">{formatPrice(createdOrder.voucherRemainingBalance)}</span>
+                      </div>
+                    )}
+                    {remainingDue > 0 && isSettled && (
+                      <>
+                        <div className="flex justify-between text-sm text-emerald-700 font-semibold pt-1 border-t border-gray-100">
+                          <span>✅ Paid via {paidMethodLabel}:</span>
+                          <span>-{formatPrice(remainingDue)}</span>
+                        </div>
+                        {isWallet && createdOrder?.walletRemainingBalance != null && (
+                          <div className="flex justify-between text-xs text-emerald-700">
+                            <span>💼 Wallet Balance Remaining:</span>
+                            <span className="font-semibold">{formatPrice(createdOrder.walletRemainingBalance)}</span>
+                          </div>
+                        )}
+                      </>
+                    )}
+                    <div className="flex justify-between text-sm pt-2 border-t border-gray-200">
+                      <span className="font-semibold text-gray-700">Balance Due on Delivery:</span>
+                      <span className={`font-bold ${isSettled ? 'text-emerald-700' : 'text-orange-600'}`}>
+                        {isSettled
+                          ? `${formatPrice(0)} (Fully Paid${isVoucherFull ? ' by Voucher' : ''})`
+                          : formatPrice(remainingDue)}
+                      </span>
+                    </div>
+                  </div>
+                );
+              }
+
               return (
                 <div className="space-y-1.5 pt-1 border-t border-gray-100">
                   <div className="flex justify-between text-sm font-bold text-gray-900">
                     <span>Order Amount:</span>
                     <span>{formatPrice(grossAmount)}</span>
                   </div>
-                  <div className="flex justify-between text-sm text-emerald-700 font-semibold">
-                    <span>🎟️ Paid by Voucher ({createdOrder.voucherCode}):</span>
-                    <span>{remainingDue <= 0 ? formatPrice(voucherPaid) : `-${formatPrice(voucherPaid)}`}</span>
-                  </div>
+                  {isSettled && (
+                    <>
+                      <div className="flex justify-between text-sm text-emerald-700 font-semibold">
+                        <span>✅ Amount Paid ({paidMethodLabel}):</span>
+                        <span>{formatPrice(grossAmount)}</span>
+                      </div>
+                      {isWallet && createdOrder?.walletRemainingBalance != null && (
+                        <div className="flex justify-between text-xs text-emerald-700">
+                          <span>💼 Wallet Balance Remaining:</span>
+                          <span className="font-semibold">{formatPrice(createdOrder.walletRemainingBalance)}</span>
+                        </div>
+                      )}
+                    </>
+                  )}
                   <div className="flex justify-between text-sm pt-2 border-t border-gray-200">
-                    <span className="font-semibold text-gray-700">
-                      {remainingDue <= 0
-                        ? 'Balance Due:'
-                        : createdOrder?.paymentConfirmed
-                          ? 'Balance Paid:'
-                          : 'Balance Due on Delivery:'}
-                    </span>
-                    <span className={`font-bold ${remainingDue <= 0 || createdOrder?.paymentConfirmed ? 'text-emerald-700' : 'text-orange-600'}`}>
-                      {remainingDue <= 0
-                        ? `${formatPrice(0)} (Paid via Voucher)`
-                        : formatPrice(remainingDue)}
+                    <span className="font-semibold text-gray-700">Balance Due on Delivery:</span>
+                    <span className={`font-bold ${isSettled ? 'text-emerald-700' : 'text-gray-900'}`}>
+                      {isSettled ? `${formatPrice(0)} (Fully Paid)` : formatPrice(grossAmount)}
                     </span>
                   </div>
                 </div>
               );
-            })() : (
-              <div className="flex justify-between text-sm pt-2 border-t border-gray-200">
-                <span className="text-gray-500">
-                  {(createdOrder?.paymentConfirmed || createdOrder?.paymentMethod === 'wallet')
-                    ? 'Total Paid:'
-                    : 'Total Due on Delivery:'}
-                </span>
-                <span className={`font-bold ${(createdOrder?.paymentConfirmed || createdOrder?.paymentMethod === 'wallet') ? 'text-emerald-700' : 'text-gray-900'}`}>
-                  {(createdOrder?.paymentConfirmed || createdOrder?.paymentMethod === 'wallet')
-                    ? `${formatPrice(createdOrder?.total || 0)} (Paid via Wallet)`
-                    : formatPrice(createdOrder?.total || 0)}
-                </span>
-              </div>
-            )}
+            })()}
           </div>
 
           {createdOrder?.paymentType === 'cash_on_delivery' &&
@@ -3469,6 +3562,8 @@ function Checkout() {
         title={alertState.title}
         message={alertState.message}
         type={alertState.type}
+        confirmText={alertState.confirmText}
+        onConfirm={alertState.onConfirm}
       />
     </div>
   );

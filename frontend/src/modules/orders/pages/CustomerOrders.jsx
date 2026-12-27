@@ -860,7 +860,19 @@ export default function CustomerOrders() {
                                   <span className="text-gray-400 font-medium">Payment Status</span>
                                   <span className={`px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-tighter ${paymentSettled ? 'bg-emerald-50 text-emerald-600' : 'bg-orange-50 text-orange-600'}`}>
                                     {paymentSettled
-                                      ? (hasVoucher ? 'Fully Paid (Voucher + Prepay)' : 'Paid')
+                                      ? (hasVoucher
+                                        ? (Number(order.total || 0) <= 0
+                                          ? 'Fully Paid (Voucher)'
+                                          : order.paymentMethod === 'wallet'
+                                            ? 'Fully Paid (Voucher + Wallet)'
+                                            : order.paymentMethod === 'loyalty_points'
+                                              ? 'Fully Paid (Voucher + Loyalty)'
+                                              : 'Fully Paid (Voucher + Prepay)')
+                                        : (order.paymentMethod === 'wallet'
+                                          ? 'Paid via Wallet'
+                                          : order.paymentMethod === 'loyalty_points'
+                                            ? 'Paid via Loyalty Points'
+                                            : 'Paid'))
                                       : (hasVoucher ? `Partially Paid (Voucher) • ${formatPrice(order.total)} Due on Delivery` : 'Pending on Delivery')}
                                   </span>
                                 </div>
