@@ -1,6 +1,7 @@
 const { Op } = require('sequelize');
 const { Product, User, Category, Service, ServiceImage, FastFood, HeroPromotion, sequelize } = require('../../../database/models.registry');
 const cacheService = require('../../../scripts/services/cacheService');
+const { getVendorFastFoodFeesMap, applyVendorFastFoodFeesToItem } = require('../../../utils/fastfoodWorkerNotifier');
 
 const isInlineImageData = (value) => typeof value === 'string' && value.trim().toLowerCase().startsWith('data:image');
 
@@ -392,7 +393,8 @@ const getHomepageBatchData = async (req, res) => {
           'vendor', 'isFeatured', 'isBoosted', 'isActive', 'isAvailable',
           'availabilityMode', 'availabilityDays', 'availableFrom', 'availableTo',
           'dietaryTags', 'kitchenVendor', 'vendorLocation', 'updatedAt',
-          'discountPercentage', 'discountPrice', 'deliveryFee', 'marketingCommission', 'marketingCommissionType', 'marketingEnabled',
+          'discountPercentage', 'discountPrice', 'prepareOnOrderDeliveryFee', 'readyToOrderDeliveryFee',
+          'marketingCommission', 'marketingCommissionType', 'marketingEnabled',
           'categoryId', 'subcategoryId', 'status',
           'preparationType', 'readyQuantity', 'preparationTimeMinutes'
         ];
@@ -708,17 +710,12 @@ const getHomepageBatchData = async (req, res) => {
     }).filter(Boolean);
 
     // Process fast food (plus dedicated ready & madeToOrder slices for FastFoodSection)
+    const vendorFeesMap = await getVendorFastFoodFeesMap();
     const fastFoodRes = fastFoodResult || { items: [], readyItems: [], madeToOrderItems: [], totalCount: 0 };
     const formatBatchFastFoodItem = (item) => {
       try {
-        const plain = item.get ? item.get({ plain: true }) : item;
-        const vendorFee = plain.vendorDetail?.fastFoodDeliveryFee;
-        if (vendorFee !== null && vendorFee !== undefined) {
-          const numericVendorFee = Number(vendorFee);
-          if (Number.isFinite(numericVendorFee) && numericVendorFee >= 0) {
-            plain.deliveryFee = numericVendorFee;
-          }
-        }
+        const plain = item.get ? item.get({ plain: true }) : { ...item };
+        applyVendorFastFoodFeesToItem(plain, vendorFeesMap);
         plain.price = plain.discountPrice || plain.displayPrice || plain.basePrice || 0;
         plain.displayPrice = plain.displayPrice || plain.basePrice || 0;
         return plain;

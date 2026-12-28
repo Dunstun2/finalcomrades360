@@ -200,82 +200,209 @@ async function notifyOrderPacked(orderItem, worker) {
     }
 }
 
+const VENDOR_FASTFOOD_FEES_CONFIG_KEY = 'vendor_fastfood_fees';
+const FASTFOOD_DELIVERY_INCREMENT_RATE = 0.55;
+
+const normalizeOptionalFee = (rawValue) => {
+    if (rawValue === undefined || rawValue === null || rawValue === '') return null;
+    const parsed = Number(rawValue);
+    if (!Number.isFinite(parsed) || parsed < 0) return null;
+    return Number(parsed.toFixed(2));
+};
+
+const parseVendorFastFoodFeesMap = (rawValue) => {
+    if (!rawValue) return {};
+    if (typeof rawValue === 'object') return rawValue;
+    if (typeof rawValue === 'string') {
+        try {
+            const parsed = JSON.parse(rawValue);
+            return parsed && typeof parsed === 'object' ? parsed : {};
+        } catch (_) {
+            return {};
+        }
+    }
+    return {};
+};
+
+async function getVendorFastFoodFeesMap(transaction = null) {
+    try {
+        const { PlatformConfig } = require('../database/models.registry');
+        const cfg = await PlatformConfig.findOne({
+            where: { key: VENDOR_FASTFOOD_FEES_CONFIG_KEY },
+            ...(transaction ? { transaction } : {})
+        });
+        return parseVendorFastFoodFeesMap(cfg?.value);
+    } catch (_) {
+        return {};
+    }
+}
+
+async function saveVendorFastFoodFeesEntry(vendorId, { prepareOnOrderDeliveryFee, readyToOrderDeliveryFee }, transaction = null) {
+    const { PlatformConfig } = require('../database/models.registry');
+    const key = String(vendorId);
+    const existingCfg = await PlatformConfig.findOne({
+        where: { key: VENDOR_FASTFOOD_FEES_CONFIG_KEY },
+        ...(transaction ? { transaction } : {})
+    });
+    const map = parseVendorFastFoodFeesMap(existingCfg?.value);
+    const current = map[key] || {};
+    const nextEntry = {
+        prepareOnOrderDeliveryFee: prepareOnOrderDeliveryFee !== undefined ? normalizeOptionalFee(prepareOnOrderDeliveryFee) : normalizeOptionalFee(current.prepareOnOrderDeliveryFee),
+        readyToOrderDeliveryFee: readyToOrderDeliveryFee !== undefined ? normalizeOptionalFee(readyToOrderDeliveryFee) : normalizeOptionalFee(current.readyToOrderDeliveryFee),
+        updatedAt: new Date().toISOString()
+    };
+    map[key] = nextEntry;
+    const serialized = JSON.stringify(map);
+    if (existingCfg) {
+        await existingCfg.update({ value: serialized }, transaction ? { transaction } : {});
+    } else {
+        await PlatformConfig.create({
+            key: VENDOR_FASTFOOD_FEES_CONFIG_KEY,
+            value: serialized,
+            description: 'Per-seller fast food delivery fees (prepareOnOrderDeliveryFee & readyToOrderDeliveryFee)'
+        }, transaction ? { transaction } : {});
+    }
+    return nextEntry;
+}
+
+async function getSystemFastFoodRouteFee(transaction = null) {
+    try {
+        const { PlatformConfig } = require('../database/models.registry');
+        const routeFeesConfig = await PlatformConfig.findOne({
+            where: { key: 'delivery_route_fees' },
+            ...(transaction ? { transaction } : {})
+        });
+        if (!routeFeesConfig) return null;
+        const routeFees = typeof routeFeesConfig.value === 'string'
+            ? JSON.parse(routeFeesConfig.value)
+            : routeFeesConfig.value;
+        return normalizeOptionalFee(routeFees?.seller_to_customer?.fee);
+    } catch (_) {
+        return null;
+    }
+}
+
+function applyVendorFastFoodFeesToItem(plainItem, vendorFeesMap = {}) {
+    if (!plainItem || typeof plainItem !== 'object') return plainItem;
+    const vendorId = String(plainItem.vendor || plainItem.vendorDetail?.id || '');
+    const entry = vendorId ? vendorFeesMap?.[vendorId] : null;
+    const mtoFee = normalizeOptionalFee(plainItem.prepareOnOrderDeliveryFee) ?? normalizeOptionalFee(entry?.prepareOnOrderDeliveryFee);
+    const rtoFee = normalizeOptionalFee(plainItem.readyToOrderDeliveryFee) ?? normalizeOptionalFee(entry?.readyToOrderDeliveryFee);
+
+    if (mtoFee !== null && plainItem.prepareOnOrderDeliveryFee == null) {
+        plainItem.prepareOnOrderDeliveryFee = mtoFee;
+    }
+    if (rtoFee !== null && plainItem.readyToOrderDeliveryFee == null) {
+        plainItem.readyToOrderDeliveryFee = rtoFee;
+    }
+    if (plainItem.vendorDetail && typeof plainItem.vendorDetail === 'object') {
+        if (mtoFee !== null && plainItem.vendorDetail.prepareOnOrderDeliveryFee == null) {
+            plainItem.vendorDetail.prepareOnOrderDeliveryFee = mtoFee;
+        }
+        if (rtoFee !== null && plainItem.vendorDetail.readyToOrderDeliveryFee == null) {
+            plainItem.vendorDetail.readyToOrderDeliveryFee = rtoFee;
+        }
+    }
+    return plainItem;
+}
+
+function resolveEffectiveFastFoodPrepMode(fastFood, cartItem = null) {
+    const prepType = String(fastFood?.preparationType || '').toLowerCase().trim();
+    const rawChoice = typeof cartItem === 'string' ? cartItem : cartItem?.preparationChoice;
+    const customerChoice = String(rawChoice || '').toLowerCase().trim();
+
+    const isReadyChoice = ['ready', 'ready_to_order', 'ready_food'].includes(customerChoice);
+    const isMadeToOrderChoice = ['made_to_order', 'prepare_on_order', 'prepared_on_order'].includes(customerChoice);
+
+    const isReadyOnly = ['ready', 'ready_to_order', 'ready_food'].includes(prepType);
+    const isBothMode = ['both', 'flexible'].includes(prepType) || (!isReadyOnly && Number(fastFood?.readyQuantity || 0) > 0);
+
+    if (isBothMode) {
+        if (isReadyChoice) return 'ready';
+        if (isMadeToOrderChoice) return 'made_to_order';
+        return Number(fastFood?.readyQuantity || 0) > 0 ? 'ready' : 'made_to_order';
+    }
+
+    if (isReadyOnly) return 'ready';
+    return 'made_to_order';
+}
+
 /**
- * Calculate appropriate delivery fee based on preparation type
- * Rule:
- * 1. ready_to_order (or 'ready'): Use system route delivery fee (e.g. seller_to_customer from system config).
- * 2. prepare_on_order ('made_to_order'): Each fastfood has its unique delivery fee set by admin.
- * 
+ * Resolve the initial delivery fee for a fastfood item based on seller/item
+ * preparation-mode fees (`readyToOrderDeliveryFee` vs `prepareOnOrderDeliveryFee`)
+ * and customer `preparationChoice`. Blank (null) falls back to system default; 0 means Free.
+ *
  * @param {Object} fastFood - FastFood item
  * @param {Object} platformConfig - Platform delivery config
- * @param {Object} cartItem - Cart item with customer preferences (optional)
- * @returns {Number} Delivery fee amount
+ * @param {Object|String} cartItem - Cart item with customer preferences or preparationChoice string (optional)
+ * @returns {Number} Initial delivery fee amount before incremental scaling
  */
 function calculateFastFoodDeliveryFee(fastFood, platformConfig = {}, cartItem = null) {
     if (!fastFood) return 0;
 
-    let systemFee = 0;
+    let systemFee = null;
     if (platformConfig.delivery_route_fees?.seller_to_customer?.fee !== undefined) {
-        systemFee = parseFloat(platformConfig.delivery_route_fees.seller_to_customer.fee);
+        systemFee = normalizeOptionalFee(platformConfig.delivery_route_fees.seller_to_customer.fee);
     } else if (platformConfig.seller_to_customer_fee !== undefined) {
-        systemFee = parseFloat(platformConfig.seller_to_customer_fee);
+        systemFee = normalizeOptionalFee(platformConfig.seller_to_customer_fee);
     } else if (platformConfig.systemDeliveryFee !== undefined) {
-        systemFee = parseFloat(platformConfig.systemDeliveryFee);
+        systemFee = normalizeOptionalFee(platformConfig.systemDeliveryFee);
     } else if (platformConfig.defaultDeliveryFee !== undefined) {
-        systemFee = parseFloat(platformConfig.defaultDeliveryFee);
+        systemFee = normalizeOptionalFee(platformConfig.defaultDeliveryFee);
     }
 
-    const prepType = String(fastFood.preparationType || '').toLowerCase();
-    const isMadeToOrder = prepType === 'made_to_order' || prepType === 'prepare_on_order';
-    const isReady = prepType === 'ready' || prepType === 'ready_to_order';
-    const isBothMode = prepType === 'both' || (isMadeToOrder && Number(fastFood.readyQuantity || 0) > 0);
+    const vendorId = String(fastFood.vendor || fastFood.vendorDetail?.id || '');
+    const vendorEntry = platformConfig.vendorFeeEntry || (vendorId && platformConfig.vendorFees ? platformConfig.vendorFees[vendorId] : null) || null;
 
-    // Check customer's section choice from cart item
-    const customerChoice = cartItem?.preparationChoice;
+    const readyFee =
+        normalizeOptionalFee(fastFood.readyToOrderDeliveryFee) ??
+        normalizeOptionalFee(vendorEntry?.readyToOrderDeliveryFee) ??
+        normalizeOptionalFee(fastFood.vendorDetail?.readyToOrderDeliveryFee);
 
-    // SCENARIO 1: BOTH mode - Customer chose which section to order from
-    if (isBothMode && customerChoice) {
-        if (customerChoice === 'ready' && fastFood.readyToOrderDeliveryFee != null) {
-            return parseFloat(fastFood.readyToOrderDeliveryFee);
-        }
-        if (customerChoice === 'made_to_order' && fastFood.prepareOnOrderDeliveryFee != null) {
-            return parseFloat(fastFood.prepareOnOrderDeliveryFee);
-        }
+    const madeToOrderFee =
+        normalizeOptionalFee(fastFood.prepareOnOrderDeliveryFee) ??
+        normalizeOptionalFee(vendorEntry?.prepareOnOrderDeliveryFee) ??
+        normalizeOptionalFee(fastFood.vendorDetail?.prepareOnOrderDeliveryFee);
+
+    const legacyFallbackFee =
+        normalizeOptionalFee(fastFood.vendorDetail?.fastFoodDeliveryFee) ??
+        normalizeOptionalFee(fastFood.deliveryFee);
+
+    const effectiveMode = resolveEffectiveFastFoodPrepMode(fastFood, cartItem);
+
+    if (effectiveMode === 'ready') {
+        if (readyFee !== null) return readyFee;
+        if (systemFee !== null) return systemFee;
+        if (legacyFallbackFee !== null) return legacyFallbackFee;
+        return 0;
     }
 
-    // SCENARIO 2: Ready Only - Use readyToOrderDeliveryFee
-    if (isReady && !isBothMode) {
-        if (fastFood.readyToOrderDeliveryFee != null) {
-            return parseFloat(fastFood.readyToOrderDeliveryFee);
-        }
-        // Fallback to system fee for ready items (DO NOT use legacy deliveryFee)
-        return systemFee > 0 ? systemFee : 0;
-    }
+    if (madeToOrderFee !== null) return madeToOrderFee;
+    if (systemFee !== null) return systemFee;
+    if (legacyFallbackFee !== null) return legacyFallbackFee;
+    return 0;
+}
 
-    // SCENARIO 3: Made to Order Only - Use prepareOnOrderDeliveryFee
-    if (isMadeToOrder && !isBothMode) {
-        if (fastFood.prepareOnOrderDeliveryFee != null) {
-            return parseFloat(fastFood.prepareOnOrderDeliveryFee);
-        }
-        // Fallback to system fee (DO NOT use legacy deliveryFee)
-        return systemFee > 0 ? systemFee : 0;
-    }
-
-    // Final Fallback: Try preparation-specific fees first, then system fee
-    // DO NOT use legacy deliveryFee field anymore
-    if (fastFood.prepareOnOrderDeliveryFee != null && Number(fastFood.prepareOnOrderDeliveryFee) > 0) {
-        return parseFloat(fastFood.prepareOnOrderDeliveryFee);
-    }
-    if (fastFood.readyToOrderDeliveryFee != null && Number(fastFood.readyToOrderDeliveryFee) > 0) {
-        return parseFloat(fastFood.readyToOrderDeliveryFee);
-    }
-
-    return systemFee;
+function calculateFastFoodSellerIncrementalFee(baseFee, itemCount) {
+    const safeBaseFee = Number(baseFee || 0);
+    const safeItemCount = Number(itemCount || 0);
+    if (safeBaseFee <= 0 || safeItemCount <= 0) return 0;
+    const extraItems = Math.max(0, safeItemCount - 1);
+    return safeBaseFee + (safeBaseFee * FASTFOOD_DELIVERY_INCREMENT_RATE * extraItems);
 }
 
 module.exports = {
     notifyFastFoodWorkersOnNewOrder,
     notifyOrderAccepted,
     notifyOrderPacked,
-    calculateFastFoodDeliveryFee
+    VENDOR_FASTFOOD_FEES_CONFIG_KEY,
+    FASTFOOD_DELIVERY_INCREMENT_RATE,
+    normalizeOptionalFee,
+    getVendorFastFoodFeesMap,
+    saveVendorFastFoodFeesEntry,
+    getSystemFastFoodRouteFee,
+    applyVendorFastFoodFeesToItem,
+    resolveEffectiveFastFoodPrepMode,
+    calculateFastFoodDeliveryFee,
+    calculateFastFoodSellerIncrementalFee
 };

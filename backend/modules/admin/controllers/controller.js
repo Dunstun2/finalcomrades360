@@ -30,6 +30,13 @@ const bcrypt = require('bcryptjs');
 const { normalizeKenyanPhone, validateKenyanPhone } = require('../../../middleware/validators');
 const { moveToSuccess } = require('../../../utils/walletHelpers');
 const cacheService = require('../../../scripts/services/cacheService');
+const {
+  getVendorFastFoodFeesMap,
+  saveVendorFastFoodFeesEntry,
+  getSystemFastFoodRouteFee,
+  calculateFastFoodDeliveryFee,
+  normalizeOptionalFee
+} = require('../../../utils/fastfoodWorkerNotifier');
 
 const parseDateOnlyUtc = (dateString, endOfDay = false) => {
   if (!dateString) return null;
@@ -1364,19 +1371,43 @@ const getAllUsers = async (req, res) => {
 
     console.error(`[getAllUsers] Debug: Starting query with limit=${limitNum}, dialect=${sequelize.options.dialect}`);
 
-    const { count, rows: userRows } = await User.findAndCountAll({
-      where,
-      attributes: { exclude: ['password'] },
-      include: [{ model: Wallet, as: 'wallet' }],
-      order: [['createdAt', 'DESC']],
-      limit: limitNum,
-      offset: offset,
-      paranoid: status !== 'deleted' // Must set to false to see deleted records
-    });
+    const [{ count, rows: userRows }, vendorFeesMap] = await Promise.all([
+      User.findAndCountAll({
+        where,
+        attributes: { exclude: ['password'] },
+        include: [{ model: Wallet, as: 'wallet' }],
+        order: [['createdAt', 'DESC']],
+        limit: limitNum,
+        offset: offset,
+        paranoid: status !== 'deleted' // Must set to false to see deleted records
+      }),
+      getVendorFastFoodFeesMap()
+    ]);
 
-    // Safely fetch additional statistics for each user in parallel
+    // Safely fetch additional statistics and fastfood fees for each user in parallel
     const users = await Promise.all(userRows.map(async (userRow) => {
       const user = userRow.get({ plain: true });
+
+      // Attach per-seller fast food delivery fees (from PlatformConfig map or existing FastFood items)
+      const feeEntry = vendorFeesMap?.[String(user.id)];
+      if (feeEntry) {
+        user.prepareOnOrderDeliveryFee = normalizeOptionalFee(feeEntry.prepareOnOrderDeliveryFee);
+        user.readyToOrderDeliveryFee = normalizeOptionalFee(feeEntry.readyToOrderDeliveryFee);
+      } else if (user.sellsFastFood) {
+        try {
+          const sampleFood = await FastFood.findOne({
+            where: { vendor: user.id, deletedAt: null },
+            attributes: ['prepareOnOrderDeliveryFee', 'readyToOrderDeliveryFee'],
+            order: [['updatedAt', 'DESC']],
+            raw: true
+          });
+          user.prepareOnOrderDeliveryFee = normalizeOptionalFee(sampleFood?.prepareOnOrderDeliveryFee);
+          user.readyToOrderDeliveryFee = normalizeOptionalFee(sampleFood?.readyToOrderDeliveryFee);
+        } catch (_) {
+          user.prepareOnOrderDeliveryFee = null;
+          user.readyToOrderDeliveryFee = null;
+        }
+      }
 
       // Initialize stats
       user.referralCount = 0;
@@ -2484,32 +2515,57 @@ const updateVendorFastFoodFees = async (req, res) => {
     if (!user) return res.status(404).json({ message: 'User not found.' });
     if (!user.sellsFastFood) return res.status(400).json({ message: 'This seller does not have Fast Food enabled.' });
 
+    const savedEntry = await saveVendorFastFoodFeesEntry(userId, {
+      prepareOnOrderDeliveryFee: mto,
+      readyToOrderDeliveryFee: rto
+    });
+
     const updateFields = {};
     if (mto !== undefined) updateFields.prepareOnOrderDeliveryFee = mto;
     if (rto !== undefined) updateFields.readyToOrderDeliveryFee = rto;
 
     const [affectedCount] = await FastFood.update(updateFields, { where: { vendor: userId } });
 
-    // Sync cart items for affected fastfood items so live carts reflect the new fees
+    // Sync cart items for affected fastfood items so live carts reflect the new per-mode fees
     if (Cart && affectedCount > 0) {
-      const vendorItems = await FastFood.findAll({ where: { vendor: userId }, attributes: ['id', 'preparationType', 'prepareOnOrderDeliveryFee', 'readyToOrderDeliveryFee'] });
-      for (const item of vendorItems) {
-        const isMto = !['ready', 'ready_to_order', 'ready_food'].includes(String(item.preparationType || '').toLowerCase());
-        const applicableFee = isMto ? item.prepareOnOrderDeliveryFee : item.readyToOrderDeliveryFee;
-        if (applicableFee !== null && applicableFee !== undefined) {
-          await Cart.update({ deliveryFee: applicableFee }, { where: { itemType: 'fastfood', fastFoodId: item.id } });
+      const systemDeliveryFee = await getSystemFastFoodRouteFee();
+      const vendorItems = await FastFood.findAll({
+        where: { vendor: userId },
+        attributes: ['id', 'vendor', 'preparationType', 'readyQuantity', 'prepareOnOrderDeliveryFee', 'readyToOrderDeliveryFee']
+      });
+      const itemMap = new Map(vendorItems.map((it) => [Number(it.id), it.get ? it.get({ plain: true }) : it]));
+      const vendorItemIds = Array.from(itemMap.keys());
+      if (vendorItemIds.length > 0) {
+        const cartRows = await Cart.findAll({
+          where: { itemType: 'fastfood', fastFoodId: { [Op.in]: vendorItemIds } },
+          attributes: ['id', 'fastFoodId', 'preparationChoice']
+        });
+        for (const cartRow of cartRows) {
+          const ffItem = itemMap.get(Number(cartRow.fastFoodId));
+          if (!ffItem) continue;
+          const resolvedFee = calculateFastFoodDeliveryFee(
+            ffItem,
+            { systemDeliveryFee, vendorFeeEntry: savedEntry },
+            cartRow
+          );
+          await cartRow.update({ deliveryFee: resolvedFee });
         }
       }
     }
 
-    try { await cacheService.delPattern('homepage:*'); } catch (_) { }
+    try {
+      await Promise.all([
+        cacheService.delPattern('homepage:*'),
+        cacheService.delPattern('fastfood:*')
+      ]);
+    } catch (_) { }
     emitRealtimeUpdate('fastfood', { action: 'vendor_delivery_fee_updated', vendorId: userId });
 
     res.json({
       message: `Fast Food delivery fees updated for ${affectedCount} item(s).`,
       affectedCount,
-      prepareOnOrderDeliveryFee: mto ?? null,
-      readyToOrderDeliveryFee: rto ?? null,
+      prepareOnOrderDeliveryFee: savedEntry.prepareOnOrderDeliveryFee,
+      readyToOrderDeliveryFee: savedEntry.readyToOrderDeliveryFee,
     });
   } catch (err) {
     console.error('[updateVendorFastFoodFees]', err);

@@ -12,6 +12,12 @@ const { Product, User, Wallet, Transaction, Order, OrderItem, Commission, Delive
 const { calculateCommission: createCommissionRecords } = require('../../finance/controllers/commission.controller');
 const { isValidTransition, getValidTransitionsForOrder, autoCreateDeliveryTask } = require('./transition.controller');
 const { calculateItemCommission } = require('../../../utils/commissionUtils');
+const {
+  getVendorFastFoodFeesMap,
+  getSystemFastFoodRouteFee,
+  calculateFastFoodDeliveryFee,
+  calculateFastFoodSellerIncrementalFee
+} = require('../../../utils/fastfoodWorkerNotifier');
 const { sendEmail } = require('../../../utils/mailer');
 const {
   sendMessage
@@ -557,7 +563,8 @@ const createOrderFromCart = async (req, res) => {
             variantId: item.variantId || null,
             comboId: item.comboId || null,
             variantName: item.variantName || null,
-            batchId: item.batchId || null
+            batchId: item.batchId || null,
+            preparationChoice: item.preparationChoice || null
           });
         } else {
           // STRICT VALIDATION: Do not skip items. If ID is provided, it must exist.
@@ -948,6 +955,11 @@ const createOrderFromCart = async (req, res) => {
     const sellerEarnings = {}; // Track earnings per seller for wallet credits
     const sellerOrderLines = {}; // Track per-seller bulleted lines with seller base price
 
+    const [systemFastFoodRouteFee, vendorFastFoodFeesMap] = await Promise.all([
+      getSystemFastFoodRouteFee(t),
+      getVendorFastFoodFeesMap(t)
+    ]);
+
     const fastFoodQuantities = {};
     const fastFoodBaseFees = {};
     let totalFastFoodQty = 0;
@@ -956,17 +968,14 @@ const createOrderFromCart = async (req, res) => {
       const product = cartItem.product;
       const rawSellerId = product.sellerId || product.vendor || product.userId;
       let sellerId = null;
-      let sellerFastFoodFee = null;
+      let sellerProfileObj = null;
       if (rawSellerId) {
-        const sellerExists = await User.findByPk(rawSellerId, { transaction: t });
-        if (sellerExists) {
+        sellerProfileObj = await User.findByPk(rawSellerId, {
+          attributes: ['id', 'fastFoodDeliveryFee'],
+          transaction: t
+        });
+        if (sellerProfileObj) {
           sellerId = rawSellerId;
-          if (sellerExists.fastFoodDeliveryFee !== null && sellerExists.fastFoodDeliveryFee !== undefined) {
-            const parsedSellerFee = Number(sellerExists.fastFoodDeliveryFee);
-            if (Number.isFinite(parsedSellerFee) && parsedSellerFee >= 0) {
-              sellerFastFoodFee = parsedSellerFee;
-            }
-          }
         } else {
           console.warn(`⚠️  Seller ID ${rawSellerId} not found for item ${product.name}. Setting sellerId to NULL.`);
         }
@@ -984,27 +993,18 @@ const createOrderFromCart = async (req, res) => {
 
       let itemDeliveryFee = Number(cartItem.deliveryFee);
       if (cartItem.type === 'fastfood') {
-        if (sellerFastFoodFee !== null) {
-          itemDeliveryFee = sellerFastFoodFee;
-        } else {
-          const prepType = String(product?.preparationType || '').toLowerCase();
-          const isBoth = prepType === 'both' || (prepType === 'made_to_order' && Number(product?.readyQuantity || 0) > 0);
-          const isReady = prepType === 'ready' || prepType === 'ready_to_order' || (isBoth && cartItem.preparationChoice === 'ready');
-          if (isReady) {
-            let systemRouteFee = 0;
-            try {
-              const routeFeesConfig = await PlatformConfig.findOne({ where: { key: 'delivery_route_fees' }, transaction: t });
-              if (routeFeesConfig) {
-                const routeFees = typeof routeFeesConfig.value === 'string' ? JSON.parse(routeFeesConfig.value) : routeFeesConfig.value;
-                systemRouteFee = Number(routeFees?.seller_to_customer?.fee || 0);
-              }
-            } catch (e) { }
-            itemDeliveryFee = systemRouteFee > 0 ? systemRouteFee : Number(product?.deliveryFee || 0);
-          } else {
-            // Made to order: unique per-item delivery fee set by admin
-            itemDeliveryFee = Number(product?.deliveryFee || 0);
-          }
+        const plainFood = product?.get ? product.get({ plain: true }) : { ...product };
+        if (sellerProfileObj && !plainFood.vendorDetail) {
+          plainFood.vendorDetail = {
+            id: sellerProfileObj.id,
+            fastFoodDeliveryFee: sellerProfileObj.fastFoodDeliveryFee
+          };
         }
+        itemDeliveryFee = calculateFastFoodDeliveryFee(
+          plainFood,
+          { systemDeliveryFee: systemFastFoodRouteFee, vendorFees: vendorFastFoodFeesMap },
+          cartItem
+        );
       } else if (!Number.isFinite(itemDeliveryFee)) {
         const baseFee = Number(product?.deliveryFee || cartItem.deliveryFee || 0);
         itemDeliveryFee = Number(cartItem.quantity || 0) > 0 ? baseFee * Number(cartItem.quantity || 0) : baseFee;
@@ -1016,6 +1016,9 @@ const createOrderFromCart = async (req, res) => {
         fastFoodQuantities[vendorKey] = (fastFoodQuantities[vendorKey] || 0) + cartItem.quantity;
         if (fastFoodBaseFees[vendorKey] === undefined) {
           fastFoodBaseFees[vendorKey] = itemDeliveryFee;
+        } else {
+          // If an order combines ready + prepared-on-order items for the same seller, keep the higher initial fee
+          fastFoodBaseFees[vendorKey] = Math.max(fastFoodBaseFees[vendorKey], itemDeliveryFee);
         }
       }
 
@@ -1165,7 +1168,7 @@ const createOrderFromCart = async (req, res) => {
       for (const vendorKey in fastFoodQuantities) {
         const qty = fastFoodQuantities[vendorKey];
         const baseFee = fastFoodBaseFees[vendorKey] || 0;
-        const incrementalFee = baseFee + (baseFee * 0.55 * Math.max(0, qty - 1));
+        const incrementalFee = calculateFastFoodSellerIncrementalFee(baseFee, qty);
         orderDeliveryFee += incrementalFee;
         console.log(`🚚 Backend: Applied Fast Food Incremental Fee: ${incrementalFee} for vendor: ${vendorKey} (Base: ${baseFee}, Qty: ${qty})`);
       }
@@ -1228,7 +1231,7 @@ const createOrderFromCart = async (req, res) => {
       } catch (err) {
         console.warn('Failed to fetch pickup station fee:', err.message);
       }
-    } else if (deliveryMethod === 'home_delivery' && (orderDeliveryFee === 0)) {
+    } else if (deliveryMethod === 'home_delivery' && (orderDeliveryFee === 0) && !hasFastFood) {
       // Regular orders: If fee is still 0 for home delivery, try to fetch from route fees (seller_to_customer)
       try {
         const routeFeesConfig = await PlatformConfig.findOne({ where: { key: 'delivery_route_fees' }, transaction: t });
