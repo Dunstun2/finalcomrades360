@@ -11,7 +11,7 @@ export PM2_HOME="${PM2_HOME:-/home/vdranjxy/.pm2}"
 # Limit Node's default libuv/V8 thread pools so CloudLinux NPROC isn't exhausted
 export UV_THREADPOOL_SIZE="${UV_THREADPOOL_SIZE:-2}"
 
-echo "--- deploy.sh started at $(date) ---" >> "$LOG"
+echo "--- deploy.sh started at $(date) (commit $(git -C /home/vdranjxy/production/finalcomrades360 rev-parse --short HEAD 2>/dev/null || echo unknown)) ---" >> "$LOG"
 
 # Hardcoded node binary search order: prefer 20, fall back to 22, 18
 NODE_BIN=""
