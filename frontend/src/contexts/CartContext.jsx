@@ -52,6 +52,9 @@ export function CartProvider({ children }) {
   const mergingRef = useRef(false); // Ref to safely prevent double-merges
   const refreshingRef = useRef(false); // Ref to prevent duplicate simultaneous refresh calls
   const pendingAuthRefreshRef = useRef(false); // Ref to track that a merge-refresh is waiting for an in-progress refresh to finish
+  const hasHydratedGuestCartRef = useRef(false); // Prevent initial empty state from wiping localStorage guest cart on mount
+  const refreshRef = useRef(null); // Always points to latest refresh() to avoid stale socket closures
+  const lastModeRef = useRef(typeof window !== 'undefined' ? (localStorage.getItem('marketing_mode') || 'false') : 'false');
   const variantConflictResolverRef = useRef(null);
   const fastFoodConflictResolverRef = useRef(null);
   const [routeFees, setRouteFees] = useState(null);
@@ -193,9 +196,14 @@ export function CartProvider({ children }) {
 
     const cartType = getActiveCartType();
     const storageKey = `cartState_${cartType}`;
+    const hasToken = Boolean(localStorage.getItem('token'));
 
     try {
-      if (user) {
+      if (user || hasToken) {
+        // If auth token exists but AuthContext user state hasn't hydrated yet, wait for user effect
+        if (!user) {
+          return;
+        }
         // 1. Check for any guest cart (personal or marketing) to merge
         const guestCartKeys = ['cartState_personal', 'cartState_marketing'];
         let guestCartToMerge = null;
@@ -255,8 +263,12 @@ export function CartProvider({ children }) {
           setCount(cartData?.summary?.itemCount || 0);
         } catch (error) {
           console.warn('Failed to refresh cart:', error);
-          setCart({ items: [], summary: { itemCount: 0 } });
-          setCount(0);
+          // Do NOT wipe existing in-memory cart on transient network/5xx errors;
+          // only reset on explicit 401/403 when session is invalid.
+          if (error?.response?.status === 401 || error?.response?.status === 403) {
+            setCart({ items: [], summary: { itemCount: 0 } });
+            setCount(0);
+          }
         } finally {
           if (!silent) setLoading(false);
         }
@@ -269,6 +281,10 @@ export function CartProvider({ children }) {
         try {
           const guestCart = JSON.parse(savedCart);
           if (guestCart && guestCart.items && guestCart.items.length > 0) {
+            // Hydrate immediately from saved guest items so cart never flashes empty while prices revalidate
+            setCart(guestCart);
+            setCount(guestCart.summary?.itemCount || guestCart.items.length || 0);
+
             const rehydratedItems = await Promise.all(guestCart.items.map(async (item) => {
               try {
                 const endpoint = item.itemType === 'fastfood' ? `/fastfood/${item.fastFoodId || item.id}` :
@@ -315,43 +331,49 @@ export function CartProvider({ children }) {
         setCart({ items: [], summary: { itemCount: 0 } });
         setCount(0);
       }
+      hasHydratedGuestCartRef.current = true;
     } finally {
       refreshingRef.current = false;
     }
   }, [user?.id, calculateSummary, getActiveCartType]); // Removed cart.items.length to prevent dependency loop
 
+  refreshRef.current = refresh;
+
   // Listen to realtime updates and marketing mode changes
   useEffect(() => {
     const onRealtimeUpdate = (event) => {
-      const scope = event?.detail?.payload?.scope;
+      const scope = event?.detail?.payload?.scope || event?.detail?.scope;
       if (['cart', 'orders', 'payments', 'inventory'].includes(scope)) {
-        refresh(true);
+        refreshRef.current?.(true);
       }
     };
 
     const onStorageChange = (e) => {
       if (e.key === 'marketing_mode') {
+        lastModeRef.current = e.newValue || 'false';
         console.log(`[CartContext] Marketing mode changed in storage: ${e.newValue}. Refreshing cart...`);
-        refresh(true);
+        refreshRef.current?.(true);
       }
     };
 
     window.addEventListener('realtime:data-updated', onRealtimeUpdate);
     window.addEventListener('storage', onStorageChange);
 
-    // Also poll marketing_mode periodically as a fallback since 'storage' only fires on other tabs
+    // Detect same-tab marketing_mode switches reliably
     const interval = setInterval(() => {
-      const currentMode = localStorage.getItem('marketing_mode');
-      // We can't easily track the "last" mode without another ref, but simple polling is safer
-    }, 2000);
+      const currentMode = localStorage.getItem('marketing_mode') || 'false';
+      if (currentMode !== lastModeRef.current) {
+        lastModeRef.current = currentMode;
+        refreshRef.current?.(true);
+      }
+    }, 1000);
 
     return () => {
       window.removeEventListener('realtime:data-updated', onRealtimeUpdate);
       window.removeEventListener('storage', onStorageChange);
       clearInterval(interval);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []); // Only set up listener once
+  }, []);
 
 
   const addToCartInternal = useCallback(async (productId, quantity = 1, options = {}) => {
@@ -469,6 +491,7 @@ export function CartProvider({ children }) {
           }
         }
       } else {
+        hasHydratedGuestCartRef.current = true;
         // For guest users, update local storage immediately
         setCart(prev => {
           const updatedItems = prev.items.map(item => {
@@ -929,9 +952,9 @@ export function CartProvider({ children }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user?.id]); // Only reload when user ID changes, not when refresh changes
 
-  // NEW: Persist guest cart to localStorage
+  // Persist guest cart to localStorage ONLY after initial hydration completes and only when no auth token is active
   useEffect(() => {
-    if (!user) {
+    if (!user && !localStorage.getItem('token') && hasHydratedGuestCartRef.current) {
       const cartType = getActiveCartType();
       const storageKey = `cartState_${cartType}`;
       if (cart && cart.items && cart.items.length > 0) {

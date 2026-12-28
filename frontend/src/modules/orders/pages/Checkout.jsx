@@ -1397,6 +1397,7 @@ function Checkout() {
           primaryReferralCode: formData.referralCode.trim() || null, // Include referral code if provided (order-specific)
           promoCode: appliedPromo?.code || null, // Include applied promo code
           voucherCode: appliedVoucher?.code || null, // Stored-value voucher credit
+          cartType: isMarketingMode ? 'marketing' : 'personal',
           deliveryTimePreference: formData.deliveryTimePreference || null, // New field
           items: scopedItems.map((item, idx) => {
             // Determine item-level delivery fee
@@ -1530,7 +1531,7 @@ function Checkout() {
           sessionStorage.removeItem('voucherInfo');
 
           const postOrderTasks = [
-            clearCart().catch(err => console.warn('⚠️ Background clearCart failed:', err.message))
+            clearCart(cartScope).catch(err => console.warn('⚠️ Background clearCart failed:', err.message))
           ];
           if (user) {
             postOrderTasks.push(

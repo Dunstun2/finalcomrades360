@@ -1724,12 +1724,21 @@ const createOrderFromCart = async (req, res) => {
       console.warn(`Failed database notifications for order ${order.id}:`, notifyErr);
     }
 
-    // Step 11: Clear the cart
-    // FIX: Only clear cart if user is logged in
+    // Step 11: Clear ONLY the checked-out cart scope & partition (do not wipe unrelated scopes or marketing/personal partition)
     if (userId) {
-      console.log(`🚀 Step 11: Clearing cart for user ID ${userId}...`);
+      const clearCartType = req.body.cartType || (req.body.isMarketingOrder ? 'marketing' : 'personal');
+      const clearWhere = { userId, cartType: clearCartType };
+      if (isFastFoodOnly) {
+        clearWhere.itemType = 'fastfood';
+      } else {
+        const hasOnlyProducts = cartItems.every(ci => ci.type !== 'fastfood');
+        if (hasOnlyProducts) {
+          clearWhere.itemType = { [Op.or]: [{ [Op.ne]: 'fastfood' }, null] };
+        }
+      }
+      console.log(`🚀 Step 11: Clearing checked-out cart scope for user ID ${userId}...`, clearWhere);
       await Cart.destroy({
-        where: { userId },
+        where: clearWhere,
         transaction: t
       });
     } else {

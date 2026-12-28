@@ -1,4 +1,4 @@
-const { Cart, Product, User } = require('../../../database/models.registry');
+const { Cart, Product, FastFood, User } = require('../../../database/models.registry');
 const { Op } = require('sequelize');
 const { calculateItemCommission } = require('../../../utils/commissionUtils');
 const { isFastFoodOpen } = require('../../../utils/fastFoodUtils');
@@ -187,6 +187,26 @@ const mergeCart = async (req, res) => {
       // OR better, we just re-use the find logic.
       // Let's keep it simple: We use the re-calculate logic effectively by checking existence.
 
+      // Validate numeric quantity and resolve underlying item to avoid FK/null errors aborting the whole merge
+      const safeQty = Math.max(1, quantity);
+      let resolvedRecord = null;
+      if (type === 'fastfood') {
+        resolvedRecord = await FastFood.findByPk(fastFoodId, {
+          attributes: ['id', 'displayPrice', 'basePrice', 'discountPrice', 'deletedAt'],
+          transaction: t
+        });
+        if (!resolvedRecord || resolvedRecord.deletedAt) continue;
+      } else if (type === 'service') {
+        // Services are temporarily disabled in cart
+        continue;
+      } else {
+        resolvedRecord = await Product.findByPk(productId, {
+          attributes: ['id', 'displayPrice', 'basePrice', 'discountPrice', 'approved', 'deletedAt'],
+          transaction: t
+        });
+        if (!resolvedRecord || resolvedRecord.deletedAt || !resolvedRecord.approved) continue;
+      }
+
       const normalizedVariantId = normalizeNullableText(item.variantId);
       const normalizedComboId = normalizeNullableText(item.comboId);
       const normalizedBatchId = normalizeNullableInt(item.batchId);
@@ -198,9 +218,6 @@ const mergeCart = async (req, res) => {
         query.variantId = buildNullableTextMatch(normalizedVariantId);
         query.comboId = buildNullableTextMatch(normalizedComboId);
         query.batchId = normalizedBatchId;
-      } else if (type === 'service') {
-        query.serviceId = serviceId;
-        query.itemType = 'service';
       } else {
         query.productId = productId;
         query.itemType = buildProductItemTypeMatch();
@@ -210,13 +227,15 @@ const mergeCart = async (req, res) => {
       const existingItem = await Cart.findOne({ where: query, transaction: t });
 
       if (existingItem) {
-        // Update quantity
-        const newQuantity = existingItem.quantity + quantity;
-        const unitPrice = parseFloat(existingItem.price);
+        // Update quantity safely without NaN propagation
+        const prevQty = Math.max(1, parseInt(existingItem.quantity, 10) || 1);
+        const newQuantity = prevQty + safeQty;
+        const unitPrice = parseFloat(existingItem.price) || 0;
+        const rawDeliveryFee = parseFloat(existingItem.deliveryFee) || 0;
         const unitDeliveryFee = type === 'fastfood'
-          ? parseFloat(existingItem.deliveryFee || 0)
-          : parseFloat(existingItem.deliveryFee) / existingItem.quantity;
-        const unitCommission = parseFloat(existingItem.itemCommission) / existingItem.quantity;
+          ? rawDeliveryFee
+          : rawDeliveryFee / prevQty;
+        const unitCommission = (parseFloat(existingItem.itemCommission) || 0) / prevQty;
 
         await existingItem.update({
           quantity: newQuantity,
@@ -225,10 +244,15 @@ const mergeCart = async (req, res) => {
           itemCommission: unitCommission * newQuantity
         }, { transaction: t });
       } else {
-        // Create new item
-        // We need to ensure we have valid price/commission data. 
-        // If the guest cart has it, we use it. If not, we might ideally want to fetch it.
-        // Assuming guest cart object structure matches what we expect from frontend context which mirrors backend.
+        // Resolve valid unit price fallback so missing price in guest storage never rolls back the merge
+        const fallbackPrice = parseFloat(
+          resolvedRecord.discountPrice || resolvedRecord.displayPrice || resolvedRecord.basePrice || 0
+        );
+        const unitPrice = Number.isFinite(Number(item.price)) && Number(item.price) > 0
+          ? Number(item.price)
+          : fallbackPrice;
+        const safeDeliveryFee = Number.isFinite(Number(item.deliveryFee)) ? Number(item.deliveryFee) : 0;
+        const safeCommission = Number.isFinite(Number(item.itemCommission)) ? Number(item.itemCommission) : 0;
 
         await Cart.create({
           userId,
@@ -236,15 +260,17 @@ const mergeCart = async (req, res) => {
           itemType: type,
           productId: type === 'product' ? productId : null,
           fastFoodId: type === 'fastfood' ? fastFoodId : null,
-          serviceId: type === 'service' ? serviceId : null,
+          serviceId: null,
           variantId: normalizedVariantId,
           comboId: normalizedComboId,
           batchId: normalizedBatchId,
-          quantity: quantity,
-          price: item.price,
-          total: item.total || (item.price * quantity),
-          deliveryFee: item.deliveryFee || 0,
-          itemCommission: item.itemCommission || 0
+          quantity: safeQty,
+          price: unitPrice,
+          total: Number.isFinite(Number(item.total)) && Number(item.total) > 0
+            ? Number(item.total)
+            : (unitPrice * safeQty),
+          deliveryFee: safeDeliveryFee,
+          itemCommission: safeCommission
         }, { transaction: t });
       }
     }
@@ -279,7 +305,7 @@ const getCartDataInternal = async (userId, cartType = 'personal') => {
         model: Product,
         as: 'product',
         required: false,
-        attributes: ['id', 'name', 'stock', 'approved', 'displayPrice', 'basePrice', 'discountPrice', 'discountPercentage', 'sellerId', 'deliveryFee', 'marketingEnabled', 'marketingCommission', 'marketingCommissionType', 'coverImage', 'variants', 'tags'],
+        attributes: ['id', 'name', 'stock', 'approved', 'deletedAt', 'isActive', 'visibilityStatus', 'suspended', 'displayPrice', 'basePrice', 'discountPrice', 'discountPercentage', 'sellerId', 'deliveryFee', 'marketingEnabled', 'marketingCommission', 'marketingCommissionType', 'coverImage', 'variants', 'tags'],
         include: [
           { model: User, as: 'seller', attributes: ['id', 'name', 'role', 'businessName'] },
           { model: User, as: 'addedByUser', attributes: ['id', 'name', 'role', 'businessName'] }
@@ -292,7 +318,7 @@ const getCartDataInternal = async (userId, cartType = 'personal') => {
         attributes: [
           'id', 'name', 'mainImage', 'preparationTimeMinutes', 'displayPrice', 'basePrice', 'discountPrice', 'discountPercentage',
           'vendor', 'isAvailable', 'availabilityMode', 'availableFrom', 'availableTo',
-          'availabilityDays', 'isActive', 'approved',
+          'availabilityDays', 'isActive', 'approved', 'deletedAt',
           'deliveryFee', 'preparationType', 'readyQuantity', 'prepareOnOrderDeliveryFee', 'readyToOrderDeliveryFee',
           'marketingEnabled', 'marketingCommission', 'marketingCommissionType',
           'sizeVariants', 'comboOptions'
@@ -323,8 +349,8 @@ const getCartDataInternal = async (userId, cartType = 'personal') => {
     let reason = 'Unknown';
 
     if (item.itemType === 'fastfood') {
-      isValid = !!item.fastFood;
-      if (!isValid) reason = 'Missing FastFood data (ID: ' + item.fastFoodId + ')';
+      isValid = !!item.fastFood && !item.fastFood.deletedAt;
+      if (!isValid) reason = 'Missing or deleted FastFood data (ID: ' + item.fastFoodId + ')';
     } else if (item.itemType === 'service') {
       // EXCLUDE SERVICES COMPLETELY
       isValid = false;
@@ -332,9 +358,11 @@ const getCartDataInternal = async (userId, cartType = 'personal') => {
     } else {
       // Product
       const hasProduct = !!item.product;
+      const isNotDeleted = hasProduct && !item.product.deletedAt;
       const isApproved = hasProduct && item.product.approved;
-      isValid = isApproved;
+      isValid = isApproved && isNotDeleted;
       if (!hasProduct) reason = 'Missing Product data (ID: ' + item.productId + ')';
+      else if (!isNotDeleted) reason = 'Product deleted (ID: ' + item.productId + ')';
       else if (!isApproved) reason = 'Product not approved (ID: ' + item.productId + ')';
     }
 
@@ -1209,12 +1237,8 @@ const getCartCount = async (req, res) => {
     const userId = req.user.id;
     const { cartType = 'personal' } = req.query;
 
-    const cartItems = await Cart.findAll({
-      where: { userId, cartType },
-      attributes: ['quantity']
-    });
-
-    const totalCount = cartItems.length; // Refined: unique item count (skus)
+    const cartData = await getCartDataInternal(userId, cartType);
+    const totalCount = Array.isArray(cartData?.items) ? cartData.items.length : 0;
 
     res.json({
       success: true,
