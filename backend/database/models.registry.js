@@ -104,6 +104,11 @@ const LoyaltyPointsLedger = require('../modules/loyalty/models/LoyaltyPointsLedg
 const LoyaltyPointsConfig = require('../modules/loyalty/models/LoyaltyPointsConfig')(sequelize, Sequelize.DataTypes);
 const LoyaltyEarningRule = require('../modules/loyalty/models/LoyaltyEarningRule')(sequelize, Sequelize.DataTypes);
 
+// ── Seller Management System ────────────────────────────────────────────────
+const SellerProfile = require('../modules/sellers/models/SellerProfile')(sequelize, Sequelize.DataTypes);
+const SellerPayout = require('../modules/sellers/models/SellerPayout')(sequelize, Sequelize.DataTypes);
+const SellerPerformanceLog = require('../modules/sellers/models/SellerPerformanceLog')(sequelize, Sequelize.DataTypes);
+
 const models = {
   User,
   PromoCode,
@@ -216,6 +221,15 @@ User.hasMany(LoyaltyPointsLedger, { foreignKey: 'userId', as: 'loyaltyTransactio
 LoyaltyPointsLedger.belongsTo(Order, { foreignKey: 'orderId', as: 'order' });
 Order.hasMany(LoyaltyPointsLedger, { foreignKey: 'orderId', as: 'loyaltyTransactions' });
 
+// ── Seller Management Associations ──────────────────────────────────────────
+SellerProfile.belongsTo(User, { foreignKey: 'userId', as: 'user' });
+User.hasOne(SellerProfile, { foreignKey: 'userId', as: 'sellerProfile' });
+SellerPayout.belongsTo(User, { foreignKey: 'userId', as: 'seller' });
+SellerPayout.belongsTo(User, { foreignKey: 'processedBy', as: 'processor' });
+User.hasMany(SellerPayout, { foreignKey: 'userId', as: 'payouts' });
+SellerPerformanceLog.belongsTo(User, { foreignKey: 'userId', as: 'seller' });
+User.hasMany(SellerPerformanceLog, { foreignKey: 'userId', as: 'performanceLogs' });
+
 // Re-export all models for easy access
 module.exports = {
   User,
@@ -315,6 +329,10 @@ module.exports = {
   LoyaltyPointsLedger,
   LoyaltyPointsConfig,
   LoyaltyEarningRule,
+  // Seller Management System
+  SellerProfile,
+  SellerPayout,
+  SellerPerformanceLog,
   sequelize,
   Sequelize,
   Op: Sequelize.Op

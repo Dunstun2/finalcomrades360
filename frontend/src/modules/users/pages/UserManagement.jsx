@@ -43,6 +43,7 @@ import AdminDirectCreateUserModal from '@/modules/admin/components/UserManagemen
 import AdminForceVerifyModal from '@/modules/admin/components/UserManagementComponents/AdminForceVerifyModal';
 import SecuritySettingsTab from '@/modules/admin/components/UserManagementComponents/SecuritySettingsTab';
 import UserReportsTab from '@/modules/admin/components/UserManagementComponents/UserReportsTab';
+import UserActionDialog from '@/shared/components/UserActionDialog';
 
 // Support Messaging Modal Component
 const SupportModal = ({ isOpen, onClose, user }) => {
@@ -779,280 +780,280 @@ const EditUserModal = ({ isOpen, onClose, user, onUserUpdated }) => {
               </div>
             )}
 
-                {/* Role & Permissions Tab */}
-                {activeTab === 'role' && (
-                  <div>
-                    <div className="mb-6">
-                      <label className="block text-sm font-bold text-gray-700 mb-3">
-                        Assigned Roles (Multi-select)
+            {/* Role & Permissions Tab */}
+            {activeTab === 'role' && (
+              <div>
+                <div className="mb-6">
+                  <label className="block text-sm font-bold text-gray-700 mb-3">
+                    Assigned Roles (Multi-select)
+                  </label>
+                  <div className="grid grid-cols-2 md:grid-cols-3 gap-3 bg-white p-4 border border-gray-200 rounded-lg shadow-sm">
+                    {[
+                      { value: 'customer', label: 'Customer', color: 'blue' },
+                      { value: 'marketer', label: 'Marketer', color: 'purple' },
+                      { value: 'seller', label: 'Seller', color: 'green' },
+                      { value: 'delivery_agent', label: 'Delivery Agent', color: 'orange' },
+                      { value: 'service_provider', label: 'Service Provider', color: 'indigo' },
+                      { value: 'ops_manager', label: 'Ops Manager', color: 'red' },
+                      { value: 'logistics_manager', label: 'Logistics Manager', color: 'yellow' },
+                      { value: 'finance_manager', label: 'Finance Manager', color: 'emerald' },
+                      { value: 'admin', label: 'Admin', color: 'gray' },
+                      { value: 'super_admin', label: 'Super Admin', color: 'black' }
+                    ].map((roleOption) => (
+                      <label
+                        key={roleOption.value}
+                        className={`flex items-center p-2 rounded-md border cursor-pointer transition-all ${formData.roles.includes(roleOption.value)
+                          ? `border-${roleOption.color}-500 bg-${roleOption.color}-50 ring-1 ring-${roleOption.color}-500`
+                          : 'border-gray-200 hover:bg-gray-50'
+                          }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={formData.roles.includes(roleOption.value) || roleOption.value === 'customer'}
+                          onChange={() => roleOption.value !== 'customer' && handleRoleCheckboxChange(roleOption.value)}
+                          disabled={roleOption.value === 'customer'}
+                          className={`rounded border-gray-300 text-${roleOption.color}-600 focus:ring-${roleOption.color}-500 mr-3 h-4 w-4 ${roleOption.value === 'customer' ? 'opacity-50 cursor-not-allowed' : ''}`}
+                        />
+                        <span className={`text-sm font-medium ${formData.roles.includes(roleOption.value) || roleOption.value === 'customer' ? `text-${roleOption.color}-700` : 'text-gray-700'}`}>
+                          {roleOption.label} {roleOption.value === 'customer' && <span className="text-[10px] font-normal text-gray-400">(Mandatory)</span>}
+                        </span>
                       </label>
-                      <div className="grid grid-cols-2 md:grid-cols-3 gap-3 bg-white p-4 border border-gray-200 rounded-lg shadow-sm">
-                        {[
-                          { value: 'customer', label: 'Customer', color: 'blue' },
-                          { value: 'marketer', label: 'Marketer', color: 'purple' },
-                          { value: 'seller', label: 'Seller', color: 'green' },
-                          { value: 'delivery_agent', label: 'Delivery Agent', color: 'orange' },
-                          { value: 'service_provider', label: 'Service Provider', color: 'indigo' },
-                          { value: 'ops_manager', label: 'Ops Manager', color: 'red' },
-                          { value: 'logistics_manager', label: 'Logistics Manager', color: 'yellow' },
-                          { value: 'finance_manager', label: 'Finance Manager', color: 'emerald' },
-                          { value: 'admin', label: 'Admin', color: 'gray' },
-                          { value: 'super_admin', label: 'Super Admin', color: 'black' }
-                        ].map((roleOption) => (
-                          <label
-                            key={roleOption.value}
-                            className={`flex items-center p-2 rounded-md border cursor-pointer transition-all ${formData.roles.includes(roleOption.value)
-                              ? `border-${roleOption.color}-500 bg-${roleOption.color}-50 ring-1 ring-${roleOption.color}-500`
-                              : 'border-gray-200 hover:bg-gray-50'
-                              }`}
-                          >
-                            <input
-                              type="checkbox"
-                              checked={formData.roles.includes(roleOption.value) || roleOption.value === 'customer'}
-                              onChange={() => roleOption.value !== 'customer' && handleRoleCheckboxChange(roleOption.value)}
-                              disabled={roleOption.value === 'customer'}
-                              className={`rounded border-gray-300 text-${roleOption.color}-600 focus:ring-${roleOption.color}-500 mr-3 h-4 w-4 ${roleOption.value === 'customer' ? 'opacity-50 cursor-not-allowed' : ''}`}
-                            />
-                            <span className={`text-sm font-medium ${formData.roles.includes(roleOption.value) || roleOption.value === 'customer' ? `text-${roleOption.color}-700` : 'text-gray-700'}`}>
-                              {roleOption.label} {roleOption.value === 'customer' && <span className="text-[10px] font-normal text-gray-400">(Mandatory)</span>}
-                            </span>
-                          </label>
-                        ))}
-                      </div>
-                      <p className="mt-2 text-xs text-gray-500 italic">
-                        The user will have access to dashboards for all selected roles simultaneously.
-                      </p>
-                    </div>
+                    ))}
+                  </div>
+                  <p className="mt-2 text-xs text-gray-500 italic">
+                    The user will have access to dashboards for all selected roles simultaneously.
+                  </p>
+                </div>
 
-                    <div className="bg-gray-50 p-4 rounded-lg border border-gray-100">
-                      <h4 className="font-semibold text-gray-900 mb-3 flex items-center gap-2">
-                        <FaShieldAlt className="text-blue-500" /> Active Permissions Summary
-                      </h4>
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-2 text-sm text-gray-600">
-                        {formData.roles.includes('customer') && (
-                          <div className="flex gap-2"><span>•</span> <span>Browse products, wishlist & profile</span></div>
-                        )}
-                        {formData.roles.includes('service_provider') && (
-                          <div className="flex gap-2"><span>•</span> <span>Manage service listings & bookings</span></div>
-                        )}
-                        {formData.roles.includes('seller') && (
-                          <div className="flex gap-2"><span>•</span> <span>Create products, manage inventory & sales</span></div>
-                        )}
-                        {formData.roles.includes('marketer') && (
-                          <div className="flex gap-2"><span>•</span> <span>Share products & track affiliate commissions</span></div>
-                        )}
-                        {formData.roles.includes('delivery_agent') && (
-                          <div className="flex gap-2"><span>•</span> <span>Accept assignments & update delivery status</span></div>
-                        )}
-                        {formData.roles.includes('admin') && (
-                          <div className="flex gap-2"><span>•</span> <span>User management & content moderation</span></div>
-                        )}
-                        {formData.roles.includes('ops_manager') && (
-                          <div className="flex gap-2"><span>•</span> <span>Operations oversight & staff management</span></div>
-                        )}
-                        {formData.roles.includes('logistics_manager') && (
-                          <div className="flex gap-2"><span>•</span> <span>Logistics coordination & supply chain</span></div>
-                        )}
-                        {formData.roles.includes('finance_manager') && (
-                          <div className="flex gap-2"><span>•</span> <span>Financial oversight & commission payments</span></div>
-                        )}
-                        {formData.roles.includes('super_admin') && (
-                          <div className="flex gap-2"><span className="text-red-600">★</span> <span className="font-bold">Full system access & root configuration</span></div>
-                        )}
-                      </div>
-                    </div>
+                <div className="bg-gray-50 p-4 rounded-lg border border-gray-100">
+                  <h4 className="font-semibold text-gray-900 mb-3 flex items-center gap-2">
+                    <FaShieldAlt className="text-blue-500" /> Active Permissions Summary
+                  </h4>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-2 text-sm text-gray-600">
+                    {formData.roles.includes('customer') && (
+                      <div className="flex gap-2"><span>•</span> <span>Browse products, wishlist & profile</span></div>
+                    )}
+                    {formData.roles.includes('service_provider') && (
+                      <div className="flex gap-2"><span>•</span> <span>Manage service listings & bookings</span></div>
+                    )}
+                    {formData.roles.includes('seller') && (
+                      <div className="flex gap-2"><span>•</span> <span>Create products, manage inventory & sales</span></div>
+                    )}
+                    {formData.roles.includes('marketer') && (
+                      <div className="flex gap-2"><span>•</span> <span>Share products & track affiliate commissions</span></div>
+                    )}
+                    {formData.roles.includes('delivery_agent') && (
+                      <div className="flex gap-2"><span>•</span> <span>Accept assignments & update delivery status</span></div>
+                    )}
+                    {formData.roles.includes('admin') && (
+                      <div className="flex gap-2"><span>•</span> <span>User management & content moderation</span></div>
+                    )}
+                    {formData.roles.includes('ops_manager') && (
+                      <div className="flex gap-2"><span>•</span> <span>Operations oversight & staff management</span></div>
+                    )}
+                    {formData.roles.includes('logistics_manager') && (
+                      <div className="flex gap-2"><span>•</span> <span>Logistics coordination & supply chain</span></div>
+                    )}
+                    {formData.roles.includes('finance_manager') && (
+                      <div className="flex gap-2"><span>•</span> <span>Financial oversight & commission payments</span></div>
+                    )}
+                    {formData.roles.includes('super_admin') && (
+                      <div className="flex gap-2"><span className="text-red-600">★</span> <span className="font-bold">Full system access & root configuration</span></div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Status Tab */}
+            {activeTab === 'status' && (
+              <div>
+                <div className="mb-4">
+                  <label htmlFor="status" className="block text-sm font-medium text-gray-700 mb-1">
+                    Account Status
+                  </label>
+                  <select
+                    id="status"
+                    name="status"
+                    value={formData.status}
+                    onChange={handleInputChange}
+                    className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                  >
+                    <option value="active">Active</option>
+                    <option value="frozen">Frozen</option>
+                  </select>
+                </div>
+
+                {formData.status === 'frozen' && (
+                  <div className="p-4 bg-red-50 border border-red-200 rounded-lg">
+                    <p className="text-sm text-red-700">
+                      ⚠️ Setting status to frozen will freeze the user and prevent them from accessing the system.
+                    </p>
                   </div>
                 )}
 
-                {/* Status Tab */}
-                {activeTab === 'status' && (
-                  <div>
-                    <div className="mb-4">
-                      <label htmlFor="status" className="block text-sm font-medium text-gray-700 mb-1">
-                        Account Status
-                      </label>
-                      <select
-                        id="status"
-                        name="status"
-                        value={formData.status}
-                        onChange={handleInputChange}
-                        className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
-                      >
-                        <option value="active">Active</option>
-                        <option value="frozen">Frozen</option>
-                      </select>
-                    </div>
+                <div className="mt-4 p-4 bg-gray-50 rounded-lg">
+                  <h4 className="font-medium text-gray-900 mb-2">Current Status Info</h4>
+                  <div className="text-sm text-gray-600">
+                    <p>Status: <span className={formData.status === 'active' ? 'text-green-600' : 'text-red-600'}>
+                      {formData.status === 'active' ? 'Active' : 'Frozen'}
+                    </span></p>
+                    <p>Last Login: {user.lastLogin ? new Date(user.lastLogin).toLocaleString() : 'Never'}</p>
+                    <p>Account Created: {user.createdAt ? new Date(user.createdAt).toLocaleDateString() : 'Unknown'}</p>
+                  </div>
+                </div>
+              </div>
+            )}
 
-                    {formData.status === 'frozen' && (
-                      <div className="p-4 bg-red-50 border border-red-200 rounded-lg">
-                        <p className="text-sm text-red-700">
-                          ⚠️ Setting status to frozen will freeze the user and prevent them from accessing the system.
+            {/* Verification Tab */}
+            {activeTab === 'verification' && (
+              <div className="space-y-4">
+                <div className="flex items-center justify-between p-4 border border-gray-200 rounded-lg">
+                  <div>
+                    <h4 className="font-medium text-gray-900">Email Verification</h4>
+                    <p className="text-sm text-gray-600">User's email address verification status</p>
+                  </div>
+                  <label className="flex items-center">
+                    <input
+                      type="checkbox"
+                      name="emailVerified"
+                      checked={formData.emailVerified}
+                      onChange={handleInputChange}
+                      className="rounded border-gray-300 text-blue-600 focus:ring-blue-500"
+                    />
+                    <span className="ml-2 text-sm text-gray-700">Verified</span>
+                  </label>
+                </div>
+
+                <div className="flex items-center justify-between p-4 border border-gray-200 rounded-lg">
+                  <div>
+                    <h4 className="font-medium text-gray-900">Phone Verification</h4>
+                    <p className="text-sm text-gray-600">User's phone number verification status</p>
+                  </div>
+                  <label className="flex items-center">
+                    <input
+                      type="checkbox"
+                      name="phoneVerified"
+                      checked={formData.phoneVerified}
+                      onChange={handleInputChange}
+                      className="rounded border-gray-300 text-blue-600 focus:ring-blue-500"
+                    />
+                    <span className="ml-2 text-sm text-gray-700">Verified</span>
+                  </label>
+                </div>
+
+                <div className="p-4 bg-blue-50 border border-blue-200 rounded-lg">
+                  <h4 className="font-medium text-blue-900 mb-2">Verification Actions</h4>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          await adminApi.updateUserVerification(user.id, {
+                            sendVerificationEmail: true
+                          });
+                          setSuccess('Verification email sent successfully!');
+                        } catch (err) {
+                          setError('Failed to send verification email');
+                        }
+                      }}
+                      className="px-3 py-1 bg-blue-600 text-white rounded text-sm hover:bg-blue-700"
+                    >
+                      Send Email Verification
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          await adminApi.updateUserVerification(user.id, {
+                            sendVerificationSms: true
+                          });
+                          setSuccess('Verification SMS sent successfully!');
+                        } catch (err) {
+                          setError('Failed to send verification SMS');
+                        }
+                      }}
+                      className="px-3 py-1 bg-green-600 text-white rounded text-sm hover:bg-green-700"
+                    >
+                      Send SMS Verification
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Access Control Tab */}
+            {activeTab === 'access' && (
+              <div className="space-y-4">
+                <p className="text-sm text-gray-600 mb-4">
+                  Control user access to different platform features and sections.
+                </p>
+
+                <div className="space-y-3">
+                  {Object.entries({
+                    marketplace: 'Marketplace Access',
+                    sellerPortal: 'Seller Portal',
+                    marketingTools: 'Marketing Tools',
+                    commissionAccess: 'Commission Access',
+                    adminPanel: 'Admin Panel'
+                  }).map(([key, label]) => (
+                    <div key={key} className="flex items-center justify-between p-3 border border-gray-200 rounded-lg">
+                      <div>
+                        <h5 className="font-medium text-gray-900">{label}</h5>
+                        <p className="text-sm text-gray-600">
+                          {key === 'marketplace' && 'Can browse and purchase products'}
+                          {key === 'sellerPortal' && 'Can manage products and sales'}
+                          {key === 'marketingTools' && 'Can share products and use marketing tools'}
+                          {key === 'commissionAccess' && 'Can view earnings and commissions'}
+                          {key === 'adminPanel' && 'Can access administrative features'}
                         </p>
                       </div>
-                    )}
-
-                    <div className="mt-4 p-4 bg-gray-50 rounded-lg">
-                      <h4 className="font-medium text-gray-900 mb-2">Current Status Info</h4>
-                      <div className="text-sm text-gray-600">
-                        <p>Status: <span className={formData.status === 'active' ? 'text-green-600' : 'text-red-600'}>
-                          {formData.status === 'active' ? 'Active' : 'Frozen'}
-                        </span></p>
-                        <p>Last Login: {user.lastLogin ? new Date(user.lastLogin).toLocaleString() : 'Never'}</p>
-                        <p>Account Created: {user.createdAt ? new Date(user.createdAt).toLocaleDateString() : 'Unknown'}</p>
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                {/* Verification Tab */}
-                {activeTab === 'verification' && (
-                  <div className="space-y-4">
-                    <div className="flex items-center justify-between p-4 border border-gray-200 rounded-lg">
-                      <div>
-                        <h4 className="font-medium text-gray-900">Email Verification</h4>
-                        <p className="text-sm text-gray-600">User's email address verification status</p>
-                      </div>
                       <label className="flex items-center">
                         <input
                           type="checkbox"
-                          name="emailVerified"
-                          checked={formData.emailVerified}
-                          onChange={handleInputChange}
+                          checked={formData.accessRestrictions[key]}
+                          onChange={() => handleAccessRestrictionChange(key)}
                           className="rounded border-gray-300 text-blue-600 focus:ring-blue-500"
                         />
-                        <span className="ml-2 text-sm text-gray-700">Verified</span>
+                        <span className="ml-2 text-sm text-gray-700">
+                          {formData.accessRestrictions[key] ? 'Allowed' : 'Restricted'}
+                        </span>
                       </label>
                     </div>
-
-                    <div className="flex items-center justify-between p-4 border border-gray-200 rounded-lg">
-                      <div>
-                        <h4 className="font-medium text-gray-900">Phone Verification</h4>
-                        <p className="text-sm text-gray-600">User's phone number verification status</p>
-                      </div>
-                      <label className="flex items-center">
-                        <input
-                          type="checkbox"
-                          name="phoneVerified"
-                          checked={formData.phoneVerified}
-                          onChange={handleInputChange}
-                          className="rounded border-gray-300 text-blue-600 focus:ring-blue-500"
-                        />
-                        <span className="ml-2 text-sm text-gray-700">Verified</span>
-                      </label>
-                    </div>
-
-                    <div className="p-4 bg-blue-50 border border-blue-200 rounded-lg">
-                      <h4 className="font-medium text-blue-900 mb-2">Verification Actions</h4>
-                      <div className="flex gap-2">
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            try {
-                              await adminApi.updateUserVerification(user.id, {
-                                sendVerificationEmail: true
-                              });
-                              setSuccess('Verification email sent successfully!');
-                            } catch (err) {
-                              setError('Failed to send verification email');
-                            }
-                          }}
-                          className="px-3 py-1 bg-blue-600 text-white rounded text-sm hover:bg-blue-700"
-                        >
-                          Send Email Verification
-                        </button>
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            try {
-                              await adminApi.updateUserVerification(user.id, {
-                                sendVerificationSms: true
-                              });
-                              setSuccess('Verification SMS sent successfully!');
-                            } catch (err) {
-                              setError('Failed to send verification SMS');
-                            }
-                          }}
-                          className="px-3 py-1 bg-green-600 text-white rounded text-sm hover:bg-green-700"
-                        >
-                          Send SMS Verification
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                {/* Access Control Tab */}
-                {activeTab === 'access' && (
-                  <div className="space-y-4">
-                    <p className="text-sm text-gray-600 mb-4">
-                      Control user access to different platform features and sections.
-                    </p>
-
-                    <div className="space-y-3">
-                      {Object.entries({
-                        marketplace: 'Marketplace Access',
-                        sellerPortal: 'Seller Portal',
-                        marketingTools: 'Marketing Tools',
-                        commissionAccess: 'Commission Access',
-                        adminPanel: 'Admin Panel'
-                      }).map(([key, label]) => (
-                        <div key={key} className="flex items-center justify-between p-3 border border-gray-200 rounded-lg">
-                          <div>
-                            <h5 className="font-medium text-gray-900">{label}</h5>
-                            <p className="text-sm text-gray-600">
-                              {key === 'marketplace' && 'Can browse and purchase products'}
-                              {key === 'sellerPortal' && 'Can manage products and sales'}
-                              {key === 'marketingTools' && 'Can share products and use marketing tools'}
-                              {key === 'commissionAccess' && 'Can view earnings and commissions'}
-                              {key === 'adminPanel' && 'Can access administrative features'}
-                            </p>
-                          </div>
-                          <label className="flex items-center">
-                            <input
-                              type="checkbox"
-                              checked={formData.accessRestrictions[key]}
-                              onChange={() => handleAccessRestrictionChange(key)}
-                              className="rounded border-gray-300 text-blue-600 focus:ring-blue-500"
-                            />
-                            <span className="ml-2 text-sm text-gray-700">
-                              {formData.accessRestrictions[key] ? 'Allowed' : 'Restricted'}
-                            </span>
-                          </label>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                {/* Actions */}
-                <div className="flex justify-end space-x-3 pt-6 border-t border-gray-200">
-                  <button
-                    type="button"
-                    onClick={onClose}
-                    className="px-4 py-2 border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-50 transition-colors"
-                    disabled={loading}
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={loading}
-                    className="px-6 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:opacity-50 flex items-center gap-2 transition-colors"
-                  >
-                    {loading ? (
-                      <>
-                        <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-white"></div>
-                        Updating...
-                      </>
-                    ) : (
-                      <>
-                        <FaSave className="w-4 h-4" />
-                        Update User
-                      </>
-                    )}
-                  </button>
+                  ))}
                 </div>
-              </form>
+              </div>
+            )}
+
+            {/* Actions */}
+            <div className="flex justify-end space-x-3 pt-6 border-t border-gray-200">
+              <button
+                type="button"
+                onClick={onClose}
+                className="px-4 py-2 border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-50 transition-colors"
+                disabled={loading}
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={loading}
+                className="px-6 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:opacity-50 flex items-center gap-2 transition-colors"
+              >
+                {loading ? (
+                  <>
+                    <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-white"></div>
+                    Updating...
+                  </>
+                ) : (
+                  <>
+                    <FaSave className="w-4 h-4" />
+                    Update User
+                  </>
+                )}
+              </button>
+            </div>
+          </form>
         </div>
       </div>
     </div>
@@ -1238,6 +1239,8 @@ const UserListTab = ({ forcedStatus, activeTab }) => {
   const [selectedUserForMessage, setSelectedUserForMessage] = useState(null);
   const [selectedUser, setSelectedUser] = useState(null);
   const [selectedUserIds, setSelectedUserIds] = useState([]);
+  const [showActionDialog, setShowActionDialog] = useState(false);
+  const [actionDialogUser, setActionDialogUser] = useState(null);
 
   const observer = React.useRef();
   const lastUserElementRef = React.useCallback(node => {
@@ -1789,63 +1792,15 @@ const UserListTab = ({ forcedStatus, activeTab }) => {
                         </span>
                       </td>
                       <td className="px-6 py-4 whitespace-nowrap text-sm font-medium">
-                        <div className="flex space-x-2">
-                          <button
-                            onClick={() => handleViewUser(user)}
-                            className="text-blue-600 hover:text-blue-900"
-                            title="View User Details"
-                          >
-                            <FaEye className="w-4 h-4" />
-                          </button>
-                          <button
-                            onClick={() => handleImpersonateUser(user)}
-                            className="text-purple-600 hover:text-purple-900"
-                            title={`Log in as ${user.name || 'User'} (Impersonate & Diagnose)`}
-                          >
-                            <FaUserSecret className="w-4 h-4" />
-                          </button>
-                          <button
-                            onClick={() => handleEditUser(user)}
-                            className="text-green-600 hover:text-green-900"
-                            title="Edit User"
-                          >
-                            <FaEdit className="w-4 h-4" />
-                          </button>
-                          <button
-                            onClick={() => handleOpenSupportModal(user)}
-                            className="text-blue-500 hover:text-blue-700"
-                            title="Message User"
-                          >
-                            <FaComments className="w-4 h-4" />
-                          </button>
-
-                          {forcedStatus === 'deleted' ? (
-                            <button
-                              onClick={() => handleRestoreUser(user)}
-                              className="text-green-600 hover:text-green-900"
-                              title="Restore User"
-                            >
-                              <FaTrashRestore className="w-4 h-4" />
-                            </button>
-                          ) : (
-                            <>
-                              <button
-                                onClick={() => handleBanUser(user)}
-                                className={user.isFrozen ? "text-green-600 hover:text-green-900" : "text-red-600 hover:text-red-900"}
-                                title={user.isFrozen ? "Unfreeze User" : "Freeze User"}
-                              >
-                                <FaBan className="w-4 h-4" />
-                              </button>
-                              <button
-                                onClick={() => handleDeleteUser(user)}
-                                className="text-red-600 hover:text-red-900"
-                                title="Archive/Delete User"
-                              >
-                                <FaTrash className="w-4 h-4" />
-                              </button>
-                            </>
-                          )}
-                        </div>
+                        <button
+                          onClick={() => {
+                            setActionDialogUser(user);
+                            setShowActionDialog(true);
+                          }}
+                          className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-lg transition-colors shadow-sm hover:shadow-md"
+                        >
+                          Actions
+                        </button>
                       </td>
                     </tr>
                   );
@@ -1899,6 +1854,51 @@ const UserListTab = ({ forcedStatus, activeTab }) => {
         onSuccess={() => {
           setSuccess('User verified successfully!');
           loadUsers();
+        }}
+      />
+
+      {/* User Action Dialog */}
+      <UserActionDialog
+        isOpen={showActionDialog}
+        onClose={() => {
+          setShowActionDialog(false);
+          setActionDialogUser(null);
+        }}
+        user={actionDialogUser}
+        roleType="user"
+        actions={{
+          onView: actionDialogUser ? () => {
+            setShowActionDialog(false);
+            handleViewUser(actionDialogUser);
+          } : null,
+          onEdit: actionDialogUser ? () => {
+            setShowActionDialog(false);
+            handleEditUser(actionDialogUser);
+          } : null,
+          onImpersonate: actionDialogUser ? () => {
+            setShowActionDialog(false);
+            handleImpersonateUser(actionDialogUser);
+          } : null,
+          onMessage: actionDialogUser ? () => {
+            setShowActionDialog(false);
+            handleOpenSupportModal(actionDialogUser);
+          } : null,
+          onFreeze: actionDialogUser && !actionDialogUser.isFrozen ? () => {
+            setShowActionDialog(false);
+            handleBanUser(actionDialogUser);
+          } : null,
+          onUnfreeze: actionDialogUser && actionDialogUser.isFrozen ? () => {
+            setShowActionDialog(false);
+            handleBanUser(actionDialogUser);
+          } : null,
+          onDelete: actionDialogUser && forcedStatus !== 'deleted' ? () => {
+            setShowActionDialog(false);
+            handleDeleteUser(actionDialogUser);
+          } : null,
+          onRestore: actionDialogUser && forcedStatus === 'deleted' ? () => {
+            setShowActionDialog(false);
+            handleRestoreUser(actionDialogUser);
+          } : null,
         }}
       />
 

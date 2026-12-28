@@ -224,6 +224,7 @@ function initializeRoutes(app) {
   app.use('/api/upload', require('./modules/platform/routes/upload.routes'));
   app.use('/api/admin/users', require('./modules/admin/routes/userManagement.routes'));
   app.use('/api/role-applications', require('./modules/users/routes/roleApplications.routes'));
+  app.use('/api/admin', require('./modules/sellers/routes/sellerManagement.routes'));
   app.use('/api/admin', require('./modules/admin/routes'));
   app.use('/api/admin-tools', require('./modules/admin/routes/tools.routes'));
   app.use('/api/admin/marketing', require('./modules/admin/routes/marketing.routes'));

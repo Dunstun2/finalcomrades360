@@ -574,6 +574,36 @@ export const adminApi = {
   suspendUserRole: (userId, role, adminPassword) => api.post(`/admin/users/${userId}/roles/suspend`, { role, adminPassword }),
   reactivateUserRole: (userId, role) => api.post(`/admin/users/${userId}/roles/reactivate`, { role }),
 
+  // ══════════════════════════════════════════════════════════════
+  // SELLER MANAGEMENT API - New Comprehensive Endpoints
+  // ══════════════════════════════════════════════════════════════
+
+  // Get all sellers with filtering, search, and pagination
+  getAllSellers: (params = {}) => api.get('/admin/sellers', { params }),
+
+  // Get detailed seller information with comprehensive metrics
+  getSellerDetails: (sellerId) => api.get(`/admin/sellers/${sellerId}`),
+
+  // Get seller's products with pagination
+  getSellerProducts: (sellerId, params = {}) => api.get(`/admin/sellers/${sellerId}/products`, { params }),
+
+  // Get seller's orders with pagination
+  getSellerOrders: (sellerId, params = {}) => api.get(`/admin/sellers/${sellerId}/orders`, { params }),
+
+  // Get seller's transactions/earnings
+  getSellerTransactions: (sellerId, params = {}) => api.get(`/admin/sellers/${sellerId}/transactions`, { params }),
+
+  // Suspend or unsuspend a seller
+  suspendSellerAccount: (sellerId, data) => api.patch(`/admin/sellers/${sellerId}/suspend`, data),
+
+  // Verify or unverify a seller (grant/remove verified badge)
+  verifySellerAccount: (sellerId, data) => api.patch(`/admin/sellers/${sellerId}/verify`, data),
+
+  // Get platform-wide seller analytics
+  getSellerAnalytics: () => api.get('/admin/sellers/analytics'),
+
+  // ══════════════════════════════════════════════════════════════
+
   bulkUserOperation(userIds, action) {
     return api.post('/admin/users/bulk', { userIds, action });
   },

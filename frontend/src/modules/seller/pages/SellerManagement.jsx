@@ -4,6 +4,9 @@ import { adminApi } from '@/shared/services/api';
 import { toast } from 'react-toastify';
 import RoleEarningVerification from '@/modules/auth/pages/RoleEarningVerification';
 import { formatKenyanPhoneInput, validateKenyanPhone, PHONE_VALIDATION_ERROR } from '@/utils/validation';
+import UserActionDialog from '@/shared/components/UserActionDialog';
+import SendMessageModal from '@/shared/components/SendMessageModal';
+import SellerInventoryModal from '@/shared/components/SellerInventoryModal';
 
 export default function SellerManagement() {
     const { tab } = useParams();
@@ -13,6 +16,12 @@ export default function SellerManagement() {
     const [success, setSuccess] = useState('');
     const [activeTab, setActiveTab] = useState(tab || 'all-sellers');
     const [profileSeller, setProfileSeller] = useState(null);
+    const [showActionDialog, setShowActionDialog] = useState(false);
+    const [actionDialogSeller, setActionDialogSeller] = useState(null);
+    const [showMessageModal, setShowMessageModal] = useState(false);
+    const [messageRecipient, setMessageRecipient] = useState(null);
+    const [showInventoryModal, setShowInventoryModal] = useState(false);
+    const [inventorySeller, setInventorySeller] = useState(null);
 
     useEffect(() => {
         if (tab) setActiveTab(tab);
@@ -72,6 +81,16 @@ export default function SellerManagement() {
         } catch (e) {
             toast.error(e.response?.data?.message || 'Impersonation failed');
         }
+    };
+
+    const handleOpenMessage = (seller) => {
+        setMessageRecipient(seller);
+        setShowMessageModal(true);
+    };
+
+    const handleViewInventory = (seller) => {
+        setInventorySeller(seller);
+        setShowInventoryModal(true);
     };
 
     const tabs = [
@@ -149,23 +168,15 @@ export default function SellerManagement() {
                                                         KES {(seller.wallet?.successBalance || 0).toLocaleString()}
                                                     </td>
                                                     <td className="p-3">
-                                                        <div className="flex gap-2 flex-wrap">
-                                                            {!seller.isSellerSuspended ? (
-                                                                <button className="px-2.5 py-1 bg-yellow-50 text-yellow-700 border border-yellow-200 text-xs font-medium rounded-lg hover:bg-yellow-100 transition-colors" onClick={() => suspendSeller(seller.id)}>
-                                                                    Suspend
-                                                                </button>
-                                                            ) : (
-                                                                <button className="px-2.5 py-1 bg-green-50 text-green-700 border border-green-200 text-xs font-medium rounded-lg hover:bg-green-100 transition-colors" onClick={() => reactivateSeller(seller.id)}>
-                                                                    Reactivate
-                                                                </button>
-                                                            )}
-                                                            <button className="px-2.5 py-1 bg-gray-50 text-gray-600 border border-gray-200 text-xs font-medium rounded-lg hover:bg-gray-100 transition-colors" onClick={() => setProfileSeller(seller)}>
-                                                                View Profile
-                                                            </button>
-                                                            <button className="px-2.5 py-1 bg-indigo-50 text-indigo-600 border border-indigo-100 text-xs font-medium rounded-lg hover:bg-indigo-100 transition-colors" onClick={() => handleImpersonate(seller.id)} title="Login as this seller">
-                                                                Impersonate
-                                                            </button>
-                                                        </div>
+                                                        <button
+                                                            onClick={() => {
+                                                                setActionDialogSeller(seller);
+                                                                setShowActionDialog(true);
+                                                            }}
+                                                            className="px-4 py-2 bg-orange-600 hover:bg-orange-700 text-white font-semibold rounded-lg transition-colors shadow-sm hover:shadow-md"
+                                                        >
+                                                            Actions
+                                                        </button>
                                                     </td>
                                                 </tr>
                                             ))}
@@ -221,6 +232,75 @@ export default function SellerManagement() {
                     }}
                 />
             )}
+
+            {/* Seller Action Dialog */}
+            <UserActionDialog
+                isOpen={showActionDialog}
+                onClose={() => {
+                    setShowActionDialog(false);
+                    setActionDialogSeller(null);
+                }}
+                user={actionDialogSeller}
+                roleType="seller"
+                actions={{
+                    // Primary Actions
+                    onView: actionDialogSeller ? () => {
+                        setShowActionDialog(false);
+                        setProfileSeller(actionDialogSeller);
+                    } : null,
+                    onEdit: actionDialogSeller ? () => {
+                        setShowActionDialog(false);
+                        setProfileSeller(actionDialogSeller);
+                    } : null,
+                    onImpersonate: actionDialogSeller ? () => {
+                        setShowActionDialog(false);
+                        handleImpersonate(actionDialogSeller.id);
+                    } : null,
+
+                    // Communication - Unified messaging
+                    onMessage: actionDialogSeller ? () => {
+                        setShowActionDialog(false);
+                        handleOpenMessage(actionDialogSeller);
+                    } : null,
+
+                    // View Inventory & Earnings
+                    onViewHistory: actionDialogSeller ? () => {
+                        setShowActionDialog(false);
+                        handleViewInventory(actionDialogSeller);
+                    } : null,
+
+                    // Account Management
+                    onSuspend: actionDialogSeller && !actionDialogSeller.isSellerSuspended ? () => {
+                        setShowActionDialog(false);
+                        suspendSeller(actionDialogSeller.id);
+                    } : null,
+                    onReactivate: actionDialogSeller && actionDialogSeller.isSellerSuspended ? () => {
+                        setShowActionDialog(false);
+                        reactivateSeller(actionDialogSeller.id);
+                    } : null,
+                }}
+            />
+
+            {/* Send Message Modal */}
+            <SendMessageModal
+                isOpen={showMessageModal}
+                onClose={() => {
+                    setShowMessageModal(false);
+                    setMessageRecipient(null);
+                }}
+                recipient={messageRecipient}
+                recipientType="seller"
+            />
+
+            {/* Seller Inventory & Earnings Modal */}
+            <SellerInventoryModal
+                isOpen={showInventoryModal}
+                onClose={() => {
+                    setShowInventoryModal(false);
+                    setInventorySeller(null);
+                }}
+                seller={inventorySeller}
+            />
         </div>
     );
 }

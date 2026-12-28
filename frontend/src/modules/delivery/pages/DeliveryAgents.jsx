@@ -4,21 +4,22 @@ import api, { adminApi } from '@/shared/services/api';
 import { toast } from 'react-toastify';
 import RoleEarningVerification from '@/modules/auth/pages/RoleEarningVerification';
 import AdminPasswordDialog from '@/modules/auth/components/AdminPasswordDialog';
-import { 
-  Users, 
-  Car, 
-  MapPin, 
-  Star, 
-  CheckCircle, 
-  Clock, 
-  History, 
-  BarChart2, 
-  Info, 
-  X, 
-  ChevronRight, 
-  Phone, 
-  Mail, 
-  CreditCard, 
+import UserActionDialog from '@/shared/components/UserActionDialog';
+import {
+  Users,
+  Car,
+  MapPin,
+  Star,
+  CheckCircle,
+  Clock,
+  History,
+  BarChart2,
+  Info,
+  X,
+  ChevronRight,
+  Phone,
+  Mail,
+  CreditCard,
   Calendar,
   AlertCircle,
   Shield,
@@ -30,16 +31,16 @@ import {
   ChevronDown,
   ChevronUp
 } from 'lucide-react';
-import { 
-  Chart as ChartJS, 
-  CategoryScale, 
-  LinearScale, 
-  PointElement, 
-  LineElement, 
-  Title, 
-  Tooltip, 
-  Legend, 
-  Filler 
+import {
+  Chart as ChartJS,
+  CategoryScale,
+  LinearScale,
+  PointElement,
+  LineElement,
+  Title,
+  Tooltip,
+  Legend,
+  Filler
 } from 'chart.js';
 import { Line } from 'react-chartjs-2';
 
@@ -193,10 +194,9 @@ const DeliveryHistoryList = ({ agentId }) => {
                     <td className="p-3 text-right text-gray-500">KES {(t.deliveryFee || 0).toFixed(2)}</td>
                     <td className="p-3 text-right font-black text-green-600">KES {(t.agentEarnings || 0).toFixed(2)}</td>
                     <td className="p-3 text-center">
-                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${
-                        t.status === 'completed' ? 'bg-green-100 text-green-700' : 
+                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${t.status === 'completed' ? 'bg-green-100 text-green-700' :
                         t.status === 'failed' ? 'bg-red-100 text-red-700' : 'bg-amber-100 text-amber-700'
-                      }`}>
+                        }`}>
                         {t.status}
                       </span>
                     </td>
@@ -245,7 +245,7 @@ export default function DeliveryAgents() {
       setMainTab('agents');
     }
   }, [tab]);
-  
+
   // Drawer state
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [selectedAgentId, setSelectedAgentId] = useState(null);
@@ -256,6 +256,8 @@ export default function DeliveryAgents() {
   const [historyPage, setHistoryPage] = useState(1);
   const [historyTotal, setHistoryTotal] = useState(0);
   const [expandedAgentId, setExpandedAgentId] = useState(null);
+  const [showActionDialog, setShowActionDialog] = useState(false);
+  const [actionDialogAgent, setActionDialogAgent] = useState(null);
 
   const toggleExpand = (id) => {
     setExpandedAgentId(expandedAgentId === id ? null : id);
@@ -340,7 +342,7 @@ export default function DeliveryAgents() {
         await adminApi.reactivateDeliveryAgent(agentId);
         setSuccess('Delivery agent reactivated');
       }
-      
+
       // Refresh local state
       if (agentDetail && agentDetail.agent.id === agentId) {
         setAgentDetail({
@@ -385,7 +387,7 @@ export default function DeliveryAgents() {
     const active = agents.filter(a => a.deliveryProfile?.isActive).length;
     const tasks = agents.reduce((sum, a) => sum + (a.activeTasks || 0), 0);
     const completed = agents.reduce((sum, a) => sum + (a.deliveryProfile?.completedDeliveries || 0), 0);
-    
+
     return { total, active, tasks, completed };
   }, [agents]);
 
@@ -419,7 +421,7 @@ export default function DeliveryAgents() {
     const dayMap = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
     const cur = dayMap[now.getDay()];
     if (days.length && !days.includes(cur)) return false;
-    
+
     if (av?.from && av?.to) {
       const [fh, fm] = av.from.split(':').map(n => parseInt(n, 10));
       const [th, tm] = av.to.split(':').map(n => parseInt(n, 10));
@@ -442,7 +444,7 @@ export default function DeliveryAgents() {
           </h1>
           <p className="text-gray-500 mt-1">Monitor and manage your logistics network</p>
         </div>
-        <button 
+        <button
           onClick={loadAgents}
           disabled={loading}
           className="px-4 py-2 bg-white border border-gray-200 rounded-lg shadow-sm hover:bg-gray-50 flex items-center gap-2 text-sm font-medium transition-all"
@@ -453,256 +455,249 @@ export default function DeliveryAgents() {
       </div>
 
       <div className="flex border-b border-gray-200 gap-1 mb-4">
-          <button
-              onClick={() => setMainTab('agents')}
-              className={`px-6 py-2.5 text-sm font-bold border-b-2 transition-all ${mainTab === 'agents' ? 'border-blue-600 text-blue-600 bg-white' : 'border-transparent text-gray-500 hover:text-gray-700'}`}
-          >
-              🚚 Active Agents
-          </button>
-          <button
-              onClick={() => setMainTab('earning-verification')}
-              className={`px-6 py-2.5 text-sm font-bold border-b-2 transition-all ${mainTab === 'earning-verification' ? 'border-blue-600 text-blue-600 bg-white' : 'border-transparent text-gray-500 hover:text-gray-700'}`}
-          >
-              💰 Earning Verification
-          </button>
+        <button
+          onClick={() => setMainTab('agents')}
+          className={`px-6 py-2.5 text-sm font-bold border-b-2 transition-all ${mainTab === 'agents' ? 'border-blue-600 text-blue-600 bg-white' : 'border-transparent text-gray-500 hover:text-gray-700'}`}
+        >
+          🚚 Active Agents
+        </button>
+        <button
+          onClick={() => setMainTab('earning-verification')}
+          className={`px-6 py-2.5 text-sm font-bold border-b-2 transition-all ${mainTab === 'earning-verification' ? 'border-blue-600 text-blue-600 bg-white' : 'border-transparent text-gray-500 hover:text-gray-700'}`}
+        >
+          💰 Earning Verification
+        </button>
       </div>
 
       {mainTab === 'agents' ? (
         <>
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <StatCard icon={<Users />} label="Total Agents" value={stats.total} color="blue" />
-        <StatCard icon={<Navigation />} label="Active Now" value={stats.active} color="green" />
-        <StatCard icon={<Clock />} label="Current Tasks" value={stats.tasks} color="amber" />
-        <StatCard icon={<CheckCircle />} label="Lifetime Deliveries" value={stats.completed} color="purple" />
-      </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <StatCard icon={<Users />} label="Total Agents" value={stats.total} color="blue" />
+            <StatCard icon={<Navigation />} label="Active Now" value={stats.active} color="green" />
+            <StatCard icon={<Clock />} label="Current Tasks" value={stats.tasks} color="amber" />
+            <StatCard icon={<CheckCircle />} label="Lifetime Deliveries" value={stats.completed} color="purple" />
+          </div>
 
-      {/* Main Content Area */}
-      <div className="grid grid-cols-1 lg:grid-cols-4 gap-6">
-        {/* Filters */}
-        <div className="lg:col-span-1 space-y-4">
-          <div className="bg-white p-5 rounded-xl shadow-sm border border-gray-100 sticky top-6">
-            <h3 className="font-bold text-gray-800 mb-4 flex items-center gap-2">
-              <Info className="w-4 h-4 text-blue-500" />
-              Advanced Filters
-            </h3>
-            
-            <div className="space-y-4">
-              <FilterGroup label="Vehicle Type">
-                <select 
-                  className="w-full bg-gray-50 border-none rounded-lg p-2.5 text-sm ring-1 ring-gray-200 focus:ring-2 focus:ring-blue-500 transition-all"
-                  value={filters.vehicleType}
-                  onChange={(e) => setFilters({...filters, vehicleType: e.target.value})}
-                >
-                  <option value="">All Vehicles</option>
-                  <option value="bike">Bicycle</option>
-                  <option value="motorcycle">Motorcycle</option>
-                  <option value="car">Car</option>
-                  <option value="van">Van</option>
-                  <option value="truck">Truck</option>
-                </select>
-              </FilterGroup>
+          {/* Main Content Area */}
+          <div className="grid grid-cols-1 lg:grid-cols-4 gap-6">
+            {/* Filters */}
+            <div className="lg:col-span-1 space-y-4">
+              <div className="bg-white p-5 rounded-xl shadow-sm border border-gray-100 sticky top-6">
+                <h3 className="font-bold text-gray-800 mb-4 flex items-center gap-2">
+                  <Info className="w-4 h-4 text-blue-500" />
+                  Advanced Filters
+                </h3>
 
-              <FilterGroup label="Location">
-                <input 
-                  type="text"
-                  placeholder="e.g. Nairobi"
-                  className="w-full bg-gray-50 border-none rounded-lg p-2.5 text-sm ring-1 ring-gray-200 focus:ring-2 focus:ring-blue-500 transition-all"
-                  value={filters.location}
-                  onChange={(e) => setFilters({...filters, location: e.target.value})}
-                />
-              </FilterGroup>
+                <div className="space-y-4">
+                  <FilterGroup label="Vehicle Type">
+                    <select
+                      className="w-full bg-gray-50 border-none rounded-lg p-2.5 text-sm ring-1 ring-gray-200 focus:ring-2 focus:ring-blue-500 transition-all"
+                      value={filters.vehicleType}
+                      onChange={(e) => setFilters({ ...filters, vehicleType: e.target.value })}
+                    >
+                      <option value="">All Vehicles</option>
+                      <option value="bike">Bicycle</option>
+                      <option value="motorcycle">Motorcycle</option>
+                      <option value="car">Car</option>
+                      <option value="van">Van</option>
+                      <option value="truck">Truck</option>
+                    </select>
+                  </FilterGroup>
 
-              <FilterGroup label="Status">
-                <select 
-                  className="w-full bg-gray-50 border-none rounded-lg p-2.5 text-sm ring-1 ring-gray-200 focus:ring-2 focus:ring-blue-500 transition-all"
-                  value={filters.isActive}
-                  onChange={(e) => setFilters({...filters, isActive: e.target.value})}
-                >
-                  <option value="">All Agents</option>
-                  <option value="true">Active Only</option>
-                  <option value="false">Inactive Only</option>
-                </select>
-              </FilterGroup>
+                  <FilterGroup label="Location">
+                    <input
+                      type="text"
+                      placeholder="e.g. Nairobi"
+                      className="w-full bg-gray-50 border-none rounded-lg p-2.5 text-sm ring-1 ring-gray-200 focus:ring-2 focus:ring-blue-500 transition-all"
+                      value={filters.location}
+                      onChange={(e) => setFilters({ ...filters, location: e.target.value })}
+                    />
+                  </FilterGroup>
 
-              <div className="pt-2 flex gap-2">
-                <button 
-                  onClick={loadAgents}
-                  className="flex-1 py-2.5 bg-blue-600 text-white rounded-lg text-sm font-semibold hover:bg-blue-700 transition-all shadow-md active:scale-95"
-                >
-                  Apply
-                </button>
-                <button 
-                  onClick={() => { setFilters({vehicleType: '', location: '', isActive: '', minRating: ''}); setTimeout(loadAgents, 10); }}
-                  className="px-3 py-2.5 bg-gray-100 text-gray-600 rounded-lg text-sm font-medium hover:bg-gray-200 transition-all"
-                >
-                  Clear
-                </button>
+                  <FilterGroup label="Status">
+                    <select
+                      className="w-full bg-gray-50 border-none rounded-lg p-2.5 text-sm ring-1 ring-gray-200 focus:ring-2 focus:ring-blue-500 transition-all"
+                      value={filters.isActive}
+                      onChange={(e) => setFilters({ ...filters, isActive: e.target.value })}
+                    >
+                      <option value="">All Agents</option>
+                      <option value="true">Active Only</option>
+                      <option value="false">Inactive Only</option>
+                    </select>
+                  </FilterGroup>
+
+                  <div className="pt-2 flex gap-2">
+                    <button
+                      onClick={loadAgents}
+                      className="flex-1 py-2.5 bg-blue-600 text-white rounded-lg text-sm font-semibold hover:bg-blue-700 transition-all shadow-md active:scale-95"
+                    >
+                      Apply
+                    </button>
+                    <button
+                      onClick={() => { setFilters({ vehicleType: '', location: '', isActive: '', minRating: '' }); setTimeout(loadAgents, 10); }}
+                      className="px-3 py-2.5 bg-gray-100 text-gray-600 rounded-lg text-sm font-medium hover:bg-gray-200 transition-all"
+                    >
+                      Clear
+                    </button>
+                  </div>
+                </div>
               </div>
             </div>
-          </div>
-        </div>
 
-        {/* Table Area */}
-        <div className="lg:col-span-3">
-          <div className="bg-white rounded-xl shadow-sm border border-gray-100 overflow-hidden">
-            {error && (
-              <div className="p-4 bg-red-50 border-b border-red-100 flex items-center gap-3 text-red-600 text-sm">
-                <AlertCircle className="w-5 h-5 flex-shrink-0" />
-                {error}
-              </div>
-            )}
-            {success && (
-              <div className="p-4 bg-green-50 border-b border-green-100 flex items-center gap-3 text-green-600 text-sm">
-                <CheckCircle className="w-5 h-5 flex-shrink-0" />
-                {success}
-              </div>
-            )}
-            
-            <div className="overflow-x-auto">
-              <table className="w-full text-left">
-                <thead className="bg-gray-50 text-gray-500 text-xs font-bold uppercase tracking-wider">
-                  <tr>
-                    <th className="px-6 py-4">Agent Name</th>
-                    <th className="px-6 py-4 text-center">Vehicle</th>
-                    <th className="px-6 py-4">Location</th>
-                    <th className="px-6 py-4 text-center">Deliveries</th>
-                    <th className="px-6 py-4">Status</th>
-                    <th className="px-6 py-4 text-right">Action</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-gray-100">
-                  {agents.map((agent) => {
-                    const prof = agent.deliveryProfile || {};
-                    const isAvailable = isAgentAvailableNow(agent);
-                    
-                    return (
-                      <React.Fragment key={agent.id}>
-                        <tr 
-                          className={`hover:bg-blue-50/30 transition-colors cursor-pointer group ${expandedAgentId === agent.id ? 'bg-blue-50/50' : ''}`}
-                          onClick={() => toggleExpand(agent.id)}
-                        >
-                          <td className="px-6 py-4">
-                            <div className="flex items-center gap-3">
-                              <span className="text-gray-400">
-                                {expandedAgentId === agent.id ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
-                              </span>
-                              <div className="w-10 h-10 rounded-full bg-blue-100 flex items-center justify-center text-blue-600 font-bold border-2 border-white shadow-sm overflow-hidden uppercase">
-                                {agent.profileImage ? (
-                                  <img src={agent.profileImage} alt="" className="w-full h-full object-cover" />
-                                ) : agent.name?.charAt(0)}
-                              </div>
-                              <div>
-                                <div className="font-semibold text-gray-800 group-hover:text-blue-600 transition-colors">{agent.name}</div>
-                                <div className="text-xs text-gray-500 font-medium">{agent.phone || 'No phone'}</div>
-                              </div>
-                            </div>
-                          </td>
-                          <td className="px-6 py-4">
-                            <div className="flex flex-col items-center gap-1">
-                              <AgentVehicleIcon type={prof.vehicleType} color={prof.isActive ? 'blue' : 'gray'} />
-                              <span className="text-[10px] font-bold uppercase tracking-tighter text-gray-400">
-                                {prof.vehiclePlate || 'N/A'}
-                              </span>
-                            </div>
-                          </td>
-                          <td className="px-6 py-4">
-                            <div className="flex items-center gap-1.5 text-sm text-gray-600">
-                              <MapPin className="w-3.5 h-3.5 text-gray-400" />
-                              {prof.location || 'Unknown'}
-                            </div>
-                          </td>
-                          <td className="px-6 py-4 text-center">
-                            <div className="inline-flex flex-col items-center">
-                              <span className="text-lg font-bold text-gray-800 leading-none">{prof.completedDeliveries || 0}</span>
-                              <span className="text-xs text-gray-400 font-medium mt-1">Total</span>
-                            </div>
-                          </td>
-                          <td className="px-6 py-4">
-                            <StatusBadge 
-                              isActive={prof.isActive} 
-                              isSuspended={agent.isDeliverySuspended} 
-                              isDeactivated={agent.isDeactivated}
-                              isAvailable={isAvailable} 
-                            />
-                          </td>
-                          <td className="px-6 py-4 text-right" onClick={e => e.stopPropagation()}>
-                            <div className="flex flex-wrap justify-end gap-2">
-                              {!agent.isDeliverySuspended ? (
-                                <button
-                                  onClick={() => toggleStatus(agent.id, false)}
-                                  className="px-2.5 py-1 bg-yellow-50 text-yellow-700 border border-yellow-200 text-xs font-medium rounded-lg hover:bg-yellow-100 transition-colors"
-                                >
-                                  Suspend
-                                </button>
-                              ) : (
-                                <button
-                                  onClick={() => toggleStatus(agent.id, true)}
-                                  className="px-2.5 py-1 bg-green-50 text-green-700 border border-green-200 text-xs font-medium rounded-lg hover:bg-green-100 transition-colors"
-                                >
-                                  Reactivate
-                                </button>
-                              )}
-                              <button 
-                                onClick={() => openAgent(agent.id)}
-                                className="px-2.5 py-1 bg-gray-50 text-gray-600 border border-gray-200 text-xs font-medium rounded-lg hover:bg-gray-100 transition-colors"
-                              >
-                                View Profile
-                              </button>
-                              <button 
-                                onClick={() => handleImpersonate(agent.id)}
-                                className="px-2.5 py-1 bg-indigo-50 text-indigo-600 border border-indigo-100 text-xs font-medium rounded-lg hover:bg-indigo-100 transition-colors"
-                                title="Login as this agent"
-                              >
-                                Impersonate
-                              </button>
+            {/* Table Area */}
+            <div className="lg:col-span-3">
+              <div className="bg-white rounded-xl shadow-sm border border-gray-100 overflow-hidden">
+                {error && (
+                  <div className="p-4 bg-red-50 border-b border-red-100 flex items-center gap-3 text-red-600 text-sm">
+                    <AlertCircle className="w-5 h-5 flex-shrink-0" />
+                    {error}
+                  </div>
+                )}
+                {success && (
+                  <div className="p-4 bg-green-50 border-b border-green-100 flex items-center gap-3 text-green-600 text-sm">
+                    <CheckCircle className="w-5 h-5 flex-shrink-0" />
+                    {success}
+                  </div>
+                )}
+
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left">
+                    <thead className="bg-gray-50 text-gray-500 text-xs font-bold uppercase tracking-wider">
+                      <tr>
+                        <th className="px-6 py-4">Agent Name</th>
+                        <th className="px-6 py-4 text-center">Vehicle</th>
+                        <th className="px-6 py-4">Location</th>
+                        <th className="px-6 py-4 text-center">Deliveries</th>
+                        <th className="px-6 py-4">Status</th>
+                        <th className="px-6 py-4 text-right">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gray-100">
+                      {agents.map((agent) => {
+                        const prof = agent.deliveryProfile || {};
+                        const isAvailable = isAgentAvailableNow(agent);
+
+                        return (
+                          <React.Fragment key={agent.id}>
+                            <tr
+                              className={`hover:bg-blue-50/30 transition-colors cursor-pointer group ${expandedAgentId === agent.id ? 'bg-blue-50/50' : ''}`}
+                              onClick={() => toggleExpand(agent.id)}
+                            >
+                              <td className="px-6 py-4">
+                                <div className="flex items-center gap-3">
+                                  <span className="text-gray-400">
+                                    {expandedAgentId === agent.id ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                                  </span>
+                                  <div className="w-10 h-10 rounded-full bg-blue-100 flex items-center justify-center text-blue-600 font-bold border-2 border-white shadow-sm overflow-hidden uppercase">
+                                    {agent.profileImage ? (
+                                      <img src={agent.profileImage} alt="" className="w-full h-full object-cover" />
+                                    ) : agent.name?.charAt(0)}
+                                  </div>
+                                  <div>
+                                    <div className="font-semibold text-gray-800 group-hover:text-blue-600 transition-colors">{agent.name}</div>
+                                    <div className="text-xs text-gray-500 font-medium">{agent.phone || 'No phone'}</div>
+                                  </div>
+                                </div>
+                              </td>
+                              <td className="px-6 py-4">
+                                <div className="flex flex-col items-center gap-1">
+                                  <AgentVehicleIcon type={prof.vehicleType} color={prof.isActive ? 'blue' : 'gray'} />
+                                  <span className="text-[10px] font-bold uppercase tracking-tighter text-gray-400">
+                                    {prof.vehiclePlate || 'N/A'}
+                                  </span>
+                                </div>
+                              </td>
+                              <td className="px-6 py-4">
+                                <div className="flex items-center gap-1.5 text-sm text-gray-600">
+                                  <MapPin className="w-3.5 h-3.5 text-gray-400" />
+                                  {prof.location || 'Unknown'}
+                                </div>
+                              </td>
+                              <td className="px-6 py-4 text-center">
+                                <div className="inline-flex flex-col items-center">
+                                  <span className="text-lg font-bold text-gray-800 leading-none">{prof.completedDeliveries || 0}</span>
+                                  <span className="text-xs text-gray-400 font-medium mt-1">Total</span>
+                                </div>
+                              </td>
+                              <td className="px-6 py-4">
+                                <StatusBadge
+                                  isActive={prof.isActive}
+                                  isSuspended={agent.isDeliverySuspended}
+                                  isDeactivated={agent.isDeactivated}
+                                  isAvailable={isAvailable}
+                                />
+                              </td>
+                              <td className="px-6 py-4 text-right" onClick={e => e.stopPropagation()}>
+                                <div className="flex flex-wrap justify-end gap-2">
+                                  {!agent.isDeliverySuspended ? (
+                                    <button
+                                      onClick={() => {
+                                        setActionDialogAgent(agent);
+                                        setShowActionDialog(true);
+                                      }}
+                                      className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-lg transition-colors shadow-sm hover:shadow-md"
+                                    >
+                                      Actions
+                                    </button>
+                                  ) : (
+                                    <button
+                                      onClick={() => {
+                                        setActionDialogAgent(agent);
+                                        setShowActionDialog(true);
+                                      }}
+                                      className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-lg transition-colors shadow-sm hover:shadow-md"
+                                    >
+                                      Actions
+                                    </button>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                            {expandedAgentId === agent.id && (
+                              <tr>
+                                <td colSpan="6" className="p-0">
+                                  <DeliveryHistoryList agentId={agent.id} />
+                                </td>
+                              </tr>
+                            )}
+                          </React.Fragment>
+                        );
+                      })}
+                      {agents.length === 0 && !loading && (
+                        <tr>
+                          <td colSpan="6" className="px-6 py-20 text-center">
+                            <div className="flex flex-col items-center">
+                              <Users className="w-12 h-12 text-gray-200 mb-2" />
+                              <p className="text-gray-400 font-medium">No delivery agents found matching criteria</p>
                             </div>
                           </td>
                         </tr>
-                        {expandedAgentId === agent.id && (
-                          <tr>
-                            <td colSpan="6" className="p-0">
-                              <DeliveryHistoryList agentId={agent.id} />
-                            </td>
-                          </tr>
-                        )}
-                      </React.Fragment>
-                    );
-                  })}
-                  {agents.length === 0 && !loading && (
-                    <tr>
-                      <td colSpan="6" className="px-6 py-20 text-center">
-                        <div className="flex flex-col items-center">
-                          <Users className="w-12 h-12 text-gray-200 mb-2" />
-                          <p className="text-gray-400 font-medium">No delivery agents found matching criteria</p>
-                        </div>
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
             </div>
           </div>
-        </div>
-      </div>
-      </>
+        </>
       ) : (
         <div className="animate-fadeIn">
-            <RoleEarningVerification role="delivery_agent" hideHeader subTab="audit" />
+          <RoleEarningVerification role="delivery_agent" hideHeader subTab="audit" />
         </div>
       )}
 
       {/* Side Slider Drawer */}
-      <div 
+      <div
         className={`fixed inset-0 bg-black/40 backdrop-blur-sm z-[9999] transition-opacity duration-300 ${drawerOpen ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}
         onClick={() => setDrawerOpen(false)}
       >
-        <div 
+        <div
           className={`absolute right-0 top-0 h-full w-full max-w-lg bg-white shadow-2xl transition-transform duration-300 ease-out border-l border-gray-100 flex flex-col ${drawerOpen ? 'translate-x-0' : 'translate-x-full'}`}
           onClick={(e) => e.stopPropagation()}
         >
           {/* Drawer Header */}
           <div className="relative h-48 bg-gradient-to-br from-blue-600 to-indigo-700 p-6 flex items-end">
-            <button 
+            <button
               onClick={() => setDrawerOpen(false)}
               className="absolute top-4 right-4 p-2 bg-white/20 hover:bg-white/30 rounded-full text-white transition-all backdrop-blur-sm"
             >
@@ -735,13 +730,12 @@ export default function DeliveryAgents() {
                 {agentDetail?.agent?.isDeliverySuspended ? 'Access Suspended' : 'Access Active'}
               </span>
             </div>
-            <button 
+            <button
               onClick={() => toggleStatus(agentDetail.agent.id, agentDetail.agent.isDeliverySuspended)}
-              className={`px-4 py-1.5 rounded-lg text-xs font-bold uppercase tracking-wider transition-all shadow-sm ${
-                !agentDetail?.agent?.isDeliverySuspended 
-                  ? 'bg-red-50 text-red-600 hover:bg-red-100 ring-1 ring-red-100' 
-                  : 'bg-green-50 text-green-600 hover:bg-green-100 ring-1 ring-green-100'
-              }`}
+              className={`px-4 py-1.5 rounded-lg text-xs font-bold uppercase tracking-wider transition-all shadow-sm ${!agentDetail?.agent?.isDeliverySuspended
+                ? 'bg-red-50 text-red-600 hover:bg-red-100 ring-1 ring-red-100'
+                : 'bg-green-50 text-green-600 hover:bg-green-100 ring-1 ring-green-100'
+                }`}
             >
               {agentDetail?.agent?.isDeliverySuspended ? 'Activate Access' : 'Suspend Access'}
             </button>
@@ -796,15 +790,15 @@ export default function DeliveryAgents() {
                 </Section>
 
                 <Section label="Operations">
-                   <div className="flex flex-wrap gap-2">
-                     <span className="px-3 py-1.5 bg-blue-50 text-blue-700 rounded-full text-xs font-bold ring-1 ring-blue-100">
-                       Max Distance: {agentDetail?.agent?.deliveryProfile?.maxDeliveryDistance || '10'} km
-                     </span>
-                     <span className="px-3 py-1.5 bg-green-50 text-green-700 rounded-full text-xs font-bold ring-1 ring-green-100">
-                       Rating: ⭐ {agentDetail?.agent?.deliveryProfile?.rating?.toFixed(1) || '5.0'}
-                     </span>
-                   </div>
-                   <div className="mt-2 text-xs text-gray-400 italic">Preferred Zones: {agentDetail?.agent?.deliveryProfile?.preferredZones || 'Anywhere'}</div>
+                  <div className="flex flex-wrap gap-2">
+                    <span className="px-3 py-1.5 bg-blue-50 text-blue-700 rounded-full text-xs font-bold ring-1 ring-blue-100">
+                      Max Distance: {agentDetail?.agent?.deliveryProfile?.maxDeliveryDistance || '10'} km
+                    </span>
+                    <span className="px-3 py-1.5 bg-green-50 text-green-700 rounded-full text-xs font-bold ring-1 ring-green-100">
+                      Rating: ⭐ {agentDetail?.agent?.deliveryProfile?.rating?.toFixed(1) || '5.0'}
+                    </span>
+                  </div>
+                  <div className="mt-2 text-xs text-gray-400 italic">Preferred Zones: {agentDetail?.agent?.deliveryProfile?.preferredZones || 'Anywhere'}</div>
                 </Section>
               </div>
             )}
@@ -815,7 +809,7 @@ export default function DeliveryAgents() {
                   <h4 className="text-xs font-bold text-gray-400 uppercase tracking-widest">Recent Delivery Tasks</h4>
                   <span className="px-2 py-0.5 bg-gray-100 rounded text-[10px] font-bold text-gray-500">{historyTotal} Total</span>
                 </div>
-                
+
                 {historyLoading ? (
                   <div className="py-10 text-center text-gray-400 animate-pulse">Fetching history...</div>
                 ) : agentHistory.length > 0 ? (
@@ -836,10 +830,9 @@ export default function DeliveryAgents() {
                         </div>
                         <div className="text-right">
                           <div className="font-extrabold text-green-600 text-sm">KES {task.agentEarnings?.toLocaleString()}</div>
-                          <span className={`text-[10px] font-black uppercase px-2 py-0.5 rounded-full ${
-                            task.status === 'completed' ? 'bg-green-500 text-white' : 
+                          <span className={`text-[10px] font-black uppercase px-2 py-0.5 rounded-full ${task.status === 'completed' ? 'bg-green-500 text-white' :
                             task.status === 'failed' ? 'bg-red-500 text-white' : 'bg-amber-500 text-white'
-                          }`}>
+                            }`}>
                             {task.status}
                           </span>
                         </div>
@@ -859,22 +852,22 @@ export default function DeliveryAgents() {
                 )}
 
                 {historyTotal > agentHistory.length && (
-                   <div className="flex gap-2 pt-4 justify-center">
-                      <button 
-                        disabled={historyPage <= 1}
-                        onClick={() => loadAgentHistory(selectedAgentId, historyPage - 1)}
-                        className="p-2 border rounded hover:bg-gray-50 disabled:opacity-30"
-                      >
-                         Prev
-                      </button>
-                      <button 
-                         disabled={historyPage * 10 >= historyTotal}
-                         onClick={() => loadAgentHistory(selectedAgentId, historyPage + 1)}
-                         className="p-2 border rounded hover:bg-gray-50 disabled:opacity-30"
-                      >
-                         Next
-                      </button>
-                   </div>
+                  <div className="flex gap-2 pt-4 justify-center">
+                    <button
+                      disabled={historyPage <= 1}
+                      onClick={() => loadAgentHistory(selectedAgentId, historyPage - 1)}
+                      className="p-2 border rounded hover:bg-gray-50 disabled:opacity-30"
+                    >
+                      Prev
+                    </button>
+                    <button
+                      disabled={historyPage * 10 >= historyTotal}
+                      onClick={() => loadAgentHistory(selectedAgentId, historyPage + 1)}
+                      className="p-2 border rounded hover:bg-gray-50 disabled:opacity-30"
+                    >
+                      Next
+                    </button>
+                  </div>
                 )}
               </div>
             )}
@@ -917,11 +910,40 @@ export default function DeliveryAgents() {
         </div>
       </div>
 
-      <AdminPasswordDialog 
+      <AdminPasswordDialog
         isOpen={false} // Managed by higher level if needed, but here we can keep it for manual overrides
-        onClose={() => {}}
-        onConfirm={() => {}}
+        onClose={() => { }}
+        onConfirm={() => { }}
         title="Admin Authorization"
+      />
+
+      {/* Delivery Agent Action Dialog */}
+      <UserActionDialog
+        isOpen={showActionDialog}
+        onClose={() => {
+          setShowActionDialog(false);
+          setActionDialogAgent(null);
+        }}
+        user={actionDialogAgent}
+        roleType="delivery_agent"
+        actions={{
+          onView: actionDialogAgent ? () => {
+            setShowActionDialog(false);
+            openAgent(actionDialogAgent.id);
+          } : null,
+          onImpersonate: actionDialogAgent ? () => {
+            setShowActionDialog(false);
+            handleImpersonate(actionDialogAgent.id);
+          } : null,
+          onSuspend: actionDialogAgent && !actionDialogAgent.isDeliverySuspended ? () => {
+            setShowActionDialog(false);
+            toggleStatus(actionDialogAgent.id, false);
+          } : null,
+          onReactivate: actionDialogAgent && actionDialogAgent.isDeliverySuspended ? () => {
+            setShowActionDialog(false);
+            toggleStatus(actionDialogAgent.id, true);
+          } : null,
+        }}
       />
     </div>
   );
@@ -935,7 +957,7 @@ function StatCard({ icon, label, value, color }) {
     amber: 'bg-amber-600 text-amber-100 shadow-amber-200',
     purple: 'bg-indigo-600 text-indigo-100 shadow-indigo-200'
   };
-  
+
   return (
     <div className={`p-5 rounded-2xl shadow-lg ${colors[color]} relative overflow-hidden group`}>
       <div className="absolute -right-2 -top-2 opacity-10 scale-150 rotate-12 group-hover:scale-125 transition-transform duration-500">
@@ -960,7 +982,7 @@ function StatMini({ label, value, sub, color = 'blue', trend }) {
     green: 'text-emerald-600 border-emerald-50 bg-emerald-50/20',
     red: 'text-red-600 border-red-50 bg-red-50/20'
   };
-  
+
   return (
     <div className={`p-4 rounded-2xl border ${colors[color]} flex flex-col justify-between`}>
       <div className="flex justify-between items-start">
@@ -1020,7 +1042,7 @@ function AgentVehicleIcon({ type, color }) {
     van: <Truck />,
     truck: <Truck />
   };
-  
+
   const colors = {
     blue: 'bg-blue-50 text-blue-600 ring-blue-100',
     gray: 'bg-gray-100 text-gray-400 ring-gray-100'
@@ -1036,7 +1058,7 @@ function AgentVehicleIcon({ type, color }) {
 function TabHeader({ id, icon, label, active, onClick }) {
   const isActive = active === id;
   return (
-    <button 
+    <button
       onClick={() => onClick(id)}
       className={`pb-3 flex items-center gap-2 transition-all relative ${isActive ? 'text-blue-600' : 'hover:text-gray-600'}`}
     >
