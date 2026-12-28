@@ -369,6 +369,14 @@ exports.getAllFastFoods = async (req, res) => {
             // Add open status
             plain.isOpen = isFastFoodOpen(plain);
 
+            // Calculate correct delivery fee based on preparation type
+            // This ensures the API returns the proper fee (prepareOnOrder or readyToOrder)
+            // instead of the legacy deliveryFee field
+            const { calculateFastFoodDeliveryFee } = require('../../../utils/fastfoodWorkerNotifier');
+            plain.calculatedDeliveryFee = calculateFastFoodDeliveryFee(plain, {
+                defaultDeliveryFee: 50 // Platform default fallback
+            });
+
             return plain;
         });
 
@@ -481,6 +489,14 @@ exports.getFastFoodById = async (req, res) => {
                 plainFastFood.deliveryFeeType = vendorFee === 0 ? 'free' : 'flat';
             }
         }
+
+        // Calculate correct delivery fee based on preparation type
+        // This ensures the API returns the proper fee (prepareOnOrder or readyToOrder)
+        // instead of the legacy deliveryFee field
+        const { calculateFastFoodDeliveryFee } = require('../../../utils/fastfoodWorkerNotifier');
+        plainFastFood.calculatedDeliveryFee = calculateFastFoodDeliveryFee(plainFastFood, {
+            defaultDeliveryFee: 50 // Platform default fallback
+        });
 
         res.status(200).json({ success: true, data: plainFastFood });
     } catch (error) {
@@ -1545,9 +1561,18 @@ exports.getVendorFastFoods = async (req, res) => {
 
         console.log(`✅ [getVendorFastFoods] DB Query Success: Found ${rows.length} of ${count} items`);
 
+        // Calculate correct delivery fee for each item based on preparation type
+        const { calculateFastFoodDeliveryFee } = require('../../../utils/fastfoodWorkerNotifier');
+        const enhancedRows = rows.map(item => ({
+            ...item,
+            calculatedDeliveryFee: calculateFastFoodDeliveryFee(item, {
+                defaultDeliveryFee: 50 // Platform default fallback
+            })
+        }));
+
         res.status(200).json({
             success: true,
-            data: rows,
+            data: enhancedRows,
             meta: {
                 total: count,
                 page,
