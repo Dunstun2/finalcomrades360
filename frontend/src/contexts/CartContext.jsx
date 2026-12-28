@@ -9,6 +9,8 @@ import {
   getVariantId as unifiedGetVariantId,
   getVariantLabel as unifiedGetVariantLabel
 } from '@/utils/variantUtils';
+import { getFastFoodDeliveryFee } from '@/utils/fastFoodDeliveryFee';
+import { calculateFastFoodSellerIncrementalFee } from '@/utils/deliveryFeeHelpers';
 
 const CartContext = createContext({
   count: 0,
@@ -77,16 +79,44 @@ export function CartProvider({ children }) {
 
   const calculateSummary = useCallback((items) => {
     const subtotal = items.reduce((sum, item) => sum + (item.total || 0), 0);
-    let deliveryFee = items.reduce((sum, item) => {
-      let unitFee = 0;
-      const productData = item.fastFood || item.service || item.product || {};
-      unitFee = parseFloat(productData.deliveryFee || 0);
-      return sum + (unitFee * (item.quantity || 0));
-    }, 0);
+    const systemRouteFee = routeFees?.seller_to_customer?.fee !== undefined
+      ? parseFloat(routeFees.seller_to_customer.fee)
+      : null;
 
-    // Fallback to platform route fee if no items have a delivery fee
-    if (deliveryFee === 0 && items.length > 0 && routeFees?.seller_to_customer?.fee !== undefined) {
-      deliveryFee = parseFloat(routeFees.seller_to_customer.fee);
+    const fastFoodSellerQuantities = new Map();
+    const fastFoodSellerBaseFees = new Map();
+
+    items
+      .filter((item) => item.itemType === 'fastfood')
+      .forEach((item) => {
+        const ff = item.fastFood || {};
+        const sellerKey = `fastfood:${ff.vendor || ff.vendorId || ff.sellerId || ff.userId || item.fastFoodId || item.id}`;
+        fastFoodSellerQuantities.set(sellerKey, (fastFoodSellerQuantities.get(sellerKey) || 0) + Number(item.quantity || 0));
+        const modeFee = getFastFoodDeliveryFee(ff, item.preparationChoice, systemRouteFee);
+        if (!fastFoodSellerBaseFees.has(sellerKey)) {
+          fastFoodSellerBaseFees.set(sellerKey, modeFee);
+        } else {
+          fastFoodSellerBaseFees.set(sellerKey, Math.max(fastFoodSellerBaseFees.get(sellerKey), modeFee));
+        }
+      });
+
+    let deliveryFee = 0;
+    fastFoodSellerQuantities.forEach((qty, sellerKey) => {
+      deliveryFee += calculateFastFoodSellerIncrementalFee(fastFoodSellerBaseFees.get(sellerKey) || 0, qty);
+    });
+
+    deliveryFee += items
+      .filter((item) => item.itemType !== 'fastfood')
+      .reduce((sum, item) => {
+        const productData = item.service || item.product || {};
+        const unitFee = parseFloat(productData.deliveryFee || 0);
+        return sum + (unitFee * (item.quantity || 0));
+      }, 0);
+
+    // Fallback to platform route fee only for non-fastfood carts with no item fees
+    const hasFastFood = items.some((item) => item.itemType === 'fastfood');
+    if (!hasFastFood && deliveryFee === 0 && items.length > 0 && systemRouteFee !== null) {
+      deliveryFee = systemRouteFee;
     }
 
     const totalCommission = items.reduce((sum, item) => {
@@ -294,13 +324,18 @@ export function CartProvider({ children }) {
                 const dbItem = resp?.data?.data || resp?.data;
                 if (dbItem) {
                   let unitPrice = Number(dbItem.discountPrice || dbItem.displayPrice || dbItem.basePrice || dbItem.price || item.price || 0);
-                  const unitDeliveryFee = Number(dbItem.deliveryFee || 0);
+                  const systemRouteFee = routeFees?.seller_to_customer?.fee !== undefined
+                    ? parseFloat(routeFees.seller_to_customer.fee)
+                    : null;
+                  const resolvedDeliveryFee = item.itemType === 'fastfood'
+                    ? getFastFoodDeliveryFee(dbItem, item.preparationChoice, systemRouteFee)
+                    : Number(dbItem.deliveryFee || 0) * item.quantity;
                   const unitCommission = dbItem.marketingEnabled ? Number(dbItem.marketingCommission || 0) : 0;
                   return {
                     ...item,
                     price: unitPrice,
                     total: unitPrice * item.quantity,
-                    deliveryFee: unitDeliveryFee * item.quantity,
+                    deliveryFee: resolvedDeliveryFee,
                     itemCommission: unitCommission * item.quantity,
                     product: item.itemType === 'product' ? dbItem : item.product,
                     fastFood: item.itemType === 'fastfood' ? dbItem : item.fastFood,
@@ -398,6 +433,14 @@ export function CartProvider({ children }) {
       unitPrice = Number(selectedVariant.discountPrice || selectedVariant.displayPrice || selectedVariant.basePrice || unitPrice);
     }
 
+    const systemRouteFee = routeFees?.seller_to_customer?.fee !== undefined
+      ? parseFloat(routeFees.seller_to_customer.fee)
+      : null;
+    const preparationChoice = options.preparationChoice || null;
+    const optimisticDeliveryFee = itemType === 'fastfood'
+      ? getFastFoodDeliveryFee(productData, preparationChoice, systemRouteFee)
+      : Number(productData.deliveryFee || 0) * quantity;
+
     const optimisticItem = {
       id: `temp-${itemType}-${productId}-${Date.now()}`,
       productId: itemType === 'product' ? productIdNum : null,
@@ -406,12 +449,13 @@ export function CartProvider({ children }) {
       quantity,
       price: unitPrice,
       total: unitPrice * quantity,
-      deliveryFee: Number(productData.deliveryFee || 0) * quantity,
+      deliveryFee: optimisticDeliveryFee,
       itemCommission: (productData.marketingEnabled ? Number(productData.marketingCommission || 0) : 0) * quantity,
       itemType,
       variantId,
       comboId,
       batchId,
+      preparationChoice,
       product: itemType === 'product' ? productData : null,
       fastFood: itemType === 'fastfood' ? productData : null,
       service: itemType === 'service' ? productData : null
@@ -470,8 +514,10 @@ export function CartProvider({ children }) {
     try {
       if (localStorage.getItem('token')) {
         const payload = { quantity, type: itemType, cartType, variantId, comboId, batchId };
-        if (itemType === 'fastfood') payload.fastFoodId = productIdNum;
-        else if (itemType === 'service') payload.serviceId = productIdNum;
+        if (itemType === 'fastfood') {
+          payload.fastFoodId = productIdNum;
+          if (options.preparationChoice) payload.preparationChoice = options.preparationChoice;
+        } else if (itemType === 'service') payload.serviceId = productIdNum;
         else payload.productId = productIdNum;
 
         const response = await api.post('/cart', payload);
@@ -844,8 +890,13 @@ export function CartProvider({ children }) {
         if (isMatch) {
           const unitPrice = Number(item.price || 0);
           const productData = item.fastFood || item.service || item.product || {};
-          const unitFee = Number(productData.deliveryFee || 0);
-          return { ...item, quantity, total: unitPrice * quantity, deliveryFee: unitFee * quantity };
+          const systemRouteFee = routeFees?.seller_to_customer?.fee !== undefined
+            ? parseFloat(routeFees.seller_to_customer.fee)
+            : null;
+          const nextDeliveryFee = type === 'fastfood'
+            ? getFastFoodDeliveryFee(productData, item.preparationChoice, systemRouteFee)
+            : Number(productData.deliveryFee || 0) * quantity;
+          return { ...item, quantity, total: unitPrice * quantity, deliveryFee: nextDeliveryFee };
         }
         return item;
       });

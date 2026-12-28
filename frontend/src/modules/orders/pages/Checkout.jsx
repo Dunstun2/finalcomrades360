@@ -17,6 +17,7 @@ import PhoneVerification from '@/modules/auth/components/PhoneVerification';
 import MpesaManualInstructions from '@/shared/components/MpesaManualInstructions';
 import { getSocket } from '@/shared/services/socket';
 import { calculateFastFoodSellerIncrementalFee } from '@/utils/deliveryFeeHelpers';
+import { getFastFoodDeliveryFee } from '@/utils/fastFoodDeliveryFee';
 import { useAlert } from '@/hooks/useAlert';
 import AlertDialog from '@/shared/components/AlertDialog';
 import paymentMethodApi from '@/shared/services/paymentMethodApi';
@@ -25,12 +26,11 @@ const getFastFoodSellerKey = (item) => {
   return fastFood.vendor || fastFood.vendorId || fastFood.sellerId || fastFood.userId || item.fastFoodId || item.id;
 };
 
-const getFastFoodBaseDeliveryFee = (item) => {
-  const vendorFee = item?.fastFood?.vendorDetail?.fastFoodDeliveryFee;
-  if (vendorFee !== null && vendorFee !== undefined) {
-    return Number(vendorFee);
+const getFastFoodBaseDeliveryFee = (item, systemRouteFee = null) => {
+  if (item?.fastFood) {
+    return getFastFoodDeliveryFee(item.fastFood, item.preparationChoice, systemRouteFee);
   }
-  return Number(item?.deliveryFee ?? item?.fastFood?.deliveryFee ?? 0);
+  return Number(item?.deliveryFee ?? 0);
 };
 
 const buildFastFoodSellerQuantityMap = (items = []) => {
@@ -52,16 +52,22 @@ const calculateFastFoodPickupPointTotal = (items = [], baseFee = 0) => {
   return baseFee + (baseFee * 0.55 * Math.max(0, x - 1));
 };
 
-const calculateFastFoodHomeDeliveryTotal = (items = []) => {
+const calculateFastFoodHomeDeliveryTotal = (items = [], routeFees = null) => {
   const sellerQuantities = buildFastFoodSellerQuantityMap(items);
   const sellerFees = new Map();
+  const systemRouteFee = routeFees?.seller_to_customer?.fee !== undefined
+    ? parseFloat(routeFees.seller_to_customer.fee)
+    : null;
 
   items
     .filter((item) => item.itemType === 'fastfood')
     .forEach((item) => {
       const sellerKey = `fastfood:${getFastFoodSellerKey(item)}`;
+      const modeFee = getFastFoodBaseDeliveryFee(item, systemRouteFee);
       if (!sellerFees.has(sellerKey)) {
-        sellerFees.set(sellerKey, getFastFoodBaseDeliveryFee(item));
+        sellerFees.set(sellerKey, modeFee);
+      } else {
+        sellerFees.set(sellerKey, Math.max(sellerFees.get(sellerKey), modeFee));
       }
     });
 
@@ -76,7 +82,7 @@ const calculateFastFoodHomeDeliveryTotal = (items = []) => {
 const calculateGroupedDeliveryFee = (items = [], routeFees = null) => {
   const hasFastFood = items.some((item) => item.itemType === 'fastfood');
   if (hasFastFood) {
-    return calculateFastFoodHomeDeliveryTotal(items);
+    return calculateFastFoodHomeDeliveryTotal(items, routeFees);
   }
 
   const baseTotal = items.reduce((sum, item) => {
@@ -1422,7 +1428,13 @@ function Checkout() {
                   itemDeliveryFee = 0;
                 } else {
                   const sellerItemCount = fastFoodSellerQuantities.get(sellerKey) || 0;
-                  itemDeliveryFee = calculateFastFoodSellerIncrementalFee(getFastFoodBaseDeliveryFee(item), sellerItemCount);
+                  const systemRouteFee = routeFees?.seller_to_customer?.fee !== undefined
+                    ? parseFloat(routeFees.seller_to_customer.fee)
+                    : null;
+                  const sellerBaseFee = scopedItems
+                    .filter((sItem) => `fastfood:${getFastFoodSellerKey(sItem)}` === sellerKey)
+                    .reduce((maxFee, sItem) => Math.max(maxFee, getFastFoodBaseDeliveryFee(sItem, systemRouteFee)), 0);
+                  itemDeliveryFee = calculateFastFoodSellerIncrementalFee(sellerBaseFee, sellerItemCount);
                 }
                 chargedFastFoodSellers.add(sellerKey);
               } else {
@@ -1445,7 +1457,8 @@ function Checkout() {
               deliveryFee: itemDeliveryFee, // Pass item-level fee to backend
               batchId: (isFastFoodScope && batchSystemEnabled) ? (selectedOrderBatchId ? Number(selectedOrderBatchId) : null) : (item.batchId || null),
               variantId: item.variantId || item.variant_id || null,
-              comboId: item.comboId || item.combo_id || null
+              comboId: item.comboId || item.combo_id || null,
+              preparationChoice: item.preparationChoice || null
             };
             console.log(`🛒 [Checkout Debug] Mapping Item ${idx}:`, mappedItem);
             return mappedItem;

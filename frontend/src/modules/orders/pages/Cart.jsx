@@ -8,6 +8,7 @@ import LoadingSpinner from '@/shared/components/LoadingSpinner';
 import { resolveImageUrl } from '@/utils/imageUtils';
 import { useToast } from '@/shared/components/use-toast';
 import { isFastFoodOpen } from '@/utils/availabilityUtils';
+import { getFastFoodDeliveryFee } from '@/utils/fastFoodDeliveryFee';
 
 import { formatPrice } from '@/utils/currency';
 import { findVariant, getVariantLabel, isSku } from '@/utils/variantUtils';
@@ -49,12 +50,13 @@ const calculateGroupedDeliveryFee = (items = []) => {
     .filter((item) => item.itemType === 'fastfood')
     .forEach((item) => {
       const sellerKey = `fastfood:${getFastFoodSellerKey(item)}`;
+      const resolvedFee = item.fastFood
+        ? getFastFoodDeliveryFee(item.fastFood, item.preparationChoice)
+        : Number(item.deliveryFee ?? 0);
       if (!sellerFees.has(sellerKey)) {
-        const vendorFee = item.fastFood?.vendorDetail?.fastFoodDeliveryFee;
-        const resolvedFee = vendorFee !== null && vendorFee !== undefined
-          ? Number(vendorFee)
-          : Number(item.fastFood?.deliveryFee ?? item.deliveryFee ?? 0);
         sellerFees.set(sellerKey, resolvedFee);
+      } else {
+        sellerFees.set(sellerKey, Math.max(sellerFees.get(sellerKey), resolvedFee));
       }
     });
 

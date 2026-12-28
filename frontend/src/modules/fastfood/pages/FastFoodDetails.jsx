@@ -708,6 +708,7 @@ const FastFoodDetails = () => {
         type: 'fastfood',
         product: item,
         batchId: null,
+        preparationChoice,
         variantId,
         selectedVariant: {
           id: variantId,
@@ -750,6 +751,7 @@ const FastFoodDetails = () => {
         type: 'fastfood',
         product: item,
         batchId: null,
+        preparationChoice,
         comboId,
         selectedCombo: {
           id: comboId,
