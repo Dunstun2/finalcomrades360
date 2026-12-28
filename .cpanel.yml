@@ -5,8 +5,9 @@ deployment:
     - /bin/mkdir -p /home/vdranjxy/public_html
     - /bin/mkdir -p /home/vdranjxy/comrades-master
 
-    # Log start
+    # Log start with commit hash
     - echo "=== Deployment started at $(date) ===" >> /home/vdranjxy/logs/git-deploy.log
+    - echo "Deploying commit: $(git rev-parse --short HEAD)" >> /home/vdranjxy/logs/git-deploy.log
 
     # 1. Sync Frontend to public_html
     - /bin/cp -rf frontend/dist/* /home/vdranjxy/public_html/ >> /home/vdranjxy/logs/git-deploy.log 2>&1
