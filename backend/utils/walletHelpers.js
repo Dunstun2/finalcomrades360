@@ -315,6 +315,18 @@ const transferEarningsToCustomerWallet = async (userId, sourceRole, amount, note
 
         const roleLabel = sourceRole.replace('_', ' ').replace(/\b\w/g, c => c.toUpperCase());
 
+        // Get wallet with lock
+        const wallet = await Wallet.findOne({
+            where: { userId },
+            transaction: t,
+            lock: t.LOCK.UPDATE
+        });
+
+        if (!wallet) {
+            await t.rollback();
+            throw new Error('Wallet not found');
+        }
+
         // 1. Debit from source role
         await Transaction.create({
             userId,
@@ -337,13 +349,20 @@ const transferEarningsToCustomerWallet = async (userId, sourceRole, amount, note
             walletType: 'customer'
         }, { transaction: t });
 
+        // 3. CRITICAL: Update the actual Wallet balance field
+        await wallet.increment({ balance: transferAmount }, { transaction: t });
+        await wallet.reload({ transaction: t });
+
+        console.log(`💰 [Helper Transfer] User ${userId}: Transferred KES ${transferAmount} from ${sourceRole} to customer wallet. New balance: KES ${wallet.balance}`);
+
         await t.commit();
 
         return {
             success: true,
             message: `Successfully transferred KES ${transferAmount} from ${roleLabel} earnings to your Customer Wallet.`,
             transferredAmount: transferAmount,
-            sourceRole
+            sourceRole,
+            newBalance: wallet.balance
         };
     } catch (err) {
         if (!t.finished) await t.rollback();
