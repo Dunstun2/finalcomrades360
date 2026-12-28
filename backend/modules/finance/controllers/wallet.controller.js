@@ -222,8 +222,9 @@ const getWallet = async (req, res) => {
     }
 
     res.json({
-      balance: roleData.totalSpendableBalance, // Total spendable balance
+      balance: customerSummary.withdrawable, // Isolated Customer Shopping Wallet Spendable Balance
       customerBalance: customerSummary.withdrawable,
+      totalAccountBalance: roleData.totalSpendableBalance,
       pendingBalance: customerSummary.pending,
       successBalance: customerSummary.success,
       totalGeneratedEarnings,
@@ -353,11 +354,6 @@ const withdraw = async (req, res) => {
       wallet = await Wallet.create({ userId, balance: 0, pendingBalance: 0, successBalance: 0 }, { transaction: t });
     }
 
-    if (wallet.balance < amount) {
-      await t.rollback();
-      return res.status(400).json({ error: "Insufficient balance" });
-    }
-
     // 2. Load Finance Settings
     let financeSettings = {};
     try {
@@ -408,16 +404,14 @@ const withdraw = async (req, res) => {
       metaLabels.nameKey = 'providerName';
     }
 
-    // Role-isolated balance check to avoid draining other roles' funds
-    if (walletType !== 'customer') {
-      const roleData = await getUserRoleBalances(userId, t);
-      const roleAvail = roleData.roles[walletType]?.withdrawable || 0;
-      if (roleAvail < amount) {
-        await t.rollback();
-        return res.status(400).json({
-          error: `Insufficient withdrawable earnings for ${userRole.replace('_', ' ')}. Available: KES ${roleAvail}`
-        });
-      }
+    // Role-isolated balance check to avoid draining other roles' funds (applies to customer too)
+    const roleData = await getUserRoleBalances(userId, t);
+    const roleAvail = roleData.roles[walletType]?.withdrawable || 0;
+    if (roleAvail < amount) {
+      await t.rollback();
+      return res.status(400).json({
+        error: `Insufficient withdrawable balance for ${userRole.replace('_', ' ')}. Available: KES ${roleAvail}`
+      });
     }
 
     // 5.8 Handle Instant Transfer to Customer Wallet (0 fee, instant confirmation)
@@ -447,18 +441,24 @@ const withdraw = async (req, res) => {
         walletType: 'customer'
       }, { transaction: t });
 
-      // 3. CRITICAL: Update the actual Wallet balance
-      await wallet.increment({ balance: amount }, { transaction: t });
+      // 3. Recompute updated customer spendable balance without double-counting Wallet.balance
+      const customerBefore = Number(roleData.roles?.customer?.withdrawable || 0);
+      const newCustomerBalance = Number((customerBefore + Number(amount)).toFixed(2));
+      const currentTotalBalance = Number(wallet.balance || 0);
+      if (currentTotalBalance < newCustomerBalance) {
+        await wallet.update({ balance: newCustomerBalance }, { transaction: t });
+      }
       await wallet.reload({ transaction: t });
 
-      console.log(`💰 [Wallet Transfer] User ${userId}: Transferred KES ${amount} from ${walletType} to customer wallet. New balance: KES ${wallet.balance}`);
+      console.log(`💰 [Wallet Transfer] User ${userId}: Transferred KES ${amount} from ${walletType} to customer wallet. Customer balance: KES ${newCustomerBalance} (Account total: KES ${wallet.balance})`);
 
       await t.commit();
 
       return res.json({
         success: true,
         message: `Successfully transferred KES ${amount} from ${roleNameFormatted} earnings to your Customer Shopping Wallet!`,
-        balance: wallet.balance,
+        balance: newCustomerBalance,
+        totalAccountBalance: wallet.balance,
         fee: 0,
         netAmount: amount,
         transactionId: tx.id
@@ -497,8 +497,9 @@ const withdraw = async (req, res) => {
       ...(paymentMeta || {})
     };
 
-    // 7. Execute Withdrawal
-    await wallet.decrement({ balance: amount }, { transaction: t });
+    // 7. Execute Withdrawal (keep aggregate Wallet.balance safely clamped; roleAvail governs per-role limit)
+    const nextAggregateBalance = Math.max(0, Number((Number(wallet.balance || 0) - Number(amount)).toFixed(2)));
+    await wallet.update({ balance: nextAggregateBalance }, { transaction: t });
 
     const tx = await Transaction.create({
       userId,
@@ -536,7 +537,8 @@ const withdraw = async (req, res) => {
     res.json({
       success: true,
       message: "Withdrawal request submitted successfully",
-      balance: wallet.balance - amount,
+      balance: Math.max(0, Number((roleAvail - Number(amount)).toFixed(2))),
+      totalAccountBalance: nextAggregateBalance,
       fee,
       netAmount,
       transactionId: tx.id

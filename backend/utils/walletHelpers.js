@@ -262,7 +262,7 @@ const getUserRoleBalances = async (userId, transaction = null) => {
         const amt = Number(tx.amount) || 0;
         if (tx.type === 'credit') {
             if (tx.status === 'completed') summary[roleKey].credited += amt;
-            else if (tx.status === 'pending') summary[roleKey].pending += amt;
+            else if (tx.status === 'pending' || tx.status === 'pending_deposit') summary[roleKey].pending += amt;
             else if (tx.status === 'success') summary[roleKey].success += amt;
         } else if (tx.type === 'debit') {
             if (tx.status === 'completed' || tx.status === 'pending') {
@@ -349,11 +349,17 @@ const transferEarningsToCustomerWallet = async (userId, sourceRole, amount, note
             walletType: 'customer'
         }, { transaction: t });
 
-        // 3. CRITICAL: Update the actual Wallet balance field
-        await wallet.increment({ balance: transferAmount }, { transaction: t });
+        // 3. Recompute updated customer spendable balance without double-counting Wallet.balance
+        // (Earner payouts already incremented Wallet.balance when cleared via moveToPaid.)
+        const customerBefore = Number(roleData.roles?.customer?.withdrawable || 0);
+        const newCustomerBalance = Number((customerBefore + transferAmount).toFixed(2));
+        const currentTotalBalance = Number(wallet.balance || 0);
+        if (currentTotalBalance < newCustomerBalance) {
+            await wallet.update({ balance: newCustomerBalance }, { transaction: t });
+        }
         await wallet.reload({ transaction: t });
 
-        console.log(`💰 [Helper Transfer] User ${userId}: Transferred KES ${transferAmount} from ${sourceRole} to customer wallet. New balance: KES ${wallet.balance}`);
+        console.log(`💰 [Helper Transfer] User ${userId}: Transferred KES ${transferAmount} from ${sourceRole} to customer wallet. Customer balance: KES ${newCustomerBalance} (Account total: KES ${wallet.balance})`);
 
         await t.commit();
 
@@ -362,7 +368,8 @@ const transferEarningsToCustomerWallet = async (userId, sourceRole, amount, note
             message: `Successfully transferred KES ${transferAmount} from ${roleLabel} earnings to your Customer Wallet.`,
             transferredAmount: transferAmount,
             sourceRole,
-            newBalance: wallet.balance
+            newBalance: newCustomerBalance,
+            totalAccountBalance: wallet.balance
         };
     } catch (err) {
         if (!t.finished) await t.rollback();
