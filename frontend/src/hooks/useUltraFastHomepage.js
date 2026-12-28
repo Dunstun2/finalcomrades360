@@ -97,7 +97,7 @@ export const useUltraFastHomepage = () => {
       // Fallback to regular endpoint
       try {
         console.log('[UltraFastHomepage] Using regular products endpoint');
-        let url = `/products?page=${currentPage}&limit=20`;
+        let url = `/products?page=${currentPage}&limit=20&view=public&lite=true`;
         
         if (selectedSubcategory?.id) {
           url += `&subcategoryId=${selectedSubcategory.id}`;

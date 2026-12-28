@@ -9,11 +9,13 @@ const DeleteConfirmationModal = ({ isOpen, onClose, product, onConfirm }) => {
     const [password, setPassword] = useState('')
     const [showPassword, setShowPassword] = useState(false)
     const [loading, setLoading] = useState(false)
+    const [errorMessage, setErrorMessage] = useState('')
 
     const resetModal = () => {
         setStep(1)
         setReason('')
         setPassword('')
+        setErrorMessage('')
         setLoading(false)
     }
 
@@ -23,6 +25,7 @@ const DeleteConfirmationModal = ({ isOpen, onClose, product, onConfirm }) => {
     }
 
     const handleNext = () => {
+        setErrorMessage('')
         if (step === 1) {
             setStep(2)
         } else if (step === 2) {
@@ -34,13 +37,14 @@ const DeleteConfirmationModal = ({ isOpen, onClose, product, onConfirm }) => {
 
     const handleDelete = async () => {
         setLoading(true)
+        setErrorMessage('')
         try {
-            // Pass product details including approval status to handler
-            await onConfirm(product.id, reason, password, product.approved)
+            // Pass product details including approval status & itemType to handler
+            await onConfirm(product.id, reason, password, product.approved, product)
             handleClose()
         } catch (error) {
-            // Error handling is usually done by the parent, but we can show alert here for critical failures if needed
-            // The parent component should handle specific error messages
+            const msg = error?.response?.data?.message || error?.response?.data?.error || error?.message || 'Failed to delete item. Please check your password and try again.'
+            setErrorMessage(msg)
         } finally {
             setLoading(false)
         }
@@ -112,6 +116,12 @@ const DeleteConfirmationModal = ({ isOpen, onClose, product, onConfirm }) => {
                                 {showPassword ? "🙈" : "👁️"}
                             </button>
                         </div>
+
+                        {errorMessage && (
+                            <div className="mb-4 p-2.5 rounded bg-red-50 border border-red-200 text-xs text-red-700 font-medium">
+                                {errorMessage}
+                            </div>
+                        )}
 
                         <div className="flex gap-2 justify-end">
                             <button

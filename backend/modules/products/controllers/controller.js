@@ -617,14 +617,15 @@ const getHomepageProducts = async (req, res) => {
 
     console.log('[getHomepageProducts] Cache miss, fetching from database');
 
-    // Only show approved, visible, non-suspended and active products for homepage
+    // Only show approved, visible, non-suspended, active, non-deleted products for homepage
     const whereClause = {
       approved: true,
       visibilityStatus: 'visible',
       suspended: false,
       isActive: true,
       status: 'active',
-      stock: { [Op.gt]: 0 } // Hide out of stock items
+      stock: { [Op.gt]: 0 }, // Hide out of stock items
+      deletedAt: null
     };
 
     // Limit to 8 products for fast homepage loading
@@ -707,15 +708,21 @@ const getAllProducts = async (req, res) => {
     // For unauthenticated users, show only public approved products
     const userRole = String(req.user?.role || '').toLowerCase().replace(/[^a-z0-9]/g, '');
     const isSuperAdmin = userRole === 'superadmin' || userRole === 'admin';
+    const isAdminEndpoint = String(req.originalUrl || req.path || '').includes('/admin/all') || req.query.view === 'admin';
+    const isAdminView = isSuperAdmin && isAdminEndpoint && req.query.view !== 'public';
 
-    // Performance: Force lite mode for marketing queries to reduce payload size
+    // Performance: Force lite mode for marketing and admin list queries to reduce payload size
     const isMarketingQuery = req.query.marketing === 'true' || req.query.marketing === true;
     const forceLite = isMarketingQuery || req.query.lite === 'true';
+    const hasSearch = Boolean((req.query.search || req.query.q || '').trim());
 
-    // Generate cache key based on query parameters
-    const cacheKey = `products:all:${req.query.page || 1}:${req.query.limit || (isMarketingQuery ? 20 : 8)}:${req.query.marketing || 'false'}:${req.query.categoryId || 'none'}:${req.query.subcategoryId || 'none'}:${isSuperAdmin ? 'admin' : 'public'}`;
+    // Generate cache key based on query parameters (separate admin vs public caches; invalidated by products:*)
+    const cacheScope = isAdminView ? `admin:${req.query.section || 'all'}:${req.query.visibilityStatus || 'all'}:${req.query.suspended || 'all'}` : 'public';
+    const cacheKey = !hasSearch
+      ? `products:all:${req.query.page || 1}:${req.query.limit || (isMarketingQuery ? 20 : 8)}:${req.query.marketing || 'false'}:${req.query.categoryId || 'none'}:${req.query.subcategoryId || 'none'}:${req.query.approved || 'all'}:${req.query.stockStatus || 'all'}:${forceLite ? 'lite' : 'full'}:${cacheScope}`
+      : null;
 
-    if (!isSuperAdmin) {
+    if (cacheKey) {
       const cachedData = await cacheService.get(cacheKey);
       if (cachedData) {
         res.set({
@@ -726,20 +733,41 @@ const getAllProducts = async (req, res) => {
       }
     }
 
-    // For public listing, hide products marked as hidden, suspended, or inactive
-    // Super admin created products are automatically included and visible
-    const whereClause = isSuperAdmin
-      ? {} // Admins see all products (including soft-deleted if needed)
+    // Storefront/public listing ALWAYS hides hidden, suspended, inactive, out-of-stock, and soft-deleted products
+    // even if an admin is logged in while browsing Homepage or Products pages.
+    // Admin management view (/api/products/admin/all) still excludes soft-deleted items by default.
+    const whereClause = isAdminView
+      ? (req.query.includeDeleted === 'true' ? {} : { deletedAt: null })
       : {
         approved: { [Op.or]: [true, 1] },
         visibilityStatus: 'visible',
         suspended: { [Op.or]: [false, 0] },
         isActive: { [Op.or]: [true, 1] },
         status: 'active',
-        stock: { [Op.gt]: 0 } // Hide out of stock items
-        ,
-        deletedAt: null // Exclude soft-deleted products for regular/public users
+        stock: { [Op.gt]: 0 }, // Hide out of stock items
+        deletedAt: null // Exclude soft-deleted products
       };
+
+    if (isAdminView) {
+      if (req.query.visibilityStatus) {
+        whereClause.visibilityStatus = req.query.visibilityStatus;
+      }
+      if (req.query.suspended === 'true') {
+        whereClause.suspended = { [Op.or]: [true, 1] };
+      } else if (req.query.suspended === 'false') {
+        whereClause.suspended = { [Op.or]: [false, 0] };
+      }
+      if (req.query.section === 'hidden') {
+        whereClause.visibilityStatus = 'hidden';
+        whereClause.suspended = { [Op.or]: [false, 0] };
+      } else if (req.query.section === 'suspended') {
+        whereClause.suspended = { [Op.or]: [true, 1] };
+      } else if (req.query.section === 'active') {
+        whereClause.approved = { [Op.or]: [true, 1] };
+        whereClause.visibilityStatus = 'visible';
+        whereClause.suspended = { [Op.or]: [false, 0] };
+      }
+    }
 
     if (isMarketingQuery) {
       whereClause.marketingEnabled = { [Op.or]: [true, 1] };
@@ -846,7 +874,7 @@ const getAllProducts = async (req, res) => {
         'stock', 'status', 'approved', 'reviewStatus', 'categoryId',
         'subcategoryId', 'sellerId', 'createdAt', 'updatedAt', 'isActive', 'visibilityStatus', 'suspended',
         'marketingEnabled', 'marketingCommission', 'marketingCommissionType',
-        'coverImage', 'galleryImages', 'isFlashSale', 'variants', 'tags'
+        'coverImage', 'galleryImages', 'isFlashSale', 'variants'
       ];
     }
 
@@ -922,9 +950,9 @@ const getAllProducts = async (req, res) => {
       }
     };
 
-    // Cache the result for 2 minutes (120 seconds) for public users
-    if (!isSuperAdmin) {
-      await cacheService.set(cacheKey, result, 120);
+    // Cache the result for 120s (public) or 60s (admin list; invalidated on mutations via products:*)
+    if (cacheKey) {
+      await cacheService.set(cacheKey, result, isAdminView ? 60 : 120);
     }
 
     res.set({
@@ -1010,6 +1038,7 @@ const getSuperAdminProducts = async (req, res) => {
           suspended: false,
           isActive: true,
           status: 'active',
+          deletedAt: null,
           stock: { [Op.gt]: 0 }, // Hide out of stock items
           createdAt: {
             [Op.gte]: thirtyDaysAgo
@@ -1060,6 +1089,7 @@ const getSuperAdminProducts = async (req, res) => {
           suspended: false,
           isActive: true,
           status: 'active',
+          deletedAt: null,
           stock: { [Op.gt]: 0 }
         },
         include: [
@@ -2238,16 +2268,17 @@ const deleteProduct = async (req, res) => {
     }
 
     // Verify password if provided (admins) or required (non-privileged)
-    if ((!isPrivileged && !password) || (password)) {
-      // If password provided, OR if required (implied), verify it
-      if (password) {
-        const user = await User.findByPk(userId);
-        if (!user) {
-          return res.status(404).json({ message: 'User not found' });
-        }
+    if (password) {
+      const user = await User.findByPk(userId);
+      if (!user) {
+        return res.status(404).json({ message: 'User not found' });
+      }
 
+      if (user.password || user.dashboardPassword) {
         const bcrypt = require('bcryptjs');
-        const isPasswordValid = await bcrypt.compare(password, user.password);
+        const matchesLogin = user.password ? await bcrypt.compare(password, user.password) : false;
+        const matchesDash = user.dashboardPassword ? await bcrypt.compare(password, user.dashboardPassword) : false;
+        const isPasswordValid = matchesLogin || matchesDash;
         console.log('Password verification result:', isPasswordValid);
         if (!isPasswordValid) {
           console.log(`Password verification failed for user ${userId} (${user.email})`);
@@ -2259,7 +2290,7 @@ const deleteProduct = async (req, res) => {
     // Soft delete the original product to preserve related records during the recycle bin period
     await product.update({
       deletedAt: new Date(),
-      deletionReason: req.body.deletionReason || 'Deleted by user',
+      deletionReason: req.body.reason || req.body.deletionReason || 'Deleted by user',
       status: 'archived',
       visibilityStatus: 'hidden',
       isActive: false

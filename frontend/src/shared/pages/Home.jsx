@@ -275,7 +275,7 @@ function Home({ isMarketingMode: propMarketingMode }) {
 
       const url = isUltraFast
         ? `ultra-fast/homepage?limit=${limit}${isMarketingMode ? '&marketing=true' : ''}`
-        : `?limit=${limit}&page=${page}${sectionId !== 'all' ? `&categoryId=${sectionId}` : ''}${marketingParam}`;
+        : `?limit=${limit}&page=${page}&view=public&lite=true${sectionId !== 'all' ? `&categoryId=${sectionId}` : ''}${marketingParam}`;
 
       const response = await client.get(url, { timeout: 5000 });
 

@@ -39,7 +39,7 @@ router.get('/', optionalAuth, async (req, res) => {
     // Check if user is admin/superadmin to allow viewing all statuses
     // Note: authenticateToken middleware is NOT on this route, so we check req.user if it exists
     const userRole = String(req.user?.role || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-    const isAdmin = req.user && (userRole === 'admin' || userRole === 'superadmin');
+    const isAdmin = req.user && (userRole === 'admin' || userRole === 'superadmin') && req.query.view !== 'public';
     const isMarketing = req.query.marketing === 'true';
 
     if (isAdmin) {
@@ -833,7 +833,25 @@ router.delete('/:id', authenticateToken, async (req, res) => {
       return res.status(403).json({ error: 'Not authorized to delete this service' });
     }
 
+    // Clean up dependent records before deletion to avoid FK constraint errors
+    try {
+      const db = require('../../../database/models.registry');
+      if (db.CartItem) await db.CartItem.destroy({ where: { serviceId: service.id } });
+      if (db.Wishlist) await db.Wishlist.destroy({ where: { serviceId: service.id } });
+      if (db.ServiceImage) await db.ServiceImage.destroy({ where: { serviceId: service.id } });
+      if (db.OrderItem) await db.OrderItem.update({ serviceId: null }, { where: { serviceId: service.id } });
+    } catch (cleanupErr) {
+      console.warn('[deleteService] Dependency cleanup warning:', cleanupErr.message);
+    }
+
     await service.destroy();
+
+    try {
+      await Promise.all([
+        cacheService.delPattern('services:*'),
+        cacheService.delPattern('homepage:*')
+      ]);
+    } catch (_) { }
 
     res.json({ message: 'Service deleted successfully' });
   } catch (error) {

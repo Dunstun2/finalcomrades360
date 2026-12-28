@@ -141,6 +141,7 @@ const Products = () => {
         categoryId: selectedCategory?.id,
         subcategoryId: selectedSubcategory?.id,
         search: searchQuery,
+        view: 'public',
         lite: true,
         ...(isMarketingMode && { marketing: 'true' })
       });

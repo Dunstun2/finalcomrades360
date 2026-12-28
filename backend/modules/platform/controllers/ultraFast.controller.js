@@ -38,6 +38,7 @@ const getUltraFastHomepageProducts = async (req, res) => {
       suspended: false,
       isActive: true,
       status: 'active',
+      deletedAt: null,
       stock: { [Op.gt]: 0 }
     };
 
@@ -199,6 +200,7 @@ const getHomepageBatchData = async (req, res) => {
           suspended: false,
           isActive: true,
           status: 'active',
+          deletedAt: null,
           stock: { [Op.gt]: 0 }
         };
 
@@ -264,7 +266,8 @@ const getHomepageBatchData = async (req, res) => {
             visibilityStatus: 'visible',
             suspended: false,
             isActive: true,
-            status: 'active'
+            status: 'active',
+            deletedAt: null
           },
           attributes: [
             'categoryId',
@@ -340,6 +343,7 @@ const getHomepageBatchData = async (req, res) => {
     const fetchFastFoodData = async () => {
       try {
         const whereClause = {
+          deletedAt: null,
           [Op.or]: [
             { approved: true },
             { status: { [Op.in]: ['approved', 'active'] } },

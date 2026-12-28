@@ -4,7 +4,10 @@ const cacheService = require('../../../scripts/services/cacheService');
 
 const invalidateHomepageBatchCache = async () => {
     try {
-        await cacheService.delPattern('homepage:*');
+        await Promise.all([
+            cacheService.delPattern('homepage:*'),
+            cacheService.delPattern('fastfood:*')
+        ]);
     } catch (e) {
         console.error('[FastFoodController] Cache invalidation failed:', e.message);
     }
@@ -131,6 +134,10 @@ const buildFastFoodWhereClause = (query = {}, user = null) => {
     const isMarketing = query.marketing === 'true';
 
     const where = {};
+
+    if (query.includeDeleted !== 'true') {
+        where.deletedAt = null;
+    }
 
     if (isPublicBrowse) {
         if (!isMarketing) {
@@ -308,10 +315,11 @@ exports.getAllFastFoods = async (req, res) => {
                 browseAll: req.query.includeAllCounts === 'true' ? 'true' : req.query.browseAll
             }, req.user);
 
+            const isLite = req.query.lite === 'true';
             const queryOptions = {
                 where: whereClause,
                 order: [[dbSortBy === 'distance' ? 'createdAt' : dbSortBy, 'DESC']],
-                attributes: isPublicBrowse
+                attributes: (isPublicBrowse || isLite)
                     ? { exclude: ['description', 'ingredients', 'galleryImages'] }
                     : { include: ['reviewStatus', 'hasBeenApproved'] },
                 include: [
@@ -1426,46 +1434,47 @@ exports.deleteFastFood = async (req, res) => {
 
         console.log('📦 Moving fast food to recycle bin:', fastFood.id);
 
-        try {
-            await DeletedFastFood.create({
-                originalId: fastFood.id,
-                vendor: fastFood.vendor,
-                name: fastFood.name,
-                category: fastFood.category,
-                categoryId: fastFood.categoryId,
-                subcategoryId: fastFood.subcategoryId,
-                shortDescription: fastFood.shortDescription,
-                description: fastFood.description,
-                mainImage: fastFood.mainImage,
-                galleryImages: fastFood.galleryImages,
-                basePrice: fastFood.basePrice,
-                displayPrice: fastFood.displayPrice,
-                discountPrice: fastFood.discountPrice,
-                discountPercentage: fastFood.discountPercentage,
-                vendorLocation: fastFood.vendorLocation,
-                vendorLat: fastFood.vendorLat,
-                vendorLng: fastFood.vendorLng,
-                preparationTimeMinutes: fastFood.preparationTimeMinutes,
-                deliveryTimeEstimateMinutes: fastFood.deliveryTimeEstimateMinutes,
-                sizeVariants: fastFood.sizeVariants,
-                comboOptions: fastFood.comboOptions,
-                ingredients: fastFood.ingredients,
-                tags: fastFood.tags,
-                dietaryTags: fastFood.dietaryTags,
-                deliveryCoverageZones: fastFood.deliveryCoverageZones,
-                marketingEnabled: fastFood.marketingEnabled,
-                status: fastFood.status,
-                reviewStatus: fastFood.reviewStatus,
-                approved: fastFood.approved,
-                deletionReason: reason || 'Deleted by user/admin',
-                deletedAt: new Date(),
-                autoDeleteAt: thirtyDaysFromNow
-            });
+        if (DeletedFastFood) {
+            try {
+                await DeletedFastFood.create({
+                    originalId: fastFood.id,
+                    vendor: fastFood.vendor,
+                    name: fastFood.name,
+                    category: fastFood.category,
+                    categoryId: fastFood.categoryId,
+                    subcategoryId: fastFood.subcategoryId,
+                    shortDescription: fastFood.shortDescription,
+                    description: fastFood.description,
+                    mainImage: fastFood.mainImage,
+                    galleryImages: fastFood.galleryImages,
+                    basePrice: fastFood.basePrice,
+                    displayPrice: fastFood.displayPrice,
+                    discountPrice: fastFood.discountPrice,
+                    discountPercentage: fastFood.discountPercentage,
+                    vendorLocation: fastFood.vendorLocation,
+                    vendorLat: fastFood.vendorLat,
+                    vendorLng: fastFood.vendorLng,
+                    preparationTimeMinutes: fastFood.preparationTimeMinutes,
+                    deliveryTimeEstimateMinutes: fastFood.deliveryTimeEstimateMinutes,
+                    sizeVariants: fastFood.sizeVariants,
+                    comboOptions: fastFood.comboOptions,
+                    ingredients: fastFood.ingredients,
+                    tags: fastFood.tags,
+                    dietaryTags: fastFood.dietaryTags,
+                    deliveryCoverageZones: fastFood.deliveryCoverageZones,
+                    marketingEnabled: fastFood.marketingEnabled,
+                    status: fastFood.status,
+                    reviewStatus: fastFood.reviewStatus,
+                    approved: fastFood.approved,
+                    deletionReason: reason || 'Deleted by user/admin',
+                    deletedAt: new Date(),
+                    autoDeleteAt: thirtyDaysFromNow
+                });
 
-            console.log('✅ Fast food moved to recycle bin successfully');
-        } catch (recycleError) {
-            console.error('❌ Error moving fast food to recycle bin:', recycleError);
-            throw recycleError;
+                console.log('✅ Fast food moved to recycle bin successfully');
+            } catch (recycleError) {
+                console.warn('⚠️ Recycle bin archive skipped:', recycleError.message);
+            }
         }
 
         // Soft-delete the original FastFood record to preserve its ID and relationships
@@ -1564,16 +1573,30 @@ exports.getDeletedFastFoods = async (req, res) => {
         console.log(`[getDeletedFastFoods] Fetching for user: ${userId}, Admin: ${isPrivileged}`);
 
         const where = isPrivileged ? {} : { vendor: userId };
-        const deletedItems = await DeletedFastFood.findAll({
-            where,
-            include: [{
-                model: User,
-                as: 'vendorDetail',
-                attributes: ['id', 'name', 'email', 'businessName', 'fastFoodDeliveryFee'],
-                required: false
-            }],
-            order: [['deletedAt', 'DESC']]
-        });
+        const deletedItems = DeletedFastFood
+            ? await DeletedFastFood.findAll({
+                where,
+                include: [{
+                    model: User,
+                    as: 'vendorDetail',
+                    attributes: ['id', 'name', 'email', 'businessName', 'fastFoodDeliveryFee'],
+                    required: false
+                }],
+                order: [['deletedAt', 'DESC']]
+            })
+            : await FastFood.findAll({
+                where: {
+                    ...where,
+                    deletedAt: { [Op.not]: null }
+                },
+                include: [{
+                    model: User,
+                    as: 'vendorDetail',
+                    attributes: ['id', 'name', 'email', 'businessName', 'fastFoodDeliveryFee'],
+                    required: false
+                }],
+                order: [['deletedAt', 'DESC']]
+            });
 
         res.status(200).json({ success: true, data: deletedItems });
     } catch (error) {

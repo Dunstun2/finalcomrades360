@@ -1,7 +1,7 @@
-﻿import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { FaBox, FaClock } from 'react-icons/fa';
 import { Eye, EyeOff, Ban, Trash2, Edit, X, Filter, Search, ArrowUpDown, Plus } from 'lucide-react';
-import { productApi } from '@/shared/services/api';
+import api, { productApi } from '@/shared/services/api';
 import { useToast } from '@/shared/components/use-toast';
 import ComradesProductForm from './ComradesProductForm';
 import HomeProductCard from '@/modules/products/components/HomeProductCard';
@@ -81,7 +81,7 @@ const ProductListingView = ({ onBack, onViewProduct, onListProduct }) => {
       if (entries[0].isIntersecting && hasMore && activeSection === 'all') {
         setPage(prevPage => {
           const nextPage = prevPage + 1;
-          fetchProductsOnly(nextPage, true);
+          fetchProductsOnly(nextPage, true, 'active');
           return nextPage;
         });
       }
@@ -95,10 +95,9 @@ const ProductListingView = ({ onBack, onViewProduct, onListProduct }) => {
     // console.log(`≡ƒôè Raw counts: ${rawProducts.length} products, ${services.length} services, ${fastFoodItems.length} fastfood`);
 
     // 1. Normalize and Gather All Valid Items
-    // Filter Products: Approved, Not Hidden, Not Suspended
+    // Filter Products: Approved, Not Hidden, Not Suspended, Not Deleted
     const validProducts = rawProducts.filter((p) => {
-      // If approval status is undefined, assume it's a legacy/superadmin product and treat as approved
-      // Otherwise check explicit flags
+      if (p.deletedAt) return false;
       const isApproved = p.approved === undefined || p.approved === true || p.reviewStatus === 'approved';
       const isRejected = p.reviewStatus === 'rejected';
 
@@ -188,18 +187,15 @@ const ProductListingView = ({ onBack, onViewProduct, onListProduct }) => {
     pendingFetchInFlight.current = true;
     setPendingLoading(true);
     try {
-      // console.log('≡ƒöì Fetching pending products...');
-      const response = await productApi.getPending();
-      // console.log('≡ƒôª Pending products raw response:', response);
+      const response = await productApi.getPending({ lite: true, limit: 50 });
 
       let products = [];
       if (Array.isArray(response?.data)) products = response.data;
       else if (Array.isArray(response?.data?.data)) products = response.data.data;
       else if (Array.isArray(response?.data?.products)) products = response.data.products;
 
-      // console.log(`Γ£à Extracted ${products.length} pending products`);
       setPendingProducts(products.map(p => normalizeItem(p, 'product')));
-    } catch (e) { console.error('Γ¥î Error fetching pending:', e); }
+    } catch (e) { console.error('Error fetching pending:', e); }
     finally {
       setPendingLoadAttempted(true);
       setPendingLoading(false);
@@ -211,19 +207,15 @@ const ProductListingView = ({ onBack, onViewProduct, onListProduct }) => {
     if (servicesFetchInFlight.current) return;
     servicesFetchInFlight.current = true;
     try {
-      // console.log('≡ƒöì Fetching services...');
-      // Use configured api instance via productApi.get wrapper if available or fallback to direct usage
-      const response = await productApi.get('/services', { params: { status: 'approved', limit: 40 } });
-      // console.log('≡ƒôª Services raw response:', response);
+      const response = await productApi.get('/services', { params: { status: 'approved', limit: 20, view: 'public' } });
 
       let servicesData = [];
       if (Array.isArray(response?.data?.services)) servicesData = response.data.services;
       else if (Array.isArray(response?.data?.data)) servicesData = response.data.data;
       else if (Array.isArray(response?.data)) servicesData = response.data;
 
-      // console.log(`Γ£à Extracted ${servicesData.length} services`);
       setServices(servicesData.map(s => normalizeItem(s, 'service')));
-    } catch (e) { console.error('Γ¥î Error fetching services:', e); }
+    } catch (e) { console.error('Error fetching services:', e); }
     finally { servicesFetchInFlight.current = false; }
   };
 
@@ -231,44 +223,43 @@ const ProductListingView = ({ onBack, onViewProduct, onListProduct }) => {
     if (fastFoodFetchInFlight.current) return;
     fastFoodFetchInFlight.current = true;
     try {
-      // console.log('≡ƒöì Fetching fast food...');
       const response = await productApi.get('/fastfood', {
         params: {
-          limit: 40,
+          limit: 20,
           page: 1,
-          includeInactive: 'false'
+          includeInactive: 'false',
+          lite: 'true',
+          view: 'public'
         }
       });
-      // console.log('≡ƒôª Fast food raw response:', response);
 
       let data = [];
       if (Array.isArray(response?.data)) data = response.data;
       else if (Array.isArray(response?.data?.data)) data = response.data.data;
       else if (Array.isArray(response?.data?.items)) data = response.data.items;
 
-      // if (data.length > 0) {
-      //   console.log('≡ƒö¼ First fast food item keys:', Object.keys(data[0]));
-      //   console.log('≡ƒö¼ First fast food item sample:', data[0]);
-      // }
-
-      const approved = data.filter(i => i.isActive !== false); // Default to true if undefined, checks isActive
-      // console.log(`Γ£à Extracted ${approved.length} fast food items (${data.length} total)`);
+      const approved = data.filter(i => i.isActive !== false && !i.deletedAt);
       setFastFoodItems(approved.map(f => normalizeItem(f, 'fastfood')));
-    } catch (e) { console.error('Γ¥î Error fetching fastfood:', e); }
+    } catch (e) { console.error('Error fetching fastfood:', e); }
     finally { fastFoodFetchInFlight.current = false; }
   };
 
-  const fetchProductsOnly = async (pageNum = 1, shouldAppend = false) => {
+  const fetchProductsOnly = async (pageNum = 1, shouldAppend = false, sectionParam = null) => {
     if (!shouldAppend) setLoading(true);
     else setIsFetchingMore(true);
 
     try {
       let response;
+      const params = { limit: LIST_PAGE_SIZE, page: pageNum, lite: true };
+      if (sectionParam === 'hidden' || sectionParam === 'suspended' || sectionParam === 'active') {
+        params.section = sectionParam;
+        if (pageNum === 1) params.limit = 50;
+      }
       try {
-        response = await productApi.getAllAdmin({ limit: LIST_PAGE_SIZE, page: pageNum, lite: true });
+        response = await productApi.getAllAdmin(params);
       } catch (e) {
         console.warn('Admin API failed, fallback to public products endpoint', e);
-        response = await productApi.getAll();
+        response = await productApi.getAll({ limit: LIST_PAGE_SIZE, page: pageNum, view: 'public', lite: true });
       }
 
       let newBatch = [];
@@ -276,26 +267,40 @@ const ProductListingView = ({ onBack, onViewProduct, onListProduct }) => {
       else if (Array.isArray(response?.data?.data)) newBatch = response.data.data;
       else if (Array.isArray(response?.data)) newBatch = response.data;
 
-      newBatch = newBatch.filter(item => typeof item === 'object' && item !== null && !Array.isArray(item));
+      newBatch = newBatch.filter(item => typeof item === 'object' && item !== null && !Array.isArray(item) && !item.deletedAt);
 
-      setHasMore(newBatch.length === LIST_PAGE_SIZE);
+      if (!sectionParam) {
+        setHasMore(newBatch.length === LIST_PAGE_SIZE);
+      }
 
       const normalizedBatch = newBatch.map(p => normalizeItem(p, 'product'));
 
       const batchHidden = normalizedBatch.filter(p => (p.isHidden || p.visibilityStatus === 'hidden' || p.status === 'hidden' || p.reviewStatus === 'rejected') && !p.suspended);
       const batchSuspended = normalizedBatch.filter(p => p.suspended || p.suspensionReason || p.status === 'suspended');
 
-      if (shouldAppend) {
+      if (sectionParam === 'hidden') {
+        setHiddenProducts(batchHidden);
+      } else if (sectionParam === 'suspended') {
+        setSuspendedProducts(batchSuspended);
+      } else if (shouldAppend) {
         setRawProducts(prev => [...prev, ...newBatch]);
-        setHiddenProducts(prev => [...prev, ...batchHidden]);
-        setSuspendedProducts(prev => [...prev, ...batchSuspended]);
+        setHiddenProducts(prev => {
+          const map = new Map(prev.map(i => [i.id, i]));
+          batchHidden.forEach(i => map.set(i.id, i));
+          return Array.from(map.values());
+        });
+        setSuspendedProducts(prev => {
+          const map = new Map(prev.map(i => [i.id, i]));
+          batchSuspended.forEach(i => map.set(i.id, i));
+          return Array.from(map.values());
+        });
       } else {
         setRawProducts(newBatch);
         setHiddenProducts(batchHidden);
         setSuspendedProducts(batchSuspended);
       }
     } catch (e) {
-      console.error('Γ¥î Fetch products error:', e);
+      console.error('Fetch products error:', e);
       toast({ title: "Error", description: "Failed to load products", variant: "destructive" });
     } finally {
       setLoading(false);
@@ -307,7 +312,11 @@ const ProductListingView = ({ onBack, onViewProduct, onListProduct }) => {
     const loadInitialProducts = async () => {
       setPage(1);
       setHasMore(true);
-      await fetchProductsOnly(1, false);
+      await Promise.allSettled([
+        fetchProductsOnly(1, false, 'active'),
+        fetchFastFood(),
+        fetchServices()
+      ]);
       setInitialProductsLoaded(true);
     };
 
@@ -321,46 +330,44 @@ const ProductListingView = ({ onBack, onViewProduct, onListProduct }) => {
       !pendingLoading &&
       (!pendingLoadAttempted || pendingProducts.length === 0);
     if (shouldLoadPending) fetchPendingProducts();
-  }, [initialProductsLoaded, activeSection, pendingProducts.length, pendingLoadAttempted, pendingLoading]);
-
-  useEffect(() => {
-    if (!initialProductsLoaded) return;
-    const shouldLoadServices =
-      services.length === 0 &&
-      (activeSection === 'all' || activeSection === 'recent' || typeFilter === 'service');
-    if (shouldLoadServices) fetchServices();
-  }, [initialProductsLoaded, activeSection, typeFilter, services.length]);
-
-  useEffect(() => {
-    if (!initialProductsLoaded) return;
-    const shouldLoadFastFood =
-      fastFoodItems.length === 0 &&
-      (activeSection === 'all' || activeSection === 'recent' || typeFilter === 'fastfood');
-    if (shouldLoadFastFood) fetchFastFood();
-  }, [initialProductsLoaded, activeSection, typeFilter, fastFoodItems.length]);
+    if (activeSection === 'hidden') fetchProductsOnly(1, false, 'hidden');
+    if (activeSection === 'suspended') fetchProductsOnly(1, false, 'suspended');
+  }, [initialProductsLoaded, activeSection]);
 
   const handleRefresh = () => {
-    setInitialProductsLoaded(false);
     setPage(1);
     setHasMore(true);
-    setRawProducts([]);
-    setPendingProducts([]);
     setPendingLoadAttempted(false);
-    setPendingLoading(false);
-    setServices([]);
-    setFastFoodItems([]);
-    setHiddenProducts([]);
-    setSuspendedProducts([]);
 
-    // Re-fetch only the primary list; non-product data remains lazy-loaded by section/filter effects.
-    fetchProductsOnly(1, false).finally(() => setInitialProductsLoaded(true));
+    if (activeSection === 'pending') {
+      fetchPendingProducts();
+    } else if (activeSection === 'hidden' || activeSection === 'suspended') {
+      fetchProductsOnly(1, false, activeSection);
+    } else {
+      Promise.allSettled([
+        fetchProductsOnly(1, false, 'active'),
+        fetchFastFood(),
+        fetchServices()
+      ]);
+    }
   };
 
   // --- Actions ---
   const handleToggleVisibility = async (id) => {
     setActionLoading(id);
-    try { await productApi.toggleVisibility(id); await fetchProductsOnly(page, false); toast({ title: "Updated", description: "Visibility toggled" }); }
-    catch (e) { toast({ title: "Error", variant: "destructive" }); }
+    try {
+      await productApi.toggleVisibility(id);
+      toast({ title: "Updated", description: "Visibility toggled" });
+      if (activeSection === 'hidden') {
+        setHiddenProducts(prev => prev.filter(p => (p.id || p._id) !== id));
+      } else {
+        setRawProducts(prev => prev.map(p => (p.id || p._id) === id
+          ? { ...p, visibilityStatus: p.visibilityStatus === 'hidden' ? 'visible' : 'hidden' }
+          : p));
+      }
+      fetchProductsOnly(1, false, activeSection === 'hidden' ? 'hidden' : 'active');
+    }
+    catch (e) { toast({ title: "Error", description: e.response?.data?.message || "Failed to toggle visibility", variant: "destructive" }); }
     finally { setActionLoading(null); }
   };
 
@@ -368,28 +375,38 @@ const ProductListingView = ({ onBack, onViewProduct, onListProduct }) => {
     setDeleteModal({ isOpen: true, product });
   };
 
-  const handleConfirmedDelete = async (productId, reason, password) => {
+  const handleConfirmedDelete = async (productId, reason, password, _approved, targetItem = null) => {
+    const itemObj = targetItem || deleteModal.product;
+    const itemType = itemObj?.itemType || 'product';
     setActionLoading(productId);
     try {
-      const config = { data: { password, reason } };
-      await productApi.delete(productId, config);
+      const config = { data: { password, reason, deletionReason: reason } };
+      if (itemType === 'fastfood') {
+        await api.delete(`/fastfood/${productId}`, config);
+      } else if (itemType === 'service') {
+        await api.delete(`/services/${productId}`, config);
+      } else {
+        await productApi.delete(productId, config);
+      }
 
-      // Optimistic Update: Remove from all possible state arrays immediately
-      const filterOut = (prev) => prev.filter(item => (item.id || item._id) !== productId);
+      // Optimistic Update: Remove matching itemType + id immediately from all lists
+      const matchesTarget = (item) => String(item.id || item._id) === String(productId) && (!item.itemType || item.itemType === itemType);
+      const filterOut = (prev) => prev.filter(item => !matchesTarget(item));
 
-      setRawProducts(filterOut);
-      setPendingProducts(filterOut);
-      setServices(filterOut);
-      setFastFoodItems(filterOut);
-      setHiddenProducts(filterOut);
-      setSuspendedProducts(filterOut);
+      if (itemType === 'product') {
+        setRawProducts(filterOut);
+        setPendingProducts(filterOut);
+        setHiddenProducts(filterOut);
+        setSuspendedProducts(filterOut);
+      } else if (itemType === 'service') {
+        setServices(filterOut);
+      } else if (itemType === 'fastfood') {
+        setFastFoodItems(filterOut);
+      }
 
       toast({ title: "Deleted", description: "Item removed successfully" });
-
-      // Comprehensive refresh in background to ensure data consistency
-      handleRefresh();
     } catch (e) {
-      toast({ title: "Error", description: e.response?.data?.message || "Failed to delete", variant: "destructive" });
+      toast({ title: "Error", description: e.response?.data?.message || e.response?.data?.error || "Failed to delete", variant: "destructive" });
       throw e;
     } finally {
       setActionLoading(null);
@@ -398,15 +415,25 @@ const ProductListingView = ({ onBack, onViewProduct, onListProduct }) => {
 
   const handleSuspendProduct = async (id) => {
     setActionLoading(id);
-    try { await productApi.suspend(id, { reason: 'Admin' }); await fetchProductsOnly(page, false); toast({ title: "Suspended", description: "Item suspended" }); }
-    catch (e) { toast({ title: "Error", variant: "destructive" }); }
+    try {
+      await productApi.suspend(id, { reason: 'Admin', duration: 7, durationUnit: 'days' });
+      toast({ title: "Suspended", description: "Item suspended" });
+      setRawProducts(prev => prev.filter(p => (p.id || p._id) !== id));
+      fetchProductsOnly(1, false, 'active');
+    }
+    catch (e) { toast({ title: "Error", description: e.response?.data?.message || "Failed to suspend", variant: "destructive" }); }
     finally { setActionLoading(null); }
   };
 
   const handleUnsuspendProduct = async (id) => {
     setActionLoading(id);
-    try { await productApi.update(id, { status: 'approved', suspended: false }); await fetchProductsOnly(page, false); toast({ title: "Unsuspended", description: "Item active" }); }
-    catch (e) { toast({ title: "Error", variant: "destructive" }); }
+    try {
+      await productApi.unsuspend(id);
+      toast({ title: "Unsuspended", description: "Item active" });
+      setSuspendedProducts(prev => prev.filter(p => (p.id || p._id) !== id));
+      fetchProductsOnly(1, false, 'suspended');
+    }
+    catch (e) { toast({ title: "Error", description: e.response?.data?.message || "Failed to unsuspend", variant: "destructive" }); }
     finally { setActionLoading(null); }
   };
 
