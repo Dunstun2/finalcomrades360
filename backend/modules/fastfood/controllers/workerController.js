@@ -857,7 +857,9 @@ exports.toggleFastFoodAvailability = async (req, res) => {
             });
         }
 
-        const fastFood = await FastFood.findByPk(fastFoodId);
+        const fastFood = await FastFood.findByPk(fastFoodId, {
+            attributes: ['id', 'name', 'vendor', 'isActive', 'approved']
+        });
 
         if (!fastFood) {
             return res.status(404).json({

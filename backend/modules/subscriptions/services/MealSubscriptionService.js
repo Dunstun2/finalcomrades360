@@ -1,13 +1,13 @@
-const { 
-  MealSchedule, 
-  MealOccurrence, 
-  Subscription, 
-  Plan, 
-  FastFood, 
-  Order, 
-  OrderItem, 
+const {
+  MealSchedule,
+  MealOccurrence,
+  Subscription,
+  Plan,
+  FastFood,
+  Order,
+  OrderItem,
   PlatformConfig,
-  sequelize 
+  sequelize
 } = require('../../../database/models.registry');
 const BillingService = require('./BillingService');
 const BenefitService = require('./BenefitService');
@@ -222,7 +222,7 @@ class MealSubscriptionService {
 
       // Group schedules by delivery time & location to merge into single trips
       const groupedSchedules = {};
-      
+
       for (const sched of schedules) {
         // Prevent duplicate generation
         const existing = await MealOccurrence.findOne({
@@ -246,7 +246,7 @@ class MealSubscriptionService {
       // Process each grouped slot (e.g., Friday 19:00 Delivery to Hostel A)
       for (const key in groupedSchedules) {
         const group = groupedSchedules[key];
-        
+
         await sequelize.transaction(async (t) => {
           // Double check within transaction with row lock: ensure no occurrence was created concurrently
           const validGroup = [];
@@ -305,20 +305,20 @@ class MealSubscriptionService {
             }
 
             if (!fastFoodItem) {
-               console.warn(`[MealGen] No fast food item matched for Schedule #${sched.id}. Order creation deferred.`);
-               continue; // Defer if item missing
+              console.warn(`[MealGen] No fast food item matched for Schedule #${sched.id}. Order creation deferred.`);
+              continue; // Defer if item missing
             }
 
             const basePrice = parseFloat(fastFoodItem.basePrice) || 0;
             totalBaseFoodPrice += basePrice;
-            
+
             itemsData.push({ sched, fastFoodItem, basePrice });
 
             // Fast Food Delivery Fee Calculation prep
             const vendorKey = fastFoodItem.sellerId || 'unknown';
             vendorQuantities[vendorKey] = (vendorQuantities[vendorKey] || 0) + 1; // 1 qty per scheduled meal
             if (vendorBaseFees[vendorKey] === undefined) {
-               vendorBaseFees[vendorKey] = parseFloat(fastFoodItem.deliveryFee || fallbackDeliveryFee);
+              vendorBaseFees[vendorKey] = parseFloat(fastFoodItem.deliveryFee || fallbackDeliveryFee);
             }
           }
 
@@ -328,10 +328,10 @@ class MealSubscriptionService {
 
           // Apply fast food incremental fees
           for (const vendorKey in vendorQuantities) {
-             const qty = vendorQuantities[vendorKey];
-             const baseFee = vendorBaseFees[vendorKey] || 0;
-             const incrementalFee = baseFee + (baseFee * 0.55 * Math.max(0, qty - 1));
-             calculatedDeliveryFee += incrementalFee;
+            const qty = vendorQuantities[vendorKey];
+            const baseFee = vendorBaseFees[vendorKey] || 0;
+            const incrementalFee = baseFee + (baseFee * 0.55 * Math.max(0, qty - 1));
+            calculatedDeliveryFee += incrementalFee;
           }
 
           let deliveryFee = calculatedDeliveryFee;
@@ -340,36 +340,36 @@ class MealSubscriptionService {
           for (const item of itemsData) {
             let itemPrice = item.basePrice;
             let usedFreeMeal = false;
-            
+
             // Try Free Meal (At most 1 free meal voucher applied per scheduled dish to prevent stacking exploits)
             if (freeMealsBenefit) {
-               const remainingFreeMeals = await UsageService.getRemaining(sub.id, 'free_meals', { transaction: t });
-               if (remainingFreeMeals > 0) {
-                  const maxMealValue = parseFloat(freeMealsBenefit.value?.maxMealValue) || 0;
-                  // If maxMealValue is defined and > 0, discount is capped at maxMealValue; otherwise full item price
-                  const discount = maxMealValue > 0 ? Math.min(itemPrice, maxMealValue) : itemPrice;
-                  itemPrice = Math.max(0, itemPrice - discount);
-                  
-                  try {
-                    await UsageService.trackUsage(sub.id, 'free_meals', 1, { transaction: t });
-                    usedFreeMeal = true;
-                  } catch (err) {
-                    console.log(`[MealGen] Warning: Could not track free_meals usage: ${err.message}`);
-                  }
-               }
+              const remainingFreeMeals = await UsageService.getRemaining(sub.id, 'free_meals', { transaction: t });
+              if (remainingFreeMeals > 0) {
+                const maxMealValue = parseFloat(freeMealsBenefit.value?.maxMealValue) || 0;
+                // If maxMealValue is defined and > 0, discount is capped at maxMealValue; otherwise full item price
+                const discount = maxMealValue > 0 ? Math.min(itemPrice, maxMealValue) : itemPrice;
+                itemPrice = Math.max(0, itemPrice - discount);
+
+                try {
+                  await UsageService.trackUsage(sub.id, 'free_meals', 1, { transaction: t });
+                  usedFreeMeal = true;
+                } catch (err) {
+                  console.log(`[MealGen] Warning: Could not track free_meals usage: ${err.message}`);
+                }
+              }
             }
-            
+
             // If didn't use free meal, try meal discount (with min order check)
             if (!usedFreeMeal && mealDiscountPct > 0) {
-               const minOrderForDiscount = mealDiscountBenefit.value?.conditions?.minOrderValue || mealDiscountBenefit.value?.minOrderValue || 0;
-               console.log(`[MealGen] Discount check: totalBaseFoodPrice=${totalBaseFoodPrice}, minOrder=${minOrderForDiscount}, discountPct=${mealDiscountPct}`);
-               if (totalBaseFoodPrice >= minOrderForDiscount) {
-                  const discountAmount = (item.basePrice * mealDiscountPct) / 100;
-                  itemPrice = Math.max(0, item.basePrice - discountAmount);
-                  console.log(`[MealGen] Discount applied: ${item.basePrice} -> ${itemPrice} (saved ${discountAmount})`);
-               } else {
-                  console.log(`[MealGen] Discount NOT applied: order total below minimum`);
-               }
+              const minOrderForDiscount = mealDiscountBenefit.value?.conditions?.minOrderValue || mealDiscountBenefit.value?.minOrderValue || 0;
+              console.log(`[MealGen] Discount check: totalBaseFoodPrice=${totalBaseFoodPrice}, minOrder=${minOrderForDiscount}, discountPct=${mealDiscountPct}`);
+              if (totalBaseFoodPrice >= minOrderForDiscount) {
+                const discountAmount = (item.basePrice * mealDiscountPct) / 100;
+                itemPrice = Math.max(0, item.basePrice - discountAmount);
+                console.log(`[MealGen] Discount applied: ${item.basePrice} -> ${itemPrice} (saved ${discountAmount})`);
+              } else {
+                console.log(`[MealGen] Discount NOT applied: order total below minimum`);
+              }
             }
 
             item.finalPrice = itemPrice;
@@ -378,34 +378,34 @@ class MealSubscriptionService {
 
           // 2. Calculate Delivery Fee and Deduct Free Delivery Usage
           if (hasFreeDelivery) {
-             const remainingFreeDeliveries = isFreeDeliveryUnlimited ? Infinity : await UsageService.getRemaining(sub.id, freeDeliveryCode, { transaction: t });
-             if (remainingFreeDeliveries > 0) {
-                 const minOrder = freeDeliveryBenefit.value?.conditions?.minOrderValue || freeDeliveryBenefit.value?.minOrderValue || 0;
-                 if (totalBaseFoodPrice >= minOrder) {
-                    // Support both 'discountPercent' and 'amount' field names for compatibility
-                    const discountPct = freeDeliveryBenefit.value?.discountPercent || freeDeliveryBenefit.value?.amount;
-                    if (discountPct !== undefined && discountPct > 0 && discountPct < 100) {
-                        const discountAmount = (deliveryFee * discountPct) / 100;
-                        deliveryFee = Math.max(0, deliveryFee - discountAmount);
-                        if (!isFreeDeliveryUnlimited) {
-                           try {
-                             await UsageService.trackUsage(sub.id, freeDeliveryCode, 1, { transaction: t });
-                           } catch (err) {
-                             console.log(`[MealGen] Warning: Could not track usage for ${freeDeliveryCode}: ${err.message}`);
-                           }
-                        }
-                    } else {
-                        deliveryFee = 0;
-                        if (!isFreeDeliveryUnlimited) {
-                           try {
-                             await UsageService.trackUsage(sub.id, freeDeliveryCode, 1, { transaction: t });
-                           } catch (err) {
-                             console.log(`[MealGen] Warning: Could not track usage for ${freeDeliveryCode}: ${err.message}`);
-                           }
-                        }
+            const remainingFreeDeliveries = isFreeDeliveryUnlimited ? Infinity : await UsageService.getRemaining(sub.id, freeDeliveryCode, { transaction: t });
+            if (remainingFreeDeliveries > 0) {
+              const minOrder = freeDeliveryBenefit.value?.conditions?.minOrderValue || freeDeliveryBenefit.value?.minOrderValue || 0;
+              if (totalBaseFoodPrice >= minOrder) {
+                // Support both 'discountPercent' and 'amount' field names for compatibility
+                const discountPct = freeDeliveryBenefit.value?.discountPercent || freeDeliveryBenefit.value?.amount;
+                if (discountPct !== undefined && discountPct > 0 && discountPct < 100) {
+                  const discountAmount = (deliveryFee * discountPct) / 100;
+                  deliveryFee = Math.max(0, deliveryFee - discountAmount);
+                  if (!isFreeDeliveryUnlimited) {
+                    try {
+                      await UsageService.trackUsage(sub.id, freeDeliveryCode, 1, { transaction: t });
+                    } catch (err) {
+                      console.log(`[MealGen] Warning: Could not track usage for ${freeDeliveryCode}: ${err.message}`);
                     }
-                 }
-             }
+                  }
+                } else {
+                  deliveryFee = 0;
+                  if (!isFreeDeliveryUnlimited) {
+                    try {
+                      await UsageService.trackUsage(sub.id, freeDeliveryCode, 1, { transaction: t });
+                    } catch (err) {
+                      console.log(`[MealGen] Warning: Could not track usage for ${freeDeliveryCode}: ${err.message}`);
+                    }
+                  }
+                }
+              }
+            }
           }
 
           // 3. Create Grouped Order
@@ -418,12 +418,12 @@ class MealSubscriptionService {
             const [hours, minutes] = firstSched.preferredTime.split(':').map(Number);
             const nairobiNow = this.getNairobiWallClockTime();
             const deliveryTime = new Date(nairobiNow.getFullYear(), nairobiNow.getMonth(), nairobiNow.getDate(), hours, minutes, 0, 0);
-            
+
             const differenceMinutes = (deliveryTime.getTime() - nairobiNow.getTime()) / (1000 * 60);
-            
+
             if (differenceMinutes < cutoffMinutes) {
-               trackingMessage = 'Subscription activated near meal time. Delivery schedule adjusted by +1 hour to allow for preparation.';
-               console.log(`[MealGen] Same-day order delayed by 1 hour for Sub #${sub.id}`);
+              trackingMessage = 'Subscription activated near meal time. Delivery schedule adjusted by +1 hour to allow for preparation.';
+              console.log(`[MealGen] Same-day order delayed by 1 hour for Sub #${sub.id}`);
             }
           }
 
@@ -548,7 +548,9 @@ class MealSubscriptionService {
 
     if (schedule && schedule.preferredFastFoodItemId) {
       // For custom plans: refund the exact food item price
-      const foodItem = await FastFood.findByPk(schedule.preferredFastFoodItemId);
+      const foodItem = await FastFood.findByPk(schedule.preferredFastFoodItemId, {
+        attributes: ['id', 'basePrice']
+      });
       if (foodItem) refundAmount = parseFloat(foodItem.basePrice) || 0;
     } else if (occurrence.subscription.planId) {
       // For template plans: refund prorated plan price

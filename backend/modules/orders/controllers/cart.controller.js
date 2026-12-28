@@ -2,6 +2,14 @@ const { Cart, Product, FastFood, User } = require('../../../database/models.regi
 const { Op } = require('sequelize');
 const { calculateItemCommission } = require('../../../utils/commissionUtils');
 const { isFastFoodOpen } = require('../../../utils/fastFoodUtils');
+const {
+  FASTFOOD_DELIVERY_INCREMENT_RATE,
+  getVendorFastFoodFeesMap,
+  getSystemFastFoodRouteFee,
+  applyVendorFastFoodFeesToItem,
+  calculateFastFoodDeliveryFee,
+  calculateFastFoodSellerIncrementalFee
+} = require('../../../utils/fastfoodWorkerNotifier');
 
 const normalizeNullableText = (val) => {
   if (val === undefined || val === null) return null;
@@ -72,16 +80,6 @@ const getFastFoodSellerKey = (item) => {
   return fastFood?.vendor || fastFood?.vendorId || fastFood?.sellerId || fastFood?.userId || fastFood?.id || null;
 };
 
-const FASTFOOD_DELIVERY_INCREMENT_RATE = 0.55;
-
-const calculateFastFoodSellerIncrementalFee = (baseFee, itemCount) => {
-  const safeBaseFee = Number(baseFee || 0);
-  const safeItemCount = Number(itemCount || 0);
-  if (safeBaseFee <= 0 || safeItemCount <= 0) return 0;
-  const extraItems = Math.max(0, safeItemCount - 1);
-  return safeBaseFee + (safeBaseFee * FASTFOOD_DELIVERY_INCREMENT_RATE * extraItems);
-};
-
 const buildFastFoodSellerQuantityMap = (items = []) => {
   const quantities = new Map();
   items
@@ -100,27 +98,20 @@ const calculateGroupedDeliveryFee = (items = [], platformConfig = {}) => {
   const sellerQuantities = buildFastFoodSellerQuantityMap(items);
   const sellerFees = new Map();
 
-  // Import the fastfood worker notifier for delivery fee calculation
-  const { calculateFastFoodDeliveryFee } = require('../../../utils/fastfoodWorkerNotifier');
-
   items
     .filter((item) => item.itemType === 'fastfood')
     .forEach((item) => {
       const sellerKey = getFastFoodSellerKey(item);
       const sellerToken = sellerKey === null ? `fastfood:${item.fastFoodId || item.id}` : `fastfood:${sellerKey}`;
+      const itemFee = item.fastFood
+        ? calculateFastFoodDeliveryFee(item.fastFood, platformConfig, item)
+        : Number(item.deliveryFee || 0);
+
       if (!sellerFees.has(sellerToken)) {
-        let deliveryFee = 0;
-
-        if (item.fastFood) {
-          deliveryFee = calculateFastFoodDeliveryFee(item.fastFood, {
-            ...platformConfig,
-            defaultDeliveryFee: Number(item.fastFood.deliveryFee || 0)
-          }, item);
-        } else {
-          deliveryFee = Number(item.deliveryFee || 0);
-        }
-
-        sellerFees.set(sellerToken, deliveryFee);
+        sellerFees.set(sellerToken, itemFee);
+      } else {
+        // If mixed prep modes exist for the same seller in one order, use the higher initial mode fee
+        sellerFees.set(sellerToken, Math.max(sellerFees.get(sellerToken), itemFee));
       }
     });
 
@@ -169,6 +160,10 @@ const mergeCart = async (req, res) => {
     }
 
     console.log(`🔄 [CART MERGE] Merging ${items.length} items for user ${userId}`);
+    const [vendorFeesMap, systemDeliveryFee] = await Promise.all([
+      getVendorFastFoodFeesMap(t),
+      getSystemFastFoodRouteFee(t)
+    ]);
 
     for (const item of items) {
       // Determine IDs and type (handle both frontend and backend naming conventions)
@@ -181,18 +176,12 @@ const mergeCart = async (req, res) => {
       // Skip invalid items
       if (!productId && !fastFoodId && !serviceId) continue;
 
-      // Determine price and fees (use what's passed or defaults, ideally we should re-fetch but for merge we trust frontend/guest-cart mostly OR re-fetch. 
-      // Safest is to re-use addToCart logic or simplified version. 
-      // For speed in this specific task i will trust the numeric values passed (with some sanity checks) 
-      // OR better, we just re-use the find logic.
-      // Let's keep it simple: We use the re-calculate logic effectively by checking existence.
-
       // Validate numeric quantity and resolve underlying item to avoid FK/null errors aborting the whole merge
       const safeQty = Math.max(1, quantity);
       let resolvedRecord = null;
       if (type === 'fastfood') {
         resolvedRecord = await FastFood.findByPk(fastFoodId, {
-          attributes: ['id', 'displayPrice', 'basePrice', 'discountPrice', 'deletedAt'],
+          attributes: ['id', 'vendor', 'displayPrice', 'basePrice', 'discountPrice', 'preparationType', 'readyQuantity', 'prepareOnOrderDeliveryFee', 'readyToOrderDeliveryFee', 'deletedAt'],
           transaction: t
         });
         if (!resolvedRecord || resolvedRecord.deletedAt) continue;
@@ -210,6 +199,7 @@ const mergeCart = async (req, res) => {
       const normalizedVariantId = normalizeNullableText(item.variantId);
       const normalizedComboId = normalizeNullableText(item.comboId);
       const normalizedBatchId = normalizeNullableInt(item.batchId);
+      const normalizedPrepChoice = normalizeNullableText(item.preparationChoice);
 
       const query = { userId, cartType };
       if (type === 'fastfood') {
@@ -232,8 +222,13 @@ const mergeCart = async (req, res) => {
         const newQuantity = prevQty + safeQty;
         const unitPrice = parseFloat(existingItem.price) || 0;
         const rawDeliveryFee = parseFloat(existingItem.deliveryFee) || 0;
+        const effectiveChoice = normalizedPrepChoice || existingItem.preparationChoice || null;
         const unitDeliveryFee = type === 'fastfood'
-          ? rawDeliveryFee
+          ? calculateFastFoodDeliveryFee(
+            resolvedRecord.get ? resolvedRecord.get({ plain: true }) : resolvedRecord,
+            { systemDeliveryFee, vendorFees: vendorFeesMap },
+            { preparationChoice: effectiveChoice }
+          )
           : rawDeliveryFee / prevQty;
         const unitCommission = (parseFloat(existingItem.itemCommission) || 0) / prevQty;
 
@@ -241,7 +236,8 @@ const mergeCart = async (req, res) => {
           quantity: newQuantity,
           total: unitPrice * newQuantity,
           deliveryFee: type === 'fastfood' ? unitDeliveryFee : unitDeliveryFee * newQuantity,
-          itemCommission: unitCommission * newQuantity
+          itemCommission: unitCommission * newQuantity,
+          ...(type === 'fastfood' && effectiveChoice ? { preparationChoice: effectiveChoice } : {})
         }, { transaction: t });
       } else {
         // Resolve valid unit price fallback so missing price in guest storage never rolls back the merge
@@ -251,7 +247,13 @@ const mergeCart = async (req, res) => {
         const unitPrice = Number.isFinite(Number(item.price)) && Number(item.price) > 0
           ? Number(item.price)
           : fallbackPrice;
-        const safeDeliveryFee = Number.isFinite(Number(item.deliveryFee)) ? Number(item.deliveryFee) : 0;
+        const safeDeliveryFee = type === 'fastfood'
+          ? calculateFastFoodDeliveryFee(
+            resolvedRecord.get ? resolvedRecord.get({ plain: true }) : resolvedRecord,
+            { systemDeliveryFee, vendorFees: vendorFeesMap },
+            { preparationChoice: normalizedPrepChoice }
+          )
+          : (Number.isFinite(Number(item.deliveryFee)) ? Number(item.deliveryFee) : 0);
         const safeCommission = Number.isFinite(Number(item.itemCommission)) ? Number(item.itemCommission) : 0;
 
         await Cart.create({
@@ -264,6 +266,7 @@ const mergeCart = async (req, res) => {
           variantId: normalizedVariantId,
           comboId: normalizedComboId,
           batchId: normalizedBatchId,
+          preparationChoice: type === 'fastfood' ? normalizedPrepChoice : null,
           quantity: safeQty,
           price: unitPrice,
           total: Number.isFinite(Number(item.total)) && Number(item.total) > 0
@@ -319,7 +322,7 @@ const getCartDataInternal = async (userId, cartType = 'personal') => {
           'id', 'name', 'mainImage', 'preparationTimeMinutes', 'displayPrice', 'basePrice', 'discountPrice', 'discountPercentage',
           'vendor', 'isAvailable', 'availabilityMode', 'availableFrom', 'availableTo',
           'availabilityDays', 'isActive', 'approved', 'deletedAt',
-          'deliveryFee', 'preparationType', 'readyQuantity', 'prepareOnOrderDeliveryFee', 'readyToOrderDeliveryFee',
+          'preparationType', 'readyQuantity', 'prepareOnOrderDeliveryFee', 'readyToOrderDeliveryFee',
           'marketingEnabled', 'marketingCommission', 'marketingCommissionType',
           'sizeVariants', 'comboOptions'
         ],
@@ -373,12 +376,25 @@ const getCartDataInternal = async (userId, cartType = 'personal') => {
   });
 
   // Calculate totals & Commission
+  const [vendorFeesMap, systemRouteFee] = await Promise.all([
+    getVendorFastFoodFeesMap(),
+    getSystemFastFoodRouteFee()
+  ]);
+
   let subtotal = 0;
   let totalCommission = 0;
   let totalDeliveryFee = 0;
 
   validItems.forEach((item) => {
     try {
+      if (item.itemType === 'fastfood' && item.fastFood) {
+        const plainFood = item.fastFood.get ? item.fastFood.get({ plain: true }) : item.fastFood;
+        applyVendorFastFoodFeesToItem(plainFood, vendorFeesMap);
+        if (item.fastFood.setDataValue) {
+          item.fastFood.setDataValue('prepareOnOrderDeliveryFee', plainFood.prepareOnOrderDeliveryFee ?? null);
+          item.fastFood.setDataValue('readyToOrderDeliveryFee', plainFood.readyToOrderDeliveryFee ?? null);
+        }
+      }
       // Enrich cart item with human-readable variant/combo labels for frontend rendering.
       let resolvedVariantName = null;
       let resolvedComboName = null;
@@ -478,13 +494,12 @@ const getCartDataInternal = async (userId, cartType = 'personal') => {
       totalCommission += currentCommission;
 
       if (item.itemType === 'fastfood') {
-        // PRIORITIZE ADMIN-SET SELLER PROFILE FEE -> LIVE ITEM FEE -> STORED CART FEE
-        const vendorProfileFee = item.fastFood?.vendorDetail?.fastFoodDeliveryFee;
-        const lineDeliveryFee = vendorProfileFee !== null && vendorProfileFee !== undefined
-          ? Number(vendorProfileFee)
-          : (item.fastFood?.deliveryFee !== null && item.fastFood?.deliveryFee !== undefined
-            ? Number(item.fastFood.deliveryFee)
-            : Number(item.deliveryFee || 0));
+        // Resolve initial delivery fee from preparation mode & seller configuration
+        const lineDeliveryFee = calculateFastFoodDeliveryFee(
+          item.fastFood,
+          { systemDeliveryFee: systemRouteFee, vendorFees: vendorFeesMap },
+          item
+        );
         item.setDataValue('deliveryFee', lineDeliveryFee);
       } else {
         // Derive unit fee from joined data for robustness
@@ -505,17 +520,10 @@ const getCartDataInternal = async (userId, cartType = 'personal') => {
     }
   });
 
-  let systemRouteFee = 0;
-  try {
-    const { PlatformConfig } = require('../../../database/models.registry');
-    const routeFeesConfig = await PlatformConfig.findOne({ where: { key: 'delivery_route_fees' } });
-    if (routeFeesConfig) {
-      const parsed = typeof routeFeesConfig.value === 'string' ? JSON.parse(routeFeesConfig.value) : routeFeesConfig.value;
-      systemRouteFee = Number(parsed?.seller_to_customer?.fee || 0);
-    }
-  } catch (e) { }
-
-  totalDeliveryFee = calculateGroupedDeliveryFee(validItems, { systemDeliveryFee: systemRouteFee });
+  totalDeliveryFee = calculateGroupedDeliveryFee(validItems, {
+    systemDeliveryFee: systemRouteFee,
+    vendorFees: vendorFeesMap
+  });
 
   const summary = {
     subtotal,
@@ -569,7 +577,16 @@ const addToCart = async (req, res) => {
     if (isFastFood) {
       console.log('🍔 [CART DEBUG] Looking for FastFood item:', parsedId);
       const { FastFood } = require('../../../database/models.registry');
-      itemDetails = await FastFood.findByPk(parsedId);
+      itemDetails = await FastFood.findByPk(parsedId, {
+        attributes: [
+          'id', 'name', 'mainImage', 'preparationTimeMinutes', 'displayPrice', 'basePrice', 'discountPrice', 'discountPercentage',
+          'vendor', 'isAvailable', 'availabilityMode', 'availableFrom', 'availableTo',
+          'availabilityDays', 'isActive', 'approved', 'deletedAt',
+          'preparationType', 'readyQuantity', 'prepareOnOrderDeliveryFee', 'readyToOrderDeliveryFee',
+          'marketingEnabled', 'marketingCommission', 'marketingCommissionType',
+          'sizeVariants', 'comboOptions'
+        ]
+      });
       console.log('🍔 [CART DEBUG] FastFood found:', itemDetails ? { id: itemDetails.id, name: itemDetails.name, price: itemDetails.displayPrice } : 'NOT FOUND');
 
       if (!itemDetails) {
@@ -712,8 +729,22 @@ const addToCart = async (req, res) => {
 
     const total = price * parsedQuantity;
 
-    // Fastfood delivery fee is charged once per seller, not per quantity.
-    const itemDeliveryFee = Number(itemDetails.deliveryFee || 0);
+    // Fastfood initial delivery fee is mode-dependent (ready vs prepared on order), charged once per seller (scaled on qty in summary/checkout).
+    let itemDeliveryFee = 0;
+    const normalizedPrepChoice = normalizeNullableText(preparationChoice);
+    if (isFastFood) {
+      const [vendorFeesMap, systemDeliveryFee] = await Promise.all([
+        getVendorFastFoodFeesMap(),
+        getSystemFastFoodRouteFee()
+      ]);
+      itemDeliveryFee = calculateFastFoodDeliveryFee(
+        itemDetails,
+        { systemDeliveryFee, vendorFees: vendorFeesMap },
+        { preparationChoice: normalizedPrepChoice }
+      );
+    } else {
+      itemDeliveryFee = Number(itemDetails.deliveryFee || 0);
+    }
     const totalDeliveryFee = isFastFood ? itemDeliveryFee : itemDeliveryFee * parsedQuantity;
 
     // Calculate item commission (total commission for this cart item) using centralized utility
@@ -753,9 +784,21 @@ const addToCart = async (req, res) => {
       const newTotal = unitPrice * newQuantity;
       const newItemCommission = calculateItemCommission(itemDetails, unitPrice, newQuantity);
 
-      // Delivery fee logic alignment: Fastfood is once per seller, others are per-item
-      const unitDeliveryFee = Number(itemDetails.deliveryFee || 0);
-      const newDeliveryFee = isFastFood ? unitDeliveryFee : unitDeliveryFee * newQuantity;
+      // Re-resolve mode-specific initial delivery fee if customer specified preparationChoice
+      const effectivePrepChoice = normalizedPrepChoice || existingCartItem.preparationChoice || null;
+      let updatedUnitFee = itemDeliveryFee;
+      if (isFastFood && normalizedPrepChoice && normalizedPrepChoice !== existingCartItem.preparationChoice) {
+        const [vendorFeesMap, systemDeliveryFee] = await Promise.all([
+          getVendorFastFoodFeesMap(),
+          getSystemFastFoodRouteFee()
+        ]);
+        updatedUnitFee = calculateFastFoodDeliveryFee(
+          itemDetails,
+          { systemDeliveryFee, vendorFees: vendorFeesMap },
+          { preparationChoice: effectivePrepChoice }
+        );
+      }
+      const newDeliveryFee = isFastFood ? updatedUnitFee : updatedUnitFee * newQuantity;
 
       console.log(`ℹ️ [CART DEBUG] Incrementing quantity for item ID ${existingCartItem.id} (Type: ${type}) to ${newQuantity}`);
 
@@ -763,7 +806,8 @@ const addToCart = async (req, res) => {
         quantity: newQuantity,
         total: newTotal,
         deliveryFee: newDeliveryFee,
-        itemCommission: newItemCommission
+        itemCommission: newItemCommission,
+        ...(isFastFood && effectivePrepChoice ? { preparationChoice: effectivePrepChoice } : {})
       });
 
       const cartData = await getCartDataInternal(userId, cartType);
@@ -987,8 +1031,21 @@ const updateCartItem = async (req, res) => {
     // Recalculate item commission and delivery fee
     const itemDetails = isFastFood ? cartItem.fastFood : (isService ? cartItem.service : cartItem.product);
     const itemCommission = calculateItemCommission(itemDetails, price, quantity);
-    const itemDeliveryFee = Number(itemDetails?.deliveryFee || 0);
-    const totalDeliveryFee = isFastFood ? itemDeliveryFee : itemDeliveryFee * quantity;
+    let totalDeliveryFee = 0;
+    if (isFastFood) {
+      const [vendorFeesMap, systemDeliveryFee] = await Promise.all([
+        getVendorFastFoodFeesMap(),
+        getSystemFastFoodRouteFee()
+      ]);
+      totalDeliveryFee = calculateFastFoodDeliveryFee(
+        itemDetails,
+        { systemDeliveryFee, vendorFees: vendorFeesMap },
+        cartItem
+      );
+    } else {
+      const itemDeliveryFee = Number(itemDetails?.deliveryFee || 0);
+      totalDeliveryFee = itemDeliveryFee * quantity;
+    }
 
     console.log('💰 [CART DEBUG] Recalculated values in updateCartItem:', { price, quantity, total, itemCommission, totalDeliveryFee });
 

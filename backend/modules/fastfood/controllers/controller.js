@@ -20,6 +20,11 @@ const { optimizeImage } = require('../../../utils/imageValidation');
 const { normalizeItemName } = require('../../../utils/itemNamePolicy');
 const { deleteFiles } = require('../../../utils/fileCleanup');
 const { isFastFoodOpen } = require('../../../utils/fastFoodUtils');
+const {
+    getVendorFastFoodFeesMap,
+    applyVendorFastFoodFeesToItem,
+    normalizeOptionalFee
+} = require('../../../utils/fastfoodWorkerNotifier');
 
 // Helper function to calculate distance using Haversine formula
 const calculateDistance = (lat1, lon1, lat2, lon2) => {
@@ -351,8 +356,9 @@ exports.getAllFastFoods = async (req, res) => {
         }
 
         // Convert cached plain rows and compute live distance + open status in memory
+        const vendorFeesMap = await getVendorFastFoodFeesMap();
         let fastFoods = fastFoodsPlain.map(item => {
-            const plain = { ...item };
+            const plain = applyVendorFastFoodFeesToItem({ ...item }, vendorFeesMap);
 
             // Add distance if coordinates provided
             if (userLat && userLng && plain.vendorLat && plain.vendorLng) {
@@ -368,9 +374,6 @@ exports.getAllFastFoods = async (req, res) => {
 
             // Add open status
             plain.isOpen = isFastFoodOpen(plain);
-
-            // Return raw preparation-specific fees - frontend will choose based on customer's section
-            // No need to calculate here, just ensure the fields are present
 
             return plain;
         });
@@ -476,7 +479,11 @@ exports.getFastFoodById = async (req, res) => {
             return res.status(404).json({ success: false, message: 'Fast food item not found or not currently active' });
         }
 
-        const plainFastFood = fastFood.get ? fastFood.get({ plain: true }) : fastFood;
+        const vendorFeesMap = await getVendorFastFoodFeesMap();
+        const plainFastFood = applyVendorFastFoodFeesToItem(
+            fastFood.get ? fastFood.get({ plain: true }) : { ...fastFood },
+            vendorFeesMap
+        );
 
         // Return raw preparation-specific fees - frontend will choose based on customer's section
         // No calculated fee needed here
@@ -649,36 +656,39 @@ exports.createFastFood = async (req, res, next) => {
                     });
                 }
 
-                // Prefer admin-configured seller profile delivery fee when present
+                // Prefer admin-configured per-seller dual delivery fees when present
                 const targetVendorId = createData.vendor || req.user.id;
-                const feeVendorProfile = await User.findByPk(targetVendorId, {
-                    attributes: ['id', 'fastFoodDeliveryFee']
-                });
+                const [feeVendorProfile, vendorFeesMap] = await Promise.all([
+                    User.findByPk(targetVendorId, { attributes: ['id', 'fastFoodDeliveryFee'] }),
+                    getVendorFastFoodFeesMap()
+                ]);
+                const sellerFeeEntry = vendorFeesMap?.[String(targetVendorId)] || null;
+                if (createData.prepareOnOrderDeliveryFee == null || createData.prepareOnOrderDeliveryFee === '') {
+                    const inheritedMto = normalizeOptionalFee(sellerFeeEntry?.prepareOnOrderDeliveryFee);
+                    if (inheritedMto !== null) createData.prepareOnOrderDeliveryFee = inheritedMto;
+                } else {
+                    createData.prepareOnOrderDeliveryFee = normalizeOptionalFee(createData.prepareOnOrderDeliveryFee);
+                }
+                if (createData.readyToOrderDeliveryFee == null || createData.readyToOrderDeliveryFee === '') {
+                    const inheritedRto = normalizeOptionalFee(sellerFeeEntry?.readyToOrderDeliveryFee);
+                    if (inheritedRto !== null) createData.readyToOrderDeliveryFee = inheritedRto;
+                } else {
+                    createData.readyToOrderDeliveryFee = normalizeOptionalFee(createData.readyToOrderDeliveryFee);
+                }
+
                 const sellerProfileFee = normalizeDeliveryFee(feeVendorProfile?.fastFoodDeliveryFee);
-                if (sellerProfileFee !== null) {
+                const resolvedDualFee = normalizeOptionalFee(createData.prepareOnOrderDeliveryFee) ?? normalizeOptionalFee(createData.readyToOrderDeliveryFee);
+                if (sellerProfileFee !== null && createData.deliveryFee == null) {
                     createData.deliveryFee = sellerProfileFee;
-                    createData.deliveryFeeType = sellerProfileFee === 0 ? 'free' : 'flat';
+                } else if (resolvedDualFee !== null && (createData.deliveryFee === undefined || createData.deliveryFee === null || createData.deliveryFee === '')) {
+                    createData.deliveryFee = resolvedDualFee;
                 }
 
-                // VALIDATION: deliveryFee must be set before approval
-                // null = not set, 0 = free delivery, >0 = fee amount
-                if (createData.deliveryFee === undefined || createData.deliveryFee === null || createData.deliveryFee === '') {
-                    return res.status(400).json({
-                        success: false,
-                        message: 'Delivery Fee is required before approval. Set Fast Food Delivery Fee on the seller profile or specify the fee amount.'
-                    });
-                }
-
-                // Ensure deliveryFee is a valid number >= 0
                 const deliveryFeeValue = normalizeDeliveryFee(createData.deliveryFee);
-                if (deliveryFeeValue === null) {
-                    return res.status(400).json({
-                        success: false,
-                        message: 'Delivery Fee must be a number greater than or equal to 0 (0 means free delivery).'
-                    });
+                if (deliveryFeeValue !== null) {
+                    createData.deliveryFee = deliveryFeeValue;
+                    createData.deliveryFeeType = deliveryFeeValue === 0 ? 'free' : 'flat';
                 }
-
-                createData.deliveryFee = deliveryFeeValue;
 
                 createData.approved = true;
                 createData.reviewStatus = 'approved';
@@ -694,12 +704,24 @@ exports.createFastFood = async (req, res, next) => {
                 createData.vendor = req.user.id;
             }
         } else {
-            // Regular Sellers / Vendors cannot set deliveryFee directly; inherit admin-assigned seller fee if set
+            // Regular Sellers / Vendors cannot set deliveryFee directly; inherit admin-assigned seller fees if set
             delete createData.deliveryFee;
             delete createData.deliveryFeeType;
-            const sellerProfile = await User.findByPk(req.user.id, {
-                attributes: ['id', 'fastFoodDeliveryFee']
-            });
+            delete createData.prepareOnOrderDeliveryFee;
+            delete createData.readyToOrderDeliveryFee;
+            const [sellerProfile, vendorFeesMap] = await Promise.all([
+                User.findByPk(req.user.id, { attributes: ['id', 'fastFoodDeliveryFee'] }),
+                getVendorFastFoodFeesMap()
+            ]);
+            const sellerFeeEntry = vendorFeesMap?.[String(req.user.id)] || null;
+            if (sellerFeeEntry) {
+                if (normalizeOptionalFee(sellerFeeEntry.prepareOnOrderDeliveryFee) !== null) {
+                    createData.prepareOnOrderDeliveryFee = normalizeOptionalFee(sellerFeeEntry.prepareOnOrderDeliveryFee);
+                }
+                if (normalizeOptionalFee(sellerFeeEntry.readyToOrderDeliveryFee) !== null) {
+                    createData.readyToOrderDeliveryFee = normalizeOptionalFee(sellerFeeEntry.readyToOrderDeliveryFee);
+                }
+            }
             const sellerProfileFee = normalizeDeliveryFee(sellerProfile?.fastFoodDeliveryFee);
             if (sellerProfileFee !== null) {
                 createData.deliveryFee = sellerProfileFee;
@@ -877,7 +899,9 @@ exports.updateFastFood = async (req, res, next) => {
         // Prepare update data early to avoid TDZ (Temporal Dead Zone) in production
         const updateData = { ...req.body };
 
-        const fastFood = await FastFood.findByPk(req.params.id);
+        const fastFood = await FastFood.findByPk(req.params.id, {
+            attributes: { exclude: ['deliveryFee'] }
+        });
         if (!fastFood) {
             return res.status(404).json({ success: false, message: 'Fast food item not found' });
         }
@@ -1066,6 +1090,8 @@ exports.updateFastFood = async (req, res, next) => {
             // Sellers cannot set or alter fast food delivery fee (admin-only on seller profile)
             delete updateData.deliveryFee;
             delete updateData.deliveryFeeType;
+            delete updateData.prepareOnOrderDeliveryFee;
+            delete updateData.readyToOrderDeliveryFee;
         }
 
         if (isPrivileged) {
@@ -1088,9 +1114,17 @@ exports.updateFastFood = async (req, res, next) => {
                 if (newApprovalStatus === true && (isFirstTimeApproval || isModifyingPricingOrLocation)) {
                     const finalDisplayPriceForValidation = updateData.displayPrice !== undefined ? parseFloat(updateData.displayPrice) : parseFloat(fastFood.displayPrice || 0);
                     const finalBasePriceForValidation = updateData.basePrice !== undefined ? parseFloat(updateData.basePrice) : parseFloat(fastFood.basePrice || 0);
-                    const feeVendorProfile = await User.findByPk(fastFood.vendor, {
-                        attributes: ['id', 'fastFoodDeliveryFee']
-                    });
+                    const [feeVendorProfile, vendorFeesMap] = await Promise.all([
+                        User.findByPk(fastFood.vendor, { attributes: ['id', 'fastFoodDeliveryFee'] }),
+                        getVendorFastFoodFeesMap()
+                    ]);
+                    const sellerFeeEntry = vendorFeesMap?.[String(fastFood.vendor)] || null;
+                    if (fastFood.prepareOnOrderDeliveryFee == null && updateData.prepareOnOrderDeliveryFee == null && sellerFeeEntry?.prepareOnOrderDeliveryFee != null) {
+                        updateData.prepareOnOrderDeliveryFee = normalizeOptionalFee(sellerFeeEntry.prepareOnOrderDeliveryFee);
+                    }
+                    if (fastFood.readyToOrderDeliveryFee == null && updateData.readyToOrderDeliveryFee == null && sellerFeeEntry?.readyToOrderDeliveryFee != null) {
+                        updateData.readyToOrderDeliveryFee = normalizeOptionalFee(sellerFeeEntry.readyToOrderDeliveryFee);
+                    }
                     const sellerProfileFee = normalizeDeliveryFee(feeVendorProfile?.fastFoodDeliveryFee);
                     const finalDeliveryFeeForValidation = sellerProfileFee !== null
                         ? sellerProfileFee
@@ -1413,7 +1447,9 @@ exports.updateFastFood = async (req, res, next) => {
 exports.deleteFastFood = async (req, res) => {
     try {
         const { reason } = req.body;
-        const fastFood = await FastFood.findByPk(req.params.id);
+        const fastFood = await FastFood.findByPk(req.params.id, {
+            attributes: { exclude: ['deliveryFee'] }
+        });
 
         if (!fastFood) {
             return res.status(404).json({ success: false, message: 'Fast food item not found' });
@@ -1544,10 +1580,13 @@ exports.getVendorFastFoods = async (req, res) => {
 
         console.log(`✅ [getVendorFastFoods] DB Query Success: Found ${rows.length} of ${count} items`);
 
-        // Return raw preparation-specific fees - no calculation needed
+        const vendorFeesMap = await getVendorFastFoodFeesMap();
+        const enrichedRows = rows.map(row => applyVendorFastFoodFeesToItem({ ...row }, vendorFeesMap));
+
+        // Return raw preparation-specific fees
         res.status(200).json({
             success: true,
-            data: rows,
+            data: enrichedRows,
             meta: {
                 total: count,
                 page,
@@ -1827,7 +1866,9 @@ exports.toggleFastFoodBoost = async (req, res) => {
         const userRole = String(req.user?.role || '').toLowerCase().replace(/[^a-z0-9]/g, '');
         const isPrivileged = userRole === 'superadmin' || userRole === 'admin';
 
-        const fastFood = await FastFood.findByPk(id);
+        const fastFood = await FastFood.findByPk(id, {
+            attributes: { exclude: ['deliveryFee'] }
+        });
         if (!fastFood) return res.status(404).json({ success: false, message: 'Fast food item not found' });
 
         if (!isPrivileged && fastFood.vendor !== vendorId) {
@@ -1887,7 +1928,9 @@ exports.toggleFastFoodFeature = async (req, res) => {
         const userRole = String(req.user?.role || '').toLowerCase().replace(/[^a-z0-9]/g, '');
         const isPrivileged = userRole === 'superadmin' || userRole === 'admin';
 
-        const fastFood = await FastFood.findByPk(id);
+        const fastFood = await FastFood.findByPk(id, {
+            attributes: { exclude: ['deliveryFee'] }
+        });
         if (!fastFood) return res.status(404).json({ success: false, message: 'Fast food item not found' });
 
         if (!isPrivileged && fastFood.vendor !== vendorId) {
