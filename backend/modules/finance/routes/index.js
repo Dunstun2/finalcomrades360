@@ -18,9 +18,15 @@ const {
     settleLogisticsCharge,
     getWithdrawalHistory
 } = require('../controllers/controller');
-const { 
-    getPlatformWalletDetails, 
-    withdrawPlatformFunds 
+const {
+    getAdminWithdrawals,
+    approveWithdrawal,
+    rejectWithdrawal,
+    getAdminWithdrawalStats
+} = require('../controllers/wallet.controller');
+const {
+    getPlatformWalletDetails,
+    withdrawPlatformFunds
 } = require('../../admin/controllers/controller');
 
 const router = express.Router();
@@ -76,5 +82,11 @@ router.post('/collect-system-revenue', auth, checkRole('admin', 'superadmin', 's
 // Platform Wallet Details
 router.get('/platform-wallet', auth, checkRole('admin', 'superadmin', 'super_admin', 'finance_manager'), getPlatformWalletDetails);
 router.post('/platform-wallet/withdraw', auth, checkRole('super_admin', 'superadmin'), withdrawPlatformFunds);
+
+// Admin Withdrawal Management
+router.get('/admin-withdrawals', auth, checkRole('admin', 'superadmin', 'super_admin', 'finance_manager'), getAdminWithdrawals);
+router.get('/admin-withdrawals/stats', auth, checkRole('admin', 'superadmin', 'super_admin', 'finance_manager'), getAdminWithdrawalStats);
+router.post('/admin-withdrawals/:txId/approve', auth, checkRole('admin', 'superadmin', 'super_admin', 'finance_manager'), approveWithdrawal);
+router.post('/admin-withdrawals/:txId/reject', auth, checkRole('admin', 'superadmin', 'super_admin', 'finance_manager'), rejectWithdrawal);
 
 module.exports = router;
