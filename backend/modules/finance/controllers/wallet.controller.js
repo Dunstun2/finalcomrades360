@@ -447,6 +447,12 @@ const withdraw = async (req, res) => {
         walletType: 'customer'
       }, { transaction: t });
 
+      // 3. CRITICAL: Update the actual Wallet balance
+      await wallet.increment({ balance: amount }, { transaction: t });
+      await wallet.reload({ transaction: t });
+
+      console.log(`💰 [Wallet Transfer] User ${userId}: Transferred KES ${amount} from ${walletType} to customer wallet. New balance: KES ${wallet.balance}`);
+
       await t.commit();
 
       return res.json({
