@@ -248,8 +248,8 @@ function calculateFastFoodDeliveryFee(fastFood, platformConfig = {}, cartItem = 
         if (fastFood.readyToOrderDeliveryFee != null) {
             return parseFloat(fastFood.readyToOrderDeliveryFee);
         }
-        // Fallback to system fee for ready items
-        return systemFee > 0 ? systemFee : parseFloat(fastFood.deliveryFee || 0);
+        // Fallback to system fee for ready items (DO NOT use legacy deliveryFee)
+        return systemFee > 0 ? systemFee : 0;
     }
 
     // SCENARIO 3: Made to Order Only - Use prepareOnOrderDeliveryFee
@@ -257,11 +257,17 @@ function calculateFastFoodDeliveryFee(fastFood, platformConfig = {}, cartItem = 
         if (fastFood.prepareOnOrderDeliveryFee != null) {
             return parseFloat(fastFood.prepareOnOrderDeliveryFee);
         }
+        // Fallback to system fee (DO NOT use legacy deliveryFee)
+        return systemFee > 0 ? systemFee : 0;
     }
 
-    // Fallback: item deliveryFee if defined, otherwise system fee
-    if (fastFood.deliveryFee !== null && fastFood.deliveryFee !== undefined && Number(fastFood.deliveryFee) > 0) {
-        return parseFloat(fastFood.deliveryFee);
+    // Final Fallback: Try preparation-specific fees first, then system fee
+    // DO NOT use legacy deliveryFee field anymore
+    if (fastFood.prepareOnOrderDeliveryFee != null && Number(fastFood.prepareOnOrderDeliveryFee) > 0) {
+        return parseFloat(fastFood.prepareOnOrderDeliveryFee);
+    }
+    if (fastFood.readyToOrderDeliveryFee != null && Number(fastFood.readyToOrderDeliveryFee) > 0) {
+        return parseFloat(fastFood.readyToOrderDeliveryFee);
     }
 
     return systemFee;
