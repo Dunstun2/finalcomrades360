@@ -369,13 +369,8 @@ exports.getAllFastFoods = async (req, res) => {
             // Add open status
             plain.isOpen = isFastFoodOpen(plain);
 
-            // Calculate correct delivery fee based on preparation type
-            // This ensures the API returns the proper fee (prepareOnOrder or readyToOrder)
-            // instead of the legacy deliveryFee field
-            const { calculateFastFoodDeliveryFee } = require('../../../utils/fastfoodWorkerNotifier');
-            plain.calculatedDeliveryFee = calculateFastFoodDeliveryFee(plain, {
-                defaultDeliveryFee: 50 // Platform default fallback
-            });
+            // Return raw preparation-specific fees - frontend will choose based on customer's section
+            // No need to calculate here, just ensure the fields are present
 
             return plain;
         });
@@ -482,21 +477,9 @@ exports.getFastFoodById = async (req, res) => {
         }
 
         const plainFastFood = fastFood.get ? fastFood.get({ plain: true }) : fastFood;
-        if (plainFastFood.vendorDetail?.fastFoodDeliveryFee !== null && plainFastFood.vendorDetail?.fastFoodDeliveryFee !== undefined) {
-            const vendorFee = normalizeDeliveryFee(plainFastFood.vendorDetail.fastFoodDeliveryFee);
-            if (vendorFee !== null) {
-                plainFastFood.deliveryFee = vendorFee;
-                plainFastFood.deliveryFeeType = vendorFee === 0 ? 'free' : 'flat';
-            }
-        }
 
-        // Calculate correct delivery fee based on preparation type
-        // This ensures the API returns the proper fee (prepareOnOrder or readyToOrder)
-        // instead of the legacy deliveryFee field
-        const { calculateFastFoodDeliveryFee } = require('../../../utils/fastfoodWorkerNotifier');
-        plainFastFood.calculatedDeliveryFee = calculateFastFoodDeliveryFee(plainFastFood, {
-            defaultDeliveryFee: 50 // Platform default fallback
-        });
+        // Return raw preparation-specific fees - frontend will choose based on customer's section
+        // No calculated fee needed here
 
         res.status(200).json({ success: true, data: plainFastFood });
     } catch (error) {
@@ -1561,18 +1544,10 @@ exports.getVendorFastFoods = async (req, res) => {
 
         console.log(`✅ [getVendorFastFoods] DB Query Success: Found ${rows.length} of ${count} items`);
 
-        // Calculate correct delivery fee for each item based on preparation type
-        const { calculateFastFoodDeliveryFee } = require('../../../utils/fastfoodWorkerNotifier');
-        const enhancedRows = rows.map(item => ({
-            ...item,
-            calculatedDeliveryFee: calculateFastFoodDeliveryFee(item, {
-                defaultDeliveryFee: 50 // Platform default fallback
-            })
-        }));
-
+        // Return raw preparation-specific fees - no calculation needed
         res.status(200).json({
             success: true,
-            data: enhancedRows,
+            data: rows,
             meta: {
                 total: count,
                 page,

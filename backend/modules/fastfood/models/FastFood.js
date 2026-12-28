@@ -272,13 +272,7 @@ module.exports = (sequelize) => {
             defaultValue: 'fixed',
             allowNull: false
         },
-        deliveryFee: {
-            type: DataTypes.DECIMAL(10, 2),
-            allowNull: true,  // null = not set, 0 = free delivery, >0 = fee amount
-            defaultValue: null,
-            comment: 'Must be set by superadmin during listing. null=not set, 0=free delivery'
-        },
-        // NEW FIELDS: Differentiated delivery fees for fastfood preparation modes
+        // Differentiated delivery fees for fastfood preparation modes
         prepareOnOrderDeliveryFee: {
             type: DataTypes.DECIMAL(10, 2),
             allowNull: true,
@@ -446,7 +440,7 @@ module.exports = (sequelize) => {
                         cacheService.delPattern('fastfood:*'),
                         cacheService.delPattern('homepage:*')
                     ]);
-                } catch {}
+                } catch { }
                 emitRealtimeUpdate('fastfood', { id: fastFood.id });
             },
             afterDestroy: async (fastFood) => {
@@ -456,7 +450,7 @@ module.exports = (sequelize) => {
                         cacheService.delPattern('fastfood:*'),
                         cacheService.delPattern('homepage:*')
                     ]);
-                } catch {}
+                } catch { }
                 emitRealtimeUpdate('fastfood', { id: fastFood.id, deleted: true });
             },
             afterBulkUpdate: async (options) => {
@@ -466,7 +460,7 @@ module.exports = (sequelize) => {
                         cacheService.delPattern('fastfood:*'),
                         cacheService.delPattern('homepage:*')
                     ]);
-                } catch {}
+                } catch { }
                 emitRealtimeUpdate('fastfood');
             }
         }

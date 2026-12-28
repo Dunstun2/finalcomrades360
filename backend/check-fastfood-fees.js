@@ -1,50 +1,55 @@
-const { FastFood, sequelize } = require('./database/models.registry');
+#!/usr/bin/env node
+/**
+ * check-fastfood-fees.js
+ * Check FastFood delivery fees (simplified - no legacy field, no calculated fee)
+ */
+
+require('dotenv').config();
+const { sequelize } = require('./database/database');
+
+const itemName = process.argv[2] || '%';
 
 (async () => {
   try {
-    await sequelize.authenticate();
-    
-    const foods = await FastFood.findAll({
-      attributes: ['id', 'name', 'preparationType', 'readyQuantity', 'prepareOnOrderDeliveryFee', 'readyToOrderDeliveryFee'],
-      limit: 20
+    const query = `
+      SELECT 
+        id, name, category, vendor, preparationType, status, approved,
+        prepareOnOrderDeliveryFee, readyToOrderDeliveryFee
+      FROM FastFoods 
+      WHERE name LIKE ?
+      ORDER BY createdAt DESC
+      LIMIT 10
+    `;
+
+    const items = await sequelize.query(query, {
+      replacements: [`%${itemName}%`],
+      type: sequelize.QueryTypes.SELECT
     });
-    
-    console.log(`\nFound ${foods.length} FastFood items:\n`);
+
+    if (items.length === 0) {
+      console.log(`❌ No items found matching "${itemName}"\n`);
+      process.exit(1);
+    }
+
+    console.log(`\n📦 Found ${items.length} item(s):\n`);
     console.log('='.repeat(80));
-    
-    foods.forEach(f => {
-      console.log(`ID: ${f.id}`);
-      console.log(`  Name: ${f.name}`);
-      console.log(`  Preparation Type: ${f.preparationType || 'NOT SET'}`);
-      console.log(`  Ready Quantity: ${f.readyQuantity || 0}`);
-      console.log(`  Prepare on Order Fee: KES ${f.prepareOnOrderDeliveryFee || 'NULL'}`);
-      console.log(`  Ready to Order Fee: KES ${f.readyToOrderDeliveryFee || 'NULL'}`);
-      
-      // Determine mode
-      const isReady = f.preparationType === 'ready';
-      const isMadeToOrder = f.preparationType === 'made_to_order' && (!f.readyQuantity || f.readyQuantity === 0);
-      const isBoth = f.preparationType === 'made_to_order' && f.readyQuantity > 0;
-      
-      let mode = 'UNKNOWN';
-      if (isReady) mode = 'READY ONLY';
-      if (isMadeToOrder) mode = 'MADE TO ORDER ONLY';
-      if (isBoth) mode = 'BOTH (FLEXIBLE)';
-      
-      console.log(`  Mode: ${mode}`);
-      console.log('  ' + '-'.repeat(76));
+
+    items.forEach((item, index) => {
+      console.log(`\n[${index + 1}] ${item.name} (ID: ${item.id})`);
+      console.log(`    Vendor: ${item.vendor} | Category: ${item.category}`);
+      console.log(`    Type: ${item.preparationType} | Status: ${item.status} | Approved: ${item.approved ? 'Yes' : 'No'}`);
+      console.log(`    💰 Delivery Fees:`);
+      console.log(`       Prepare on Order: KSh ${item.prepareOnOrderDeliveryFee || 'Not Set'}`);
+      console.log(`       Ready to Order: KSh ${item.readyToOrderDeliveryFee || 'Not Set'}`);
     });
-    
-    console.log('='.repeat(80));
-    
-    // Count items needing fee updates
-    const needingFees = foods.filter(f => !f.prepareOnOrderDeliveryFee && !f.readyToOrderDeliveryFee);
-    console.log(`\n⚠️  ${needingFees.length} items have no delivery fees set\n`);
-    
-    await sequelize.close();
+
+    console.log('\n' + '='.repeat(80) + '\n');
+
     process.exit(0);
-  } catch (error) {
-    console.error('Error:', error.message);
-    await sequelize.close();
+  } catch (err) {
+    console.error('❌ Error:', err.message);
     process.exit(1);
+  } finally {
+    await sequelize.close();
   }
 })();
