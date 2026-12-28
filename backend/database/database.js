@@ -422,6 +422,62 @@ const testConnection = async () => {
       console.warn('⚠️ Warning: Subscription benefit self-healing check:', subColErr.message);
     }
 
+    // Self-healing: Ensure Wallet.walletCode exists and existing wallets have unique 9-char codes
+    try {
+      const isSqlite = dbConfig.dialect === 'sqlite';
+      let existingWalletCols = new Set();
+      if (isSqlite) {
+        const [cols] = await sequelize.query('PRAGMA table_info(`Wallet`);');
+        existingWalletCols = new Set(cols.map(c => c.name.toLowerCase()));
+      } else {
+        const [cols] = await sequelize.query('DESCRIBE `Wallet`;');
+        existingWalletCols = new Set(cols.map(c => c.Field.toLowerCase()));
+      }
+      if (!existingWalletCols.has('walletcode')) {
+        await sequelize.query('ALTER TABLE `Wallet` ADD COLUMN `walletCode` VARCHAR(16) NULL;');
+        try {
+          await sequelize.query('CREATE UNIQUE INDEX `idx_wallet_wallet_code` ON `Wallet` (`walletCode`);');
+        } catch (_) { }
+        console.error("✅ [Self-Healing] Added missing column 'walletCode' to Wallet table.");
+      }
+      const [missingCodeRows] = await sequelize.query('SELECT id FROM `Wallet` WHERE `walletCode` IS NULL OR `walletCode` = "";');
+      if (Array.isArray(missingCodeRows) && missingCodeRows.length > 0) {
+        const crypto = require('crypto');
+        const letters = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+        const digits = '23456789';
+        const alphanum = letters + digits;
+        const [allCodes] = await sequelize.query('SELECT `walletCode` FROM `Wallet` WHERE `walletCode` IS NOT NULL;');
+        const used = new Set((allCodes || []).map(r => String(r.walletCode).toUpperCase()));
+        for (const r of missingCodeRows) {
+          let code = null;
+          for (let i = 0; i < 40; i++) {
+            const chars = [];
+            for (let k = 0; k < 4; k++) {
+              chars.push(digits[crypto.randomInt(digits.length)]);
+              chars.push(letters[crypto.randomInt(letters.length)]);
+            }
+            while (chars.length < 9) chars.push(alphanum[crypto.randomInt(alphanum.length)]);
+            for (let j = chars.length - 1; j > 0; j--) {
+              const swapIdx = crypto.randomInt(j + 1);
+              [chars[j], chars[swapIdx]] = [chars[swapIdx], chars[j]];
+            }
+            const cand = chars.join('');
+            if (!used.has(cand)) { used.add(cand); code = cand; break; }
+          }
+          if (code) {
+            await sequelize.query('UPDATE `Wallet` SET `walletCode` = :code WHERE `id` = :id;', {
+              replacements: { code, id: r.id }
+            });
+          }
+        }
+        console.error(`✅ [Self-Healing] Backfilled walletCode for ${missingCodeRows.length} wallet(s).`);
+      }
+    } catch (walletColErr) {
+      if (!walletColErr.message?.includes('duplicate column') && !walletColErr.message?.includes('already exists')) {
+        console.warn('⚠️ Warning: Wallet walletCode self-healing check:', walletColErr.message);
+      }
+    }
+
     // Self-healing: Ensure standard subscription features exist in database
     try {
       const { seedStandardFeatures } = require('./seeds/seed-standard-features');
@@ -536,14 +592,21 @@ const testConnection = async () => {
           value: JSON.stringify({
             referralSplit: { primary: 0.6, secondary: 0.4 },
             minPayout: {
+              customer: 100,
               seller: 1000,
               marketer: 500,
               delivery_agent: 200,
               station_manager: 500,
               warehouse_manager: 1000,
               service_provider: 500
-            }
-
+            },
+            withdrawalTiers: [
+              { min: 100, max: 500, feeType: 'flat', fee: 15, feePercent: 0 },
+              { min: 501, max: 1500, feeType: 'flat', fee: 25, feePercent: 0 },
+              { min: 1501, max: 5000, feeType: 'flat', fee: 45, feePercent: 0 },
+              { min: 5001, max: 20000, feeType: 'flat', fee: 75, feePercent: 0 },
+              { min: 20001, max: null, feeType: 'flat', fee: 120, feePercent: 0 }
+            ]
           })
         },
         {

@@ -22,23 +22,27 @@ const RoleSwitcher = ({ className = '', inDropdown = false, onClose = () => { } 
   const [feedback, setFeedback] = useState(null);
   const [selectedRole, setSelectedRole] = useState(null); // Track manually selected role
 
-  // Check if user is admin or superadmin
-  const isAdmin = user?.role === 'superadmin' ||
-    user?.role === 'admin' ||
-    user?.roles?.includes('superadmin') ||
-    user?.roles?.includes('super_admin') ||
-    user?.roles?.includes('admin');
+  // Normalize helper
+  const normalizeRole = (r) => String(r || '').toLowerCase().replace(/[^a-z0-9_]/g, '');
 
   // Get all user roles (combine role and roles array)
-  const userRoles = Array.isArray(user?.roles) ? user.roles : [];
-  const allUserRoles = user?.role ? [user.role, ...userRoles] : userRoles;
-  const uniqueUserRoles = [...new Set(allUserRoles)]; // Remove duplicates
+  const rawUserRoles = Array.isArray(user?.roles)
+    ? user.roles
+    : (typeof user?.roles === 'string'
+      ? (() => { try { const parsed = JSON.parse(user.roles); return Array.isArray(parsed) ? parsed : [user.roles]; } catch { return [user.roles]; } })()
+      : []);
+  const allUserRoles = user?.role ? [user.role, ...rawUserRoles] : rawUserRoles;
+  const uniqueUserRoles = [...new Set(allUserRoles.map(normalizeRole).filter(Boolean))]; // Remove duplicates
 
-  // Don't show if user only has customer role or single role (unless admin)
-  if (uniqueUserRoles.length <= 1 && !isAdmin) return null;
+  // Only superadmin / super_admin can see and access all dashboards
+  const isSuperAdmin = uniqueUserRoles.includes('superadmin') || uniqueUserRoles.includes('super_admin');
+
+  // Don't show if user has at most one role (unless superadmin)
+  if (uniqueUserRoles.length <= 1 && !isSuperAdmin) return null;
 
   const allAvailableRoles = [
     { value: 'superadmin', label: 'Super Admin', icon: ShieldCheck, color: 'text-purple-600', path: '/dashboard' },
+    { value: 'admin', label: 'Admin', icon: ShieldCheck, color: 'text-purple-600', path: '/dashboard' },
     { value: 'seller', label: 'Seller', icon: ShoppingBag, color: 'text-green-600', path: '/seller' },
     { value: 'marketer', label: 'Marketer', icon: Megaphone, color: 'text-orange-600', path: '/marketing' },
     { value: 'delivery_agent', label: 'Delivery Agent', icon: Truck, color: 'text-indigo-600', path: '/delivery' },
@@ -48,16 +52,15 @@ const RoleSwitcher = ({ className = '', inDropdown = false, onClose = () => { } 
     { value: 'service_provider', label: 'Service Provider', icon: ShieldCheck, color: 'text-amber-600', path: '/dashboard/service-provider' },
   ];
 
-  // For admins, show all common roles to give them access to any dashboard as their own account
-  // For regular users, show only their approved roles (excluding customer)
-  // Treat 'admin' and 'superadmin' as the same role
+  // Map legacy 'super_admin' alias to 'superadmin' without promoting plain 'admin'
   const normalizedUserRoles = uniqueUserRoles.map(role =>
-    (role === 'admin' || role === 'super_admin') ? 'superadmin' : role
+    role === 'super_admin' ? 'superadmin' : role
   );
 
-  const availableRoles = isAdmin
+  // Superadmin sees all dashboards; everyone else (including plain admin) sees only the roles they currently hold
+  const availableRoles = isSuperAdmin
     ? allAvailableRoles.filter(r => ['superadmin', 'seller', 'marketer', 'delivery_agent', 'ops_manager', 'logistics_manager', 'finance_manager', 'service_provider'].includes(r.value))
-    : allAvailableRoles.filter(role => normalizedUserRoles.includes(role.value) && role.value !== 'customer');
+    : allAvailableRoles.filter(role => normalizedUserRoles.includes(role.value) && role.value !== 'customer' && role.value !== 'superadmin');
 
   // If user doesn't have multiple roles to switch between, don't show
   if (availableRoles.length <= 1) return null;
@@ -202,7 +205,7 @@ const RoleSwitcher = ({ className = '', inDropdown = false, onClose = () => { } 
             {/* Footer Info */}
             <div className="border-t border-gray-200 px-4 py-2 bg-gray-50">
               <p className="text-xs text-gray-600">
-                <span className="font-semibold">Note:</span> {isAdmin ? 'You can access all dashboards' : 'Your available roles'}.
+                <span className="font-semibold">Note:</span> {isSuperAdmin ? 'You can access all dashboards' : 'Your available roles'}.
               </p>
             </div>
           </>
@@ -301,7 +304,7 @@ const RoleSwitcher = ({ className = '', inDropdown = false, onClose = () => { } 
                     <RoleIcon className={`w-5 h-5 ${isActive ? 'text-purple-600' : role.color}`} />
                     <div className="flex-1 text-left">
                       <p className="text-sm font-medium">{role.label}</p>
-                      {role.value === 'superadmin' && (
+                      {(role.value === 'superadmin' || role.value === 'admin') && (
                         <p className="text-xs opacity-70">Admin dashboard</p>
                       )}
                     </div>
@@ -316,7 +319,7 @@ const RoleSwitcher = ({ className = '', inDropdown = false, onClose = () => { } 
             {/* Footer Info */}
             <div className="border-t border-gray-200 px-4 py-3 bg-gray-50">
               <p className="text-xs text-gray-600">
-                <span className="font-semibold">Tip:</span> {isAdmin ? 'You can access all dashboards anytime' : 'Switch between your available roles anytime'}.
+                <span className="font-semibold">Tip:</span> {isSuperAdmin ? 'You can access all dashboards anytime' : 'Switch between your available roles anytime'}.
               </p>
             </div>
           </div>

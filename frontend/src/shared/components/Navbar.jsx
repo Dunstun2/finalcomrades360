@@ -289,9 +289,13 @@ export default function Navbar() {
     (isDashboardVisible('station') && (userRoles.includes('station_manager') || userRoles.includes('warehouse_manager') || userRoles.includes('pickup_station_manager'))) ? { to: '/station', label: 'Station Ops', icon: '📦' } : null,
   ].filter(Boolean);
 
-  // Determine if user has RoleSwitcher (multiple roles or is superadmin)
-  const isSuperAdmin = userRoles.includes('admin') || userRoles.includes('super_admin') || userRoles.includes('superadmin');
-  const hasRoleSwitcher = userRoles.length > 1 || isSuperAdmin;
+  // Determine if user has RoleSwitcher (multiple dashboard roles or strictly superadmin)
+  const normalizeRole = (r) => String(r || '').toLowerCase().replace(/[^a-z0-9_]/g, '');
+  const normalizedUserRoles = userRoles.map(normalizeRole).filter(Boolean);
+  const isSuperAdmin = normalizedUserRoles.includes('super_admin') || normalizedUserRoles.includes('superadmin');
+  const switcherSupportedRoles = ['admin', 'seller', 'marketer', 'delivery_agent', 'ops_manager', 'logistics_manager', 'finance_manager', 'service_provider'];
+  const heldDashboardRoles = [...new Set(normalizedUserRoles)].filter(r => switcherSupportedRoles.includes(r));
+  const hasRoleSwitcher = isSuperAdmin || heldDashboardRoles.length > 1;
 
   // Roles that are available in RoleSwitcher (these should NOT show as individual links)
   const roleSwitcherRoles = hasRoleSwitcher
@@ -703,6 +707,12 @@ export default function Navbar() {
                             <RoleSwitcher inDropdown={true} onClose={() => setShowUserDropdown(false)} />
                           ) : (
                             <>
+                              {normalizedUserRoles.includes('admin') && (
+                                <Link to="/dashboard" className="flex items-center px-4 py-2 text-sm text-gray-700 hover:bg-gray-100" onClick={() => setShowUserDropdown(false)}>
+                                  <FaCog className="mr-3 text-gray-400" /> Admin Dashboard
+                                </Link>
+                              )}
+
                               {userRoles.includes('ops_manager') && (
                                 <Link to="/ops" className="flex items-center px-4 py-2 text-sm text-gray-700 hover:bg-gray-100" onClick={() => setShowUserDropdown(false)}>
                                   <FaCogs className="mr-3 text-gray-400" /> Operations Dashboard

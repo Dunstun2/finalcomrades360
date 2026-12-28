@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import { Link } from 'react-router-dom';
 import api from '../../../utils/api';
 import { getSocket } from '../../../shared/services/socket';
 import {
@@ -6,7 +7,7 @@ import {
   Clock, Wallet, History, Settings,
   Search, Eye, ToggleLeft, ToggleRight, Plus, Edit2, Trash2,
   Save, X, ChevronLeft, ChevronRight, TrendingUp, BadgeCheck, Ban,
-  ZoomIn, Edit3, Info
+  ZoomIn, Edit3, Info, ArrowLeft
 } from 'lucide-react';
 
 // ─── Utility ────────────────────────────────────────────────────────────────
@@ -1062,14 +1063,30 @@ export default function AdminDepositRequests() {
   return (
     <div className="max-w-5xl mx-auto p-4 space-y-5">
       {/* Page Header */}
-      <div>
-        <div className="flex items-center gap-2">
-          <Wallet size={22} className="text-emerald-600" />
-          <h2 className="text-xl font-bold text-gray-800">Deposit Management</h2>
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <div className="flex items-center gap-2">
+            <Wallet size={22} className="text-emerald-600" />
+            <h2 className="text-xl font-bold text-gray-800">Deposit Management</h2>
+          </div>
+          <p className="text-sm text-gray-500 mt-0.5 ml-7">
+            Verify customer deposits, review history, and manage accepted deposit methods
+          </p>
         </div>
-        <p className="text-sm text-gray-500 mt-0.5 ml-7">
-          Verify customer deposits, review history, and manage accepted deposit methods
-        </p>
+        <div className="flex flex-wrap items-center gap-2">
+          <Link
+            to="/dashboard/finance/wallets"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200 hover:bg-indigo-100 transition"
+          >
+            <ArrowLeft size={14} /> Back to Wallet Management
+          </Link>
+          <Link
+            to="/dashboard/finance/withdrawals"
+            className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 transition"
+          >
+            Withdrawal Disbursements
+          </Link>
+        </div>
       </div>
 
       <StatsBar pending={pendingCount} />

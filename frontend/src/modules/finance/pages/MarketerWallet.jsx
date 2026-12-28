@@ -12,10 +12,6 @@ const MarketerWallet = () => {
     const [submitting, setSubmitting] = useState(false);
     const [showWithdrawModal, setShowWithdrawModal] = useState(false);
     const [withdrawAmount, setWithdrawAmount] = useState('');
-    const [paymentMethod, setPaymentMethod] = useState('mpesa');
-    const [mpesaNumber, setMpesaNumber] = useState('');
-    const [bankName, setBankName] = useState('');
-    const [accountNumber, setAccountNumber] = useState('');
     const [activeTab, setActiveTab] = useState('pending');
     const [walletData, setWalletData] = useState({
         balance: 0,
@@ -45,56 +41,31 @@ const MarketerWallet = () => {
         const amount = parseFloat(withdrawAmount);
 
         if (isNaN(amount) || amount <= 0) {
-            toast({ title: 'Invalid Amount', description: 'Please enter a valid amount to withdraw.', variant: 'destructive' });
+            toast({ title: 'Invalid Amount', description: 'Please enter a valid amount to transfer.', variant: 'destructive' });
             return;
         }
         if (amount > walletData.balance) {
-            toast({ title: 'Insufficient Balance', description: 'You cannot withdraw more than your available balance.', variant: 'destructive' });
+            toast({ title: 'Insufficient Balance', description: 'You cannot transfer more than your available balance.', variant: 'destructive' });
             return;
         }
-        const isCustomerWallet = paymentMethod === 'customer_wallet';
-        const minPayout = isCustomerWallet ? 10 : (walletData.minPayout || 0);
-        if (minPayout > 0 && amount < minPayout) {
-            toast({ title: 'Below Minimum', description: `Minimum withdrawal amount is KES ${minPayout}.`, variant: 'destructive' });
+        if (amount < 10) {
+            toast({ title: 'Below Minimum', description: 'Minimum transfer to Main Wallet is KES 10.', variant: 'destructive' });
             return;
         }
-        if (paymentMethod === 'mpesa' && !mpesaNumber) {
-            toast({ title: 'Missing Details', description: 'Please enter your M-Pesa number.', variant: 'destructive' });
-            return;
-        }
-        if (paymentMethod === 'mpesa' && !validateKenyanPhone(mpesaNumber)) {
-            toast({ title: 'Invalid Phone', description: PHONE_VALIDATION_ERROR, variant: 'destructive' });
-            return;
-        }
-        if (paymentMethod === 'bank' && (!bankName || !accountNumber)) {
-            toast({ title: 'Missing Details', description: 'Please enter your bank name and account number.', variant: 'destructive' });
-            return;
-        }
-
-        const paymentMeta = paymentMethod === 'mpesa'
-            ? { method: 'mpesa', mpesaNumber }
-            : paymentMethod === 'customer_wallet'
-            ? { method: 'customer_wallet', details: 'Customer Shopping Wallet' }
-            : { method: 'bank', bankName, accountNumber };
 
         setSubmitting(true);
         try {
-            const res = await api.post('/wallet/withdraw', { 
-                amount,
-                paymentMethod,
-                paymentDetails: paymentMethod === 'mpesa' ? mpesaNumber : `${bankName} / ${accountNumber}`,
-                paymentMeta
+            const res = await api.post('/wallet/convert-earnings', {
+                sourceRole: 'marketer',
+                amount
             });
-            toast({ title: 'Request Sent', description: `Your withdrawal request for ${formatPrice(amount)} has been submitted for approval.` });
+            toast({ title: 'Transfer Completed', description: res.data?.message || `Transferred ${formatPrice(amount)} to your Main Wallet.` });
             setShowWithdrawModal(false);
             setWithdrawAmount('');
-            setMpesaNumber('');
-            setBankName('');
-            setAccountNumber('');
             fetchWalletData();
         } catch (error) {
-            console.error('Withdrawal failed:', error);
-            toast({ title: 'Error', description: error.response?.data?.message || 'Failed to submit withdrawal request.', variant: 'destructive' });
+            console.error('Transfer failed:', error);
+            toast({ title: 'Error', description: error.response?.data?.error || error.response?.data?.message || 'Failed to transfer earnings to Main Wallet.', variant: 'destructive' });
         } finally {
             setSubmitting(false);
         }
@@ -134,7 +105,7 @@ const MarketerWallet = () => {
                 <div className="bg-gradient-to-br from-purple-600 to-indigo-700 rounded-2xl p-6 text-white shadow-lg overflow-hidden relative">
                     <div className="relative z-10">
                         <div className="flex justify-between items-start mb-4">
-                            <span className="text-purple-100 font-medium tracking-wide uppercase text-[10px] font-black">Available for Withdrawal</span>
+                            <span className="text-purple-100 font-medium tracking-wide uppercase text-[10px] font-black">Available for Transfer</span>
                             <div className="bg-white/20 p-2 rounded-lg backdrop-blur-md">
                                 <FaCheckCircle className="w-5 h-5" />
                             </div>
@@ -145,7 +116,7 @@ const MarketerWallet = () => {
                             disabled={walletData.balance <= 0}
                             className="bg-white text-purple-700 w-full py-3 rounded-xl font-black text-xs uppercase hover:bg-purple-50 transition-all flex items-center justify-center group shadow-md active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed"
                         >
-                            Request Payout
+                            Transfer to Main Wallet
                             <FaArrowRight className="ml-2 group-hover:translate-x-1 transition-transform" />
                         </button>
                     </div>
@@ -284,8 +255,8 @@ const MarketerWallet = () => {
                                 X
                             </button>
                             <FaWallet className="text-4xl mb-4 opacity-50" />
-                            <h3 className="text-2xl font-black uppercase tracking-tight">Request Payout</h3>
-                            <p className="text-purple-100 font-bold text-sm mt-1">Transfer funds to your account</p>
+                            <h3 className="text-2xl font-black uppercase tracking-tight">Transfer to Main Wallet</h3>
+                            <p className="text-purple-100 font-bold text-sm mt-1">Instant · 0 Fee · Move commissions to Main Wallet</p>
                         </div>
 
                         <div className="p-8">
@@ -297,7 +268,7 @@ const MarketerWallet = () => {
                             <form onSubmit={handleWithdraw}>
                                 <div className="space-y-6">
                                     <div>
-                                        <label className="block text-[10px] font-black text-gray-400 uppercase tracking-widest mb-2">Amount to Withdraw (KES)</label>
+                                        <label className="block text-[10px] font-black text-gray-400 uppercase tracking-widest mb-2">Amount to Transfer (KES)</label>
                                         <div className="relative">
                                             <div className="absolute inset-y-0 left-0 pl-4 flex items-center pointer-events-none">
                                                 <span className="text-gray-400 font-black">KES</span>
@@ -308,100 +279,22 @@ const MarketerWallet = () => {
                                                 onChange={(e) => setWithdrawAmount(e.target.value)}
                                                 placeholder="0.00"
                                                 required
-                                                min={walletData.minPayout || 1}
+                                                min={10}
                                                 max={walletData.balance}
                                                 className={`w-full pl-14 pr-4 py-4 bg-gray-50 border rounded-2xl text-xl font-black focus:outline-none focus:ring-4 transition-all font-mono ${
-                                                    withdrawAmount && parseFloat(withdrawAmount) > 0 && parseFloat(withdrawAmount) < (walletData.minPayout || 0)
+                                                    withdrawAmount && parseFloat(withdrawAmount) > 0 && parseFloat(withdrawAmount) < 10
                                                         ? 'border-red-400 focus:ring-red-500/10 focus:border-red-500'
                                                         : 'border-gray-200 focus:ring-purple-500/10 focus:border-purple-500'
                                                 }`}
                                             />
                                         </div>
-                                        {walletData.minPayout > 0 && (
-                                            <p className={`text-[11px] font-bold mt-2 ${
-                                                withdrawAmount && parseFloat(withdrawAmount) > 0 && parseFloat(withdrawAmount) < walletData.minPayout
-                                                    ? 'text-red-500'
-                                                    : 'text-gray-400'
-                                            }`}>
-                                                Minimum withdrawal: {formatPrice(walletData.minPayout)}
-                                            </p>
-                                        )}
-                                    </div>
-
-                                    {/* Payment Method */}
-                                    <div>
-                                        <label className="block text-[10px] font-black text-gray-400 uppercase tracking-widest mb-2">Withdrawal Destination</label>
-                                        <select
-                                            value={paymentMethod}
-                                            onChange={(e) => {
-                                                setPaymentMethod(e.target.value);
-                                                setMpesaNumber('');
-                                                setBankName('');
-                                                setAccountNumber('');
-                                            }}
-                                            className="w-full px-4 py-3 bg-gray-50 border border-gray-200 rounded-xl text-sm font-bold focus:outline-none focus:border-purple-500 transition-all"
-                                        >
-                                            <option value="mpesa">M-Pesa (Mobile Money)</option>
-                                            <option value="bank">Bank Transfer</option>
-                                            <option value="customer_wallet">Customer Shopping Wallet (0 Fee · Instant)</option>
-                                        </select>
-                                    </div>
-
-                                    {paymentMethod === 'customer_wallet' && (
-                                        <div className="p-3 bg-purple-50 border border-purple-200 rounded-xl text-xs text-purple-900">
-                                            Funds will be transferred immediately to your Comrades360 Customer Shopping Wallet with <strong>0 withdrawal fees</strong>. You can use it right away for checkout.
-                                        </div>
-                                    )}
-
-                                    {paymentMethod === 'mpesa' && (
-                                        <div>
-                                            <label className="block text-[10px] font-black text-gray-400 uppercase tracking-widest mb-2">M-Pesa Number</label>
-                                            <input
-                                                type="tel"
-                                                value={mpesaNumber}
-                                                onChange={(e) => setMpesaNumber(e.target.value)}
-                                                onInput={(e) => e.target.value = formatKenyanPhoneInput(e.target.value)}
-                                                placeholder="e.g. 0712345678 or +254712345678"
-                                                maxLength={13}
-                                                required
-                                                className="w-full px-4 py-3 bg-gray-50 border border-gray-200 rounded-xl text-sm font-bold focus:outline-none focus:border-purple-500 transition-all font-mono"
-                                            />
-                                            <p className="text-[10px] text-gray-400 mt-1">Format: 07/01XXXXXXXX (10 digits) or +254XXXXXXXXX</p>
-                                        </div>
-                                    )}
-
-                                    {paymentMethod === 'bank' && (
-                                        <>
-                                            <div>
-                                                <label className="block text-[10px] font-black text-gray-400 uppercase tracking-widest mb-2">Bank Name</label>
-                                                <input
-                                                    type="text"
-                                                    value={bankName}
-                                                    onChange={(e) => setBankName(e.target.value)}
-                                                    placeholder="e.g. Equity Bank, KCB, Co-op"
-                                                    required
-                                                    className="w-full px-4 py-3 bg-gray-50 border border-gray-200 rounded-xl text-sm font-bold focus:outline-none focus:border-purple-500 transition-all"
-                                                />
-                                            </div>
-                                            <div>
-                                                <label className="block text-[10px] font-black text-gray-400 uppercase tracking-widest mb-2">Account Number</label>
-                                                <input
-                                                    type="text"
-                                                    value={accountNumber}
-                                                    onChange={(e) => setAccountNumber(e.target.value)}
-                                                    placeholder="Enter your bank account number"
-                                                    required
-                                                    className="w-full px-4 py-3 bg-gray-50 border border-gray-200 rounded-xl text-sm font-bold focus:outline-none focus:border-purple-500 transition-all font-mono"
-                                                />
-                                            </div>
-                                        </>
-                                    )}
-
-                                    <div className="bg-orange-50 rounded-2xl p-4 border border-orange-100 flex items-start gap-4">
-                                        <FaExclamationTriangle className="text-orange-500 mt-1 flex-shrink-0" />
-                                        <p className="text-[11px] text-orange-800 font-bold leading-relaxed">
-                                            Payouts are processed within 24-48 hours after admin approval.
+                                        <p className="text-[11px] font-bold mt-2 text-gray-400">
+                                            Minimum transfer: KES 10 · 0 withdrawal fees
                                         </p>
+                                    </div>
+
+                                    <div className="p-4 bg-purple-50 border border-purple-200 rounded-2xl text-xs text-purple-900 leading-relaxed">
+                                        Funds move immediately to your <strong>Main (Customer) Wallet</strong> with <strong>0 fees</strong>. From your Main Wallet, you can spend at checkout or withdraw to M-Pesa or Bank.
                                     </div>
 
                                     <button
@@ -412,7 +305,7 @@ const MarketerWallet = () => {
                                         {submitting ? (
                                             <div className="w-5 h-5 border-3 border-white border-t-transparent rounded-full animate-spin"></div>
                                         ) : (
-                                            <>Confirm Withdrawal <FaArrowRight /></>
+                                            <>Transfer to Main Wallet <FaArrowRight /></>
                                         )}
                                     </button>
                                 </div>

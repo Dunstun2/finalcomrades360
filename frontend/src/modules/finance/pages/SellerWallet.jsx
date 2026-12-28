@@ -112,7 +112,7 @@ const SellerWallet = () => {
                 onClick={() => setShowWithdrawModal(true)}
                 className="bg-white text-green-700 w-full py-2 rounded-xl font-bold text-sm hover:bg-green-50 transition-colors flex items-center justify-center group"
               >
-                Withdraw
+                Transfer to Main Wallet
                 <FaArrowRight className="ml-2 group-hover:translate-x-1 transition-transform" />
               </button>
             </div>

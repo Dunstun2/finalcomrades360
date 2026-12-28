@@ -97,7 +97,7 @@ const StationWallet = () => {
                         onClick={() => setShowWithdrawModal(true)}
                         className="bg-blue-600 hover:bg-blue-700 text-white px-6 py-3 rounded-2xl font-black text-xs uppercase tracking-widest shadow-xl shadow-blue-100 transition-all flex items-center gap-2 active:scale-95"
                     >
-                        <FaArrowUp /> Withdraw Funds
+                        <FaArrowUp /> Transfer to Main Wallet
                     </button>
                 </div>
             </div>

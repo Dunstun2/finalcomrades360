@@ -1356,17 +1356,155 @@ async function notifyWithdrawalRejected(userId, amount, reason) {
 }
 
 /**
- * Notify all admins about a new deposit or withdrawal event.
- * Uses in-app only since admins monitor the dashboard.
+ * Notify sender when they send money to another customer's Main Wallet (0 fee).
  */
-async function notifyAdminsWalletEvent(title, message) {
+async function notifyP2PSent(senderUser, recipientUser, amount, newBalance, txRef, note = '') {
+    const user = senderUser?.id ? senderUser : await User.findByPk(senderUser, { attributes: ['id', 'name', 'phone', 'email'] });
+    if (!user) return;
+
+    const fmtAmount = Number(amount).toLocaleString('en-KE');
+    const fmtBalance = Number(newBalance || 0).toLocaleString('en-KE');
+    const recipientName = recipientUser?.name || 'Customer';
+    const walletUrl = `${getFrontendUrl()}/customer/wallet`;
+    const noteLine = note ? `\nNote: ${note}` : '';
+
+    const defaultTemplate =
+        `Hello {name}, you sent KES {amount} to {recipientName} (0 fee · Ref: {reference}). 💸\n` +
+        `{noteLine}\n` +
+        `New Main Wallet balance: KES {newBalance}\n` +
+        `💼 View your wallet: {walletUrl}`;
+
+    await sendCustomerNotificationAcrossChannels('walletP2PSent', {
+        name: user.name || 'Customer',
+        recipientName,
+        amount: fmtAmount,
+        newBalance: fmtBalance,
+        reference: txRef || 'N/A',
+        noteLine: noteLine.trim(),
+        walletUrl,
+        title: '💸 Money Sent',
+        type: 'info',
+        defaultTemplate
+    }, user);
+}
+
+/**
+ * Notify recipient when they receive money from another customer into their Main Wallet.
+ */
+async function notifyP2PReceived(recipientUser, senderUser, amount, newBalance, txRef, note = '') {
+    const user = recipientUser?.id ? recipientUser : await User.findByPk(recipientUser, { attributes: ['id', 'name', 'phone', 'email'] });
+    if (!user) return;
+
+    const fmtAmount = Number(amount).toLocaleString('en-KE');
+    const fmtBalance = Number(newBalance || 0).toLocaleString('en-KE');
+    const senderName = senderUser?.name || 'Customer';
+    const walletUrl = `${getFrontendUrl()}/customer/wallet`;
+    const noteLine = note ? `\nMessage: "${note}"` : '';
+
+    const defaultTemplate =
+        `Hello {name}, you received KES {amount} from {senderName} into your Main Wallet! 💰\n` +
+        `{noteLine}\n` +
+        `Reference: {reference}\n` +
+        `New Main Wallet balance: KES {newBalance}\n` +
+        `💼 View your wallet: {walletUrl}`;
+
+    await sendCustomerNotificationAcrossChannels('walletP2PReceived', {
+        name: user.name || 'Customer',
+        senderName,
+        amount: fmtAmount,
+        newBalance: fmtBalance,
+        reference: txRef || 'N/A',
+        noteLine: noteLine.trim(),
+        walletUrl,
+        title: '💰 Money Received',
+        type: 'success',
+        defaultTemplate
+    }, user);
+}
+
+/**
+ * Notify user when cleared role-based earnings are transferred into their Main Wallet.
+ */
+async function notifyEarningsTransferred(userId, sourceRole, amount, newBalance) {
+    const user = await User.findByPk(userId, { attributes: ['id', 'name', 'phone', 'email'] });
+    if (!user) return;
+
+    const fmtAmount = Number(amount).toLocaleString('en-KE');
+    const fmtBalance = Number(newBalance || 0).toLocaleString('en-KE');
+    const roleLabel = String(sourceRole || 'role').replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
+    const walletUrl = `${getFrontendUrl()}/customer/wallet`;
+
+    const defaultTemplate =
+        `Hello {name}, KES {amount} from your {roleLabel} earnings has been transferred to your Main Wallet (0 fee). 🔄\n\n` +
+        `New Main Wallet balance: KES {newBalance}\n` +
+        `💼 View your wallet: {walletUrl}`;
+
+    await sendCustomerNotificationAcrossChannels('walletEarningsTransferred', {
+        name: user.name || 'Customer',
+        roleLabel,
+        amount: fmtAmount,
+        newBalance: fmtBalance,
+        walletUrl,
+        title: '🔄 Role Wallet Transfer Completed',
+        type: 'success',
+        defaultTemplate
+    }, user);
+}
+
+/**
+ * Notify customer when an admin credits or debits their Main Wallet.
+ */
+async function notifyWalletAdjusted(userId, adjustType, amount, walletCode, reason, newBalance) {
+    const user = await User.findByPk(userId, { attributes: ['id', 'name', 'phone', 'email'] });
+    if (!user) return;
+
+    const fmtAmount = Number(amount).toLocaleString('en-KE');
+    const fmtBalance = Number(newBalance || 0).toLocaleString('en-KE');
+    const isCredit = adjustType === 'credit';
+    const walletUrl = `${getFrontendUrl()}/customer/wallet`;
+
+    const defaultTemplate = isCredit
+        ? `Hello {name}, KES {amount} has been credited to your Main Wallet ({walletId}). 💰\n\nReason: {reason}\nNew balance: KES {newBalance}\n💼 View your wallet: {walletUrl}`
+        : `Hello {name}, KES {amount} has been debited from your Main Wallet ({walletId}). ⚠️\n\nReason: {reason}\nNew balance: KES {newBalance}\n💼 View your wallet: {walletUrl}`;
+
+    await sendCustomerNotificationAcrossChannels('walletAdminAdjusted', {
+        name: user.name || 'Customer',
+        amount: fmtAmount,
+        walletId: walletCode || 'N/A',
+        reason: reason || 'Admin adjustment',
+        newBalance: fmtBalance,
+        walletUrl,
+        title: isCredit ? '💰 Wallet Credited by Admin' : '⚠️ Wallet Debited by Admin',
+        type: isCredit ? 'success' : 'warning',
+        defaultTemplate
+    }, user);
+}
+
+/**
+ * Notify all admins and finance managers about a wallet event (deposit, withdrawal, send money, transfer).
+ * Uses in-app + live Socket.IO notification:new for dashboard monitoring.
+ */
+async function notifyAdminsWalletEvent(title, message, type = 'warning') {
     try {
-        const admins = await User.findAll({
-            where: { role: ['admin', 'super_admin', 'superadmin'] },
-            attributes: ['id']
+        const allUsers = await User.findAll({
+            attributes: ['id', 'role', 'roles'],
+            raw: true
         });
-        await Promise.all(admins.map(admin =>
-            createNotification(admin.id, title, message, 'warning').catch(() => { })
+        const targetRoles = new Set(['admin', 'super_admin', 'superadmin', 'finance_manager']);
+        const adminIds = allUsers
+            .filter(u => {
+                if (targetRoles.has(String(u.role || '').toLowerCase())) return true;
+                let arr = [];
+                if (Array.isArray(u.roles)) arr = u.roles;
+                else if (typeof u.roles === 'string') {
+                    try { const p = JSON.parse(u.roles); if (Array.isArray(p)) arr = p; } catch { arr = []; }
+                }
+                return arr.some(r => targetRoles.has(String(r || '').toLowerCase()));
+            })
+            .map(u => u.id);
+
+        await Promise.all(adminIds.map(adminId =>
+            createNotification(adminId, title, message, type).catch(() => { })
         ));
     } catch (err) {
         logNotify(`ADMIN_WALLET_NOTIFY_FAIL: ${err.message}`);
@@ -1400,6 +1538,10 @@ module.exports = {
     notifyWithdrawalRequested,
     notifyWithdrawalApproved,
     notifyWithdrawalRejected,
+    notifyP2PSent,
+    notifyP2PReceived,
+    notifyEarningsTransferred,
+    notifyWalletAdjusted,
     notifyAdminsWalletEvent,
     logNotify,
     sendCustomerNotificationAcrossChannels,

@@ -951,35 +951,40 @@ const switchRole = async (req, res, next) => {
       return res.status(404).json({ message: 'User not found.' });
     }
 
-    // Check if user is admin or superadmin
-    const isAdmin = User.isSuperAdmin(user) || user.role === 'admin' ||
-      (Array.isArray(user.roles) && (user.roles.includes('admin') || user.roles.includes('superadmin')));
-
-    if (!isAdmin) {
-      // Regular users can only switch between their approved roles
-      const userRoles = Array.isArray(user.roles) ? user.roles : [user.role || 'customer'];
-      if (!userRoles.includes(targetRole)) {
-        return res.status(403).json({
-          message: 'You can only switch to roles you have been approved for.'
-        });
-      }
-    }
+    // Normalize and validate target role
+    const normalizeRole = (r) => String(r || '').toLowerCase().replace(/[^a-z0-9_]/g, '');
+    const normalizedTarget = normalizeRole(targetRole);
+    const canonicalRole = normalizedTarget === 'super_admin' ? 'superadmin' : normalizedTarget;
 
     // Valid roles list
     const validRoles = ['customer', 'seller', 'marketer', 'delivery_agent', 'admin', 'superadmin',
       'ops_manager', 'logistics_manager', 'finance_manager', 'warehouse_manager',
       'pickup_station_manager', 'service_provider', 'fastfood_worker'];
 
-    // Normalize and validate target role
-    const normalizeRole = (r) => String(r || '').toLowerCase().replace(/[^a-z0-9_]/g, '');
-    const normalizedTarget = normalizeRole(targetRole);
-
-    if (!validRoles.includes(normalizedTarget)) {
+    if (!validRoles.includes(canonicalRole)) {
       return res.status(400).json({ message: `Invalid target role: ${targetRole}` });
     }
 
+    // ONLY superadmin / super_admin can switch to arbitrary dashboards;
+    // all other users (including plain admins) can only switch between roles they currently hold.
+    const isSuperAdmin = User.isSuperAdmin(user);
+
+    if (!isSuperAdmin) {
+      const rawRoles = Array.isArray(user.roles) ? user.roles : [];
+      const heldRoles = [user.role || 'customer', ...rawRoles]
+        .map(normalizeRole)
+        .map(r => (r === 'super_admin' ? 'superadmin' : r))
+        .filter(Boolean);
+
+      if (canonicalRole === 'superadmin' || !heldRoles.includes(canonicalRole)) {
+        return res.status(403).json({
+          message: 'You can only switch to roles you currently hold.'
+        });
+      }
+    }
+
     // Special case: switching back to admin/superadmin clears activeRole
-    if (normalizedTarget === 'superadmin' || normalizedTarget === 'super_admin' || normalizedTarget === 'admin') {
+    if (canonicalRole === 'superadmin' || canonicalRole === 'admin') {
       user.activeRole = null;
       await user.save();
 
@@ -992,24 +997,23 @@ const switchRole = async (req, res, next) => {
       });
     }
 
-    // For admins: Automatically add the role to their roles array if not present
-    // This allows admins to access any dashboard as their own account
-    if (isAdmin) {
+    // Only superadmins automatically get unowned dashboard roles added to their roles array
+    if (isSuperAdmin) {
       let currentRoles = user.roles || [user.role || 'customer'];
       if (!Array.isArray(currentRoles)) {
         currentRoles = [user.role || 'customer'];
       }
 
       // Add the target role if not already present
-      if (!currentRoles.includes(normalizedTarget)) {
-        currentRoles = [...currentRoles, normalizedTarget];
+      if (!currentRoles.includes(canonicalRole)) {
+        currentRoles = [...currentRoles, canonicalRole];
         user.roles = currentRoles;
-        console.log(`[switchRole] Admin ${user.email} granted ${normalizedTarget} role for dashboard access`);
+        console.log(`[switchRole] SuperAdmin ${user.email} granted ${canonicalRole} role for dashboard access`);
       }
     }
 
     // Set the active role
-    user.activeRole = normalizedTarget;
+    user.activeRole = canonicalRole;
     await user.save();
 
     // Create audit notification
@@ -1017,7 +1021,7 @@ const switchRole = async (req, res, next) => {
       await Notification.create({
         userId: user.id,
         title: 'Role Switch',
-        message: `You are now viewing the platform as: ${normalizedTarget}`,
+        message: `You are now viewing the platform as: ${canonicalRole}`,
         type: 'info'
       });
     } catch (notifErr) {
@@ -1025,12 +1029,12 @@ const switchRole = async (req, res, next) => {
     }
 
     const responseUser = sanitizeUserPayload(user.get({ plain: true }));
-    const privilegeNote = isAdmin
-      ? 'You retain all admin privileges.'
+    const privilegeNote = isSuperAdmin
+      ? 'You retain all superadmin privileges.'
       : 'Role switched successfully.';
 
     res.json({
-      message: `Switched to ${normalizedTarget} role. ${privilegeNote}`,
+      message: `Switched to ${canonicalRole} role. ${privilegeNote}`,
       user: responseUser,
       activeRole: user.activeRole,
       effectiveRole: User.getEffectiveRole(user)

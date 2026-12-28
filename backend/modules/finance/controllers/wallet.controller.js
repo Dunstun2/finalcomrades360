@@ -1,5 +1,12 @@
 const { User, Wallet, Transaction, PlatformConfig, sequelize, Subscription, Plan, Benefit, Feature } = require('../../../database/models.registry');
-const { calculateWithdrawalFee, getUserRoleBalances, transferEarningsToCustomerWallet } = require('../../../utils/walletHelpers');
+const { Op } = require('sequelize');
+const { getKenyanPhoneVariants } = require('../../../middleware/validators');
+const {
+  calculateWithdrawalFee,
+  DEFAULT_WITHDRAWAL_TIERS,
+  getUserRoleBalances,
+  transferEarningsToCustomerWallet
+} = require('../../../utils/walletHelpers');
 const {
   createNotification,
   notifyDepositRequested,
@@ -8,38 +15,48 @@ const {
   notifyWithdrawalRequested,
   notifyWithdrawalApproved,
   notifyWithdrawalRejected,
+  notifyP2PSent,
+  notifyP2PReceived,
+  notifyWalletAdjusted,
   notifyAdminsWalletEvent
 } = require('../../../utils/notificationHelpers');
 
 // Admin endpoints for withdrawal management
 const getAdminWithdrawals = async (req, res) => {
   try {
-    const { status = 'pending', role, limit = 50, offset = 0 } = req.query;
+    const { status = 'pending', role, search, limit = 50, offset = 0 } = req.query;
 
-    const where = { type: 'debit', status: status };
-    if (role) where.walletType = role;
+    const where = { type: 'debit', status };
+    if (role && role !== 'all') where.walletType = role;
 
     const { count, rows } = await Transaction.findAndCountAll({
       where,
       include: [{ model: User, as: 'user', attributes: ['id', 'name', 'email', 'phone'] }],
       order: [['createdAt', 'DESC']],
-      limit: parseInt(limit),
-      offset: parseInt(offset)
+      limit: parseInt(limit, 10),
+      offset: parseInt(offset, 10)
     });
 
-    const formatted = rows.map(tx => {
+    const userIds = [...new Set(rows.map(r => r.userId).filter(Boolean))];
+    const wallets = userIds.length
+      ? await Wallet.findAll({ where: { userId: { [Op.in]: userIds } }, attributes: ['userId', 'walletCode'], raw: true })
+      : [];
+    const walletCodeByUser = new Map(wallets.map(w => [w.userId, w.walletCode || null]));
+
+    let formatted = rows.map(tx => {
       let meta = {};
       try { meta = JSON.parse(tx.metadata || '{}'); } catch (e) { }
 
       return {
         id: tx.id,
         userId: tx.userId,
+        walletId: walletCodeByUser.get(tx.userId) || null,
         userName: tx.user?.name || 'Unknown',
         userEmail: tx.user?.email,
         userPhone: tx.user?.phone,
-        amount: tx.amount,
-        fee: tx.fee || 0,
-        netAmount: (tx.amount - (tx.fee || 0)),
+        amount: Number(tx.amount || 0),
+        fee: Number(tx.fee || 0),
+        netAmount: Math.max(0, Number(tx.amount || 0) - Number(tx.fee || 0)),
         status: tx.status,
         description: tx.description,
         note: tx.note,
@@ -47,16 +64,28 @@ const getAdminWithdrawals = async (req, res) => {
         paymentMethod: meta.method || 'unknown',
         paymentDetails: meta.details,
         isExpress: meta.isExpress || false,
+        payoutReference: meta.payoutReference || meta.confirmationReference || null,
+        payoutProofUrl: meta.payoutProofUrl || meta.proofUrl || null,
         createdAt: tx.createdAt,
         metadata: meta
       };
     });
 
+    if (search && String(search).trim()) {
+      const q = String(search).trim().toLowerCase();
+      formatted = formatted.filter(item =>
+        String(item.userName || '').toLowerCase().includes(q) ||
+        String(item.userEmail || '').toLowerCase().includes(q) ||
+        String(item.userPhone || '').toLowerCase().includes(q) ||
+        String(item.walletId || '').toLowerCase().includes(q)
+      );
+    }
+
     res.json({
       success: true,
-      total: count,
-      limit: parseInt(limit),
-      offset: parseInt(offset),
+      total: search ? formatted.length : count,
+      limit: parseInt(limit, 10),
+      offset: parseInt(offset, 10),
       data: formatted
     });
   } catch (error) {
@@ -67,7 +96,7 @@ const getAdminWithdrawals = async (req, res) => {
 
 const approveWithdrawal = async (req, res) => {
   const { txId } = req.params;
-  const { note, confirmationReference } = req.body;
+  const { note, confirmationReference, proofUrl } = req.body;
 
   const t = await sequelize.transaction();
   try {
@@ -77,19 +106,66 @@ const approveWithdrawal = async (req, res) => {
       return res.status(400).json({ error: 'Transaction not found or not pending' });
     }
 
-    const user = await User.findByPk(tx.userId);
+    let meta = {};
+    try {
+      meta = typeof tx.metadata === 'string' ? JSON.parse(tx.metadata || '{}') : (tx.metadata || {});
+    } catch {
+      meta = {};
+    }
+    if (confirmationReference) meta.payoutReference = confirmationReference;
+    if (proofUrl) meta.payoutProofUrl = proofUrl;
+    if (note) meta.adminNote = note;
+    meta.processedAt = new Date().toISOString();
+    meta.processedBy = req.user?.id || null;
 
     await tx.update({
       status: 'completed',
-      description: tx.description + ' (APPROVED)',
-      note: `${tx.note || ''} | Admin note: ${note || ''} | Ref: ${confirmationReference || 'N/A'}`
+      description: `${tx.description || 'Withdrawal'} (APPROVED)`,
+      note: `${tx.note || ''} | Admin note: ${note || ''} | Ref: ${confirmationReference || 'N/A'}`.replace(/^ \| /, ''),
+      metadata: JSON.stringify(meta)
     }, { transaction: t });
+
+    // Credit Platform Wallet for the withdrawal fee if applicable
+    const feeAmt = Number(tx.fee || 0);
+    if (feeAmt > 0) {
+      const { PlatformWallet, PlatformTransaction } = require('../../../database/models.registry');
+      if (PlatformWallet) {
+        const [platformWallet] = await PlatformWallet.findOrCreate({
+          where: { id: 1 },
+          defaults: { balance: 0, totalEarned: 0, totalWithdrawn: 0 },
+          transaction: t,
+          lock: t.LOCK.UPDATE
+        });
+        platformWallet.balance = Number(platformWallet.balance || 0) + feeAmt;
+        platformWallet.totalEarned = Number(platformWallet.totalEarned || 0) + feeAmt;
+        await platformWallet.save({ transaction: t });
+
+        if (PlatformTransaction) {
+          await PlatformTransaction.create({
+            walletId: platformWallet.id,
+            amount: feeAmt,
+            type: 'credit',
+            sourceType: 'withdrawal_fee',
+            referenceId: String(tx.id),
+            description: `Fee for withdrawal TX-${tx.id}`
+          }, { transaction: t });
+        }
+      }
+    }
 
     await t.commit();
 
-    // Notify customer about approval (multi-channel: in-app + WhatsApp/SMS/Email)
+    // Notify customer about approval (multi-channel: in-app + WhatsApp/SMS/Email) and admins (dashboard sync)
     try {
-      await notifyWithdrawalApproved(tx.userId, tx.amount, tx.fee || 0, confirmationReference);
+      const targetUser = await User.findByPk(tx.userId, { attributes: ['id', 'name'], raw: true });
+      await Promise.all([
+        notifyWithdrawalApproved(tx.userId, tx.amount, tx.fee || 0, confirmationReference),
+        notifyAdminsWalletEvent(
+          '✅ Withdrawal Approved',
+          `Withdrawal of KES ${Number(tx.amount || 0).toLocaleString('en-KE')} for ${targetUser?.name || `User #${tx.userId}`} was approved${confirmationReference ? ` (Ref: ${confirmationReference})` : ''}.`,
+          'success'
+        )
+      ]);
     } catch (notifyErr) {
       console.error('Error notifying user of withdrawal approval:', notifyErr.message);
     }
@@ -97,7 +173,9 @@ const approveWithdrawal = async (req, res) => {
     res.json({
       success: true,
       message: 'Withdrawal approved successfully',
-      transactionId: txId
+      transactionId: txId,
+      payoutReference: meta.payoutReference || null,
+      payoutProofUrl: meta.payoutProofUrl || null
     });
   } catch (error) {
     await t.rollback();
@@ -148,9 +226,17 @@ const rejectWithdrawal = async (req, res) => {
 
     await t.commit();
 
-    // Notify customer about rejection (multi-channel: in-app + WhatsApp/SMS/Email)
+    // Notify customer about rejection (multi-channel: in-app + WhatsApp/SMS/Email) and admins
     try {
-      await notifyWithdrawalRejected(tx.userId, tx.amount, reason);
+      const targetUser = await User.findByPk(tx.userId, { attributes: ['id', 'name'], raw: true });
+      await Promise.all([
+        notifyWithdrawalRejected(tx.userId, tx.amount, reason),
+        notifyAdminsWalletEvent(
+          '❌ Withdrawal Rejected — Refunded',
+          `Withdrawal of KES ${Number(tx.amount || 0).toLocaleString('en-KE')} for ${targetUser?.name || `User #${tx.userId}`} was rejected and refunded to Main Wallet${reason ? ` (${reason})` : ''}.`,
+          'info'
+        )
+      ]);
     } catch (notifyErr) {
       console.error('Error notifying user of withdrawal rejection:', notifyErr.message);
     }
@@ -182,7 +268,7 @@ const getAdminWithdrawalStats = async (req, res) => {
       attributes: ['amount']
     });
 
-    stats.totalPendingAmount = pendingTxs.reduce((sum, tx) => sum + (tx.amount || 0), 0);
+    stats.totalPendingAmount = pendingTxs.reduce((sum, tx) => sum + Number(tx.amount || 0), 0);
 
     res.json({ success: true, data: stats });
   } catch (error) {
@@ -197,6 +283,7 @@ const getWallet = async (req, res) => {
 
     // Get role-isolated balances & overall wallet
     const roleData = await getUserRoleBalances(userId);
+    const walletCode = await Wallet.ensureWalletCode(roleData.walletRecord);
     const customerSummary = roleData.roles['customer'] || { withdrawable: 0, pending: 0, success: 0, credited: 0, debited: 0 };
 
     // Get customer-facing transactions
@@ -205,27 +292,66 @@ const getWallet = async (req, res) => {
       order: [['createdAt', 'DESC']]
     });
 
-    // Calculate total earnings generated across earner roles (seller, marketer, delivery, etc.)
-    const earnerRoles = ['seller', 'marketer', 'delivery_agent', 'service_provider'];
+    // Calculate total earnings generated across earner roles (seller, marketer, delivery, service_provider, station_manager)
+    // Include any role the user holds (so 0-balance held roles still show) plus any role with ledger activity.
+    const userRecord = await User.findByPk(userId, { attributes: ['id', 'role', 'roles'], raw: true });
+    let rawUserRoles = [];
+    if (Array.isArray(userRecord?.roles)) {
+      rawUserRoles = userRecord.roles;
+    } else if (typeof userRecord?.roles === 'string') {
+      try {
+        const parsed = JSON.parse(userRecord.roles);
+        if (Array.isArray(parsed)) rawUserRoles = parsed;
+      } catch {
+        rawUserRoles = [];
+      }
+    }
+    const heldRoleSet = new Set(
+      [userRecord?.role, ...rawUserRoles]
+        .map(r => String(r || '').toLowerCase().trim())
+        .filter(Boolean)
+    );
+    if (heldRoleSet.has('warehouse_manager') || heldRoleSet.has('pickup_station_manager')) {
+      heldRoleSet.add('station_manager');
+    }
+
+    const earnerRoles = ['seller', 'marketer', 'delivery_agent', 'service_provider', 'station_manager'];
     let totalGeneratedEarnings = 0;
     const generatedBreakdown = {};
     for (const roleKey of earnerRoles) {
-      const rData = roleData.roles[roleKey] || { withdrawable: 0, pending: 0, credited: 0 };
-      if (rData.withdrawable > 0 || rData.pending > 0 || rData.credited > 0) {
+      const rData = roleData.roles[roleKey] || { withdrawable: 0, pending: 0, success: 0, credited: 0, debited: 0 };
+      const hasActivity = rData.withdrawable > 0 || rData.pending > 0 || rData.success > 0 || rData.credited > 0;
+      if (heldRoleSet.has(roleKey) || hasActivity) {
         generatedBreakdown[roleKey] = {
           withdrawable: rData.withdrawable,
           pending: rData.pending,
-          totalEarned: rData.credited
+          success: rData.success || 0,
+          totalEarned: rData.credited,
+          transferred: rData.debited || 0,
+          held: heldRoleSet.has(roleKey)
         };
         totalGeneratedEarnings += rData.withdrawable;
       }
     }
 
+    const pendingWithdrawalRows = await Transaction.findAll({
+      where: { userId, type: 'debit', status: 'pending' },
+      attributes: ['amount'],
+      raw: true
+    });
+    const pendingWithdrawals = Number(
+      pendingWithdrawalRows.reduce((sum, tx) => sum + Number(tx.amount || 0), 0).toFixed(2)
+    );
+    const pendingWithdrawalsCount = pendingWithdrawalRows.length;
+
     res.json({
-      balance: customerSummary.withdrawable, // Isolated Customer Shopping Wallet Spendable Balance
+      walletId: walletCode,
+      balance: roleData.totalSpendableBalance, // Main Wallet (Customer Shopping & Withdrawal Balance)
       customerBalance: customerSummary.withdrawable,
       totalAccountBalance: roleData.totalSpendableBalance,
       pendingBalance: customerSummary.pending,
+      pendingWithdrawals,
+      pendingWithdrawalsCount,
       successBalance: customerSummary.success,
       totalGeneratedEarnings,
       generatedBreakdown,
@@ -320,30 +446,72 @@ const creditWallet = async (req, res) => {
 };
 
 const withdraw = async (req, res) => {
+  const { amount, paymentMethod, paymentDetails, paymentMeta, sourceRole: bodySourceRole } = req.body;
+  const userId = req.user.id;
+  const numericAmount = Number(amount);
+
+  if (!numericAmount || Number.isNaN(numericAmount) || numericAmount <= 0) {
+    return res.status(400).json({ error: 'Invalid withdrawal amount' });
+  }
+
+  // Detect whether this call originates from a role-specific endpoint or targets a role wallet
+  const urlPath = `${req.baseUrl || ''}${req.path || ''}`.toLowerCase();
+  let inferredRoleWallet = null;
+  if (urlPath.includes('/seller/')) inferredRoleWallet = 'seller';
+  else if (urlPath.includes('/marketing/')) inferredRoleWallet = 'marketer';
+  else if (urlPath.includes('/delivery/')) inferredRoleWallet = 'delivery_agent';
+  else if (urlPath.includes('/services/')) inferredRoleWallet = 'service_provider';
+  else if (urlPath.includes('/station-manager/')) inferredRoleWallet = 'station_manager';
+
+  const normalizedSourceRole = bodySourceRole && bodySourceRole !== 'customer' ? bodySourceRole : inferredRoleWallet;
+  const isTransferToMainWallet = paymentMethod === 'customer_wallet';
+
+  // Role-based wallets CANNOT withdraw externally — only transfer to Main (Customer) Wallet
+  if (normalizedSourceRole && !isTransferToMainWallet) {
+    return res.status(400).json({
+      error: 'Direct withdrawals from role wallets are disabled. Please transfer your earnings to your Main (Customer) Wallet first, then withdraw from there.'
+    });
+  }
+
+  if (isTransferToMainWallet) {
+    const fallbackRole = normalizedSourceRole || (
+      ['seller', 'marketer', 'delivery_agent', 'service_provider', 'station_manager'].includes(req.user.role)
+        ? req.user.role
+        : null
+    );
+    if (!fallbackRole) {
+      return res.status(400).json({ error: 'Valid sourceRole is required to transfer earnings to your Main Wallet.' });
+    }
+    try {
+      const result = await transferEarningsToCustomerWallet(userId, fallbackRole, numericAmount);
+      return res.json({
+        success: true,
+        message: result.message,
+        balance: result.newBalance,
+        fee: 0,
+        netAmount: numericAmount
+      });
+    } catch (transferErr) {
+      return res.status(400).json({ error: transferErr.message || 'Failed to transfer earnings to Main Wallet.' });
+    }
+  }
+
+  // External withdrawals (M-Pesa / Paybill / Bank) operate strictly on the Main (Customer) Wallet
   const t = await sequelize.transaction();
   try {
-    const { amount, paymentMethod, paymentDetails, paymentMeta } = req.body;
-    const userId = req.user.id;
-    const userRole = req.user.role || 'customer';
-
-    if (!amount || amount <= 0) {
-      await t.rollback();
-      return res.status(400).json({ error: "Invalid withdrawal amount" });
-    }
-
     // 0. Check User Status
     const user = await User.findByPk(userId, { transaction: t });
     if (!user) {
       await t.rollback();
-      return res.status(404).json({ error: "User not found" });
+      return res.status(404).json({ error: 'User not found' });
     }
 
-    if (user.isDeactivated || user.isSuspended) {
+    if (user.isDeactivated) {
       await t.rollback();
-      return res.status(403).json({ error: "Your account is suspended. Withdrawals are disabled." });
+      return res.status(403).json({ error: 'Your account is deactivated. Withdrawals are disabled.' });
     }
 
-    // 1. Get Wallet with LOCK
+    // 1. Get Main Wallet with LOCK
     let wallet = await Wallet.findOne({
       where: { userId },
       transaction: t,
@@ -352,6 +520,14 @@ const withdraw = async (req, res) => {
 
     if (!wallet) {
       wallet = await Wallet.create({ userId, balance: 0, pendingBalance: 0, successBalance: 0 }, { transaction: t });
+    }
+
+    const availableMainBalance = Number(wallet.balance || 0);
+    if (availableMainBalance < numericAmount) {
+      await t.rollback();
+      return res.status(400).json({
+        error: `Insufficient Main Wallet balance. Available: KES ${availableMainBalance.toLocaleString()}`
+      });
     }
 
     // 2. Load Finance Settings
@@ -368,104 +544,21 @@ const withdraw = async (req, res) => {
       console.warn('⚠️ Could not fetch finance settings:', err.message);
     }
 
-    const isCustomerWalletTransfer = paymentMethod === 'customer_wallet';
-
-    // 3. Validate Minimum Payout Threshold
+    // 3. Validate Minimum Payout Threshold for Main Wallet
     const thresholds = financeSettings.minPayout || {};
-    const minAmount = isCustomerWalletTransfer ? 10 : (thresholds[userRole] || 500);
-    if (amount < minAmount) {
+    const minAmount = thresholds.customer || 100;
+    if (numericAmount < minAmount) {
       await t.rollback();
       return res.status(400).json({
-        error: isCustomerWalletTransfer
-          ? 'Minimum transfer to Customer Wallet is KES 10'
-          : `Minimum withdrawal amount for ${userRole.replace('_', ' ')} is KES ${minAmount}`
+        error: `Minimum withdrawal amount from Main Wallet is KES ${minAmount}`
       });
     }
 
-    // 4. Calculate Fee (0 fee for internal transfer to Customer Wallet)
-    const fee = isCustomerWalletTransfer ? 0 : calculateWithdrawalFee(amount, financeSettings);
-    const netAmount = Math.max(0, amount - fee);
+    // 4. Calculate Fee
+    const fee = calculateWithdrawalFee(numericAmount, financeSettings);
+    const netAmount = Math.max(0, numericAmount - fee);
 
-    // 5. Determine Wallet Type
-    let walletType = 'customer';
-    const metaLabels = { nameKey: 'userName', role: userRole };
-
-    if (userRole === 'seller') {
-      walletType = 'seller';
-      metaLabels.nameKey = 'sellerName';
-    } else if (userRole === 'marketer') {
-      walletType = 'marketer';
-      metaLabels.nameKey = 'marketerName';
-    } else if (userRole === 'delivery_agent') {
-      walletType = 'delivery_agent';
-      metaLabels.nameKey = 'agentName';
-    } else if (userRole === 'service_provider') {
-      walletType = 'service_provider';
-      metaLabels.nameKey = 'providerName';
-    }
-
-    // Role-isolated balance check to avoid draining other roles' funds (applies to customer too)
-    const roleData = await getUserRoleBalances(userId, t);
-    const roleAvail = roleData.roles[walletType]?.withdrawable || 0;
-    if (roleAvail < amount) {
-      await t.rollback();
-      return res.status(400).json({
-        error: `Insufficient withdrawable balance for ${userRole.replace('_', ' ')}. Available: KES ${roleAvail}`
-      });
-    }
-
-    // 5.8 Handle Instant Transfer to Customer Wallet (0 fee, instant confirmation)
-    if (isCustomerWalletTransfer) {
-      const roleNameFormatted = userRole.replace('_', ' ').replace(/\b\w/g, c => c.toUpperCase());
-
-      // 1. Debit from source earner role
-      const tx = await Transaction.create({
-        userId,
-        amount,
-        type: "debit",
-        status: "completed",
-        description: `Transfer to Customer Shopping Wallet from ${roleNameFormatted} Earnings`,
-        note: `Internal zero-fee transfer of KES ${amount} to spendable customer shopping wallet`,
-        fee: 0,
-        walletType: walletType
-      }, { transaction: t });
-
-      // 2. Credit to customer role
-      await Transaction.create({
-        userId,
-        amount,
-        type: "credit",
-        status: "completed",
-        description: `Funded from ${roleNameFormatted} Earnings`,
-        note: `Received from ${roleNameFormatted} earnings transfer`,
-        walletType: 'customer'
-      }, { transaction: t });
-
-      // 3. Recompute updated customer spendable balance without double-counting Wallet.balance
-      const customerBefore = Number(roleData.roles?.customer?.withdrawable || 0);
-      const newCustomerBalance = Number((customerBefore + Number(amount)).toFixed(2));
-      const currentTotalBalance = Number(wallet.balance || 0);
-      if (currentTotalBalance < newCustomerBalance) {
-        await wallet.update({ balance: newCustomerBalance }, { transaction: t });
-      }
-      await wallet.reload({ transaction: t });
-
-      console.log(`💰 [Wallet Transfer] User ${userId}: Transferred KES ${amount} from ${walletType} to customer wallet. Customer balance: KES ${newCustomerBalance} (Account total: KES ${wallet.balance})`);
-
-      await t.commit();
-
-      return res.json({
-        success: true,
-        message: `Successfully transferred KES ${amount} from ${roleNameFormatted} earnings to your Customer Shopping Wallet!`,
-        balance: newCustomerBalance,
-        totalAccountBalance: wallet.balance,
-        fee: 0,
-        netAmount: amount,
-        transactionId: tx.id
-      });
-    }
-
-    // 5.5 Check express_payout subscription benefit
+    // 5. Check express_payout subscription benefit
     let isExpress = false;
     try {
       const activeSubs = await Subscription.findAll({
@@ -488,36 +581,36 @@ const withdraw = async (req, res) => {
     const metaObj = {
       method: paymentMethod || 'mpesa',
       details: paymentDetails || user.phone,
-      [metaLabels.nameKey]: user.name,
-      role: metaLabels.role,
-      requestedAmount: amount,
+      userName: user.name,
+      role: 'customer',
+      requestedAmount: numericAmount,
       withdrawalFee: fee,
       netAmountToPay: netAmount,
       isExpress: isExpress,
       ...(paymentMeta || {})
     };
 
-    // 7. Execute Withdrawal (keep aggregate Wallet.balance safely clamped; roleAvail governs per-role limit)
-    const nextAggregateBalance = Math.max(0, Number((Number(wallet.balance || 0) - Number(amount)).toFixed(2)));
-    await wallet.update({ balance: nextAggregateBalance }, { transaction: t });
+    // 7. Execute Main Wallet Withdrawal
+    const nextMainBalance = Math.max(0, Number((availableMainBalance - numericAmount).toFixed(2)));
+    await wallet.update({ balance: nextMainBalance }, { transaction: t });
 
     const tx = await Transaction.create({
       userId,
-      amount,
-      type: "debit",
-      status: "pending",
+      amount: numericAmount,
+      type: 'debit',
+      status: 'pending',
       description: `${isExpress ? '[EXPRESS] ' : ''}Withdrawal Request (${paymentMethod === 'bank' ? 'Bank Transfer' : 'M-Pesa'})`,
-      note: `${isExpress ? '⭐️ EXPRESS PAYOUT ⭐️ ' : ''}${userRole.charAt(0).toUpperCase() + userRole.slice(1).replace('_', ' ')} requested payout of KES ${amount}. Fee: KES ${fee}. Net to Pay: KES ${netAmount}.`,
+      note: `${isExpress ? '⭐️ EXPRESS PAYOUT ⭐️ ' : ''}Main Wallet withdrawal of KES ${numericAmount}. Fee: KES ${fee}. Net to Pay: KES ${netAmount}.`,
       metadata: JSON.stringify(metaObj),
       fee: fee,
-      walletType: walletType
+      walletType: 'customer'
     }, { transaction: t });
 
     await t.commit();
 
     // Notify customer about withdrawal request (multi-channel: in-app + WhatsApp/SMS/Email)
     try {
-      await notifyWithdrawalRequested(userId, amount, fee, netAmount, paymentMethod);
+      await notifyWithdrawalRequested(userId, numericAmount, fee, netAmount, paymentMethod);
     } catch (notifyErr) {
       console.error('Error sending withdrawal notification to customer:', notifyErr.message);
     }
@@ -525,10 +618,9 @@ const withdraw = async (req, res) => {
     // Notify admins about new withdrawal request (in-app only)
     try {
       const paymentMethodLabel = paymentMethod === 'bank' ? 'Bank Transfer' : 'M-Pesa';
-      const userRoleLabel = userRole.charAt(0).toUpperCase() + userRole.slice(1).replace('_', ' ');
       await notifyAdminsWalletEvent(
         '🔔 New Withdrawal Request',
-        `${user.name} (${userRoleLabel}) submitted a ${paymentMethodLabel} withdrawal: KES ${Number(amount).toFixed(2)} | Fee: KES ${Number(fee).toFixed(2)} | Net: KES ${Number(netAmount).toFixed(2)}`
+        `${user.name} (Main Wallet) submitted a ${paymentMethodLabel} withdrawal: KES ${numericAmount.toFixed(2)} | Fee: KES ${Number(fee).toFixed(2)} | Net: KES ${Number(netAmount).toFixed(2)}`
       );
     } catch (adminNotifyErr) {
       console.error('Error sending withdrawal notification to admins:', adminNotifyErr.message);
@@ -536,16 +628,16 @@ const withdraw = async (req, res) => {
 
     res.json({
       success: true,
-      message: "Withdrawal request submitted successfully",
-      balance: Math.max(0, Number((roleAvail - Number(amount)).toFixed(2))),
-      totalAccountBalance: nextAggregateBalance,
+      message: 'Withdrawal request submitted successfully',
+      balance: nextMainBalance,
+      totalAccountBalance: nextMainBalance,
       fee,
       netAmount,
       transactionId: tx.id
     });
 
   } catch (error) {
-    await t.rollback();
+    if (!t.finished) await t.rollback();
     console.error('Error in unified withdraw:', error);
     res.status(500).json({ error: 'Failed to process withdrawal request' });
   }
@@ -977,6 +1069,712 @@ const convertEarnings = async (req, res) => {
   }
 };
 
+const parseWalletCodeInput = (identifier = '') => {
+  const cleaned = String(identifier || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  // Stored auto-generated 8-10 char alphanumeric Wallet ID containing at least one letter and one digit
+  if (/^[A-Z0-9]{8,10}$/.test(cleaned) && /[A-Z]/.test(cleaned) && /\d/.test(cleaned)) {
+    return cleaned;
+  }
+  return null;
+};
+
+const sanitizeVisiblePhone = (phone) => {
+  if (!phone) return null;
+  const s = String(phone).trim();
+  if (!s || s.startsWith('nophone_') || s.startsWith('placeholder-')) return null;
+  return s;
+};
+
+// Helper to find an active user by Wallet ID (8-10 char alphanumeric), email, or phone
+const findRecipientByIdentifier = async (identifier, transaction = null) => {
+  const raw = String(identifier || '').trim();
+  if (!raw) return null;
+
+  const walletCode = parseWalletCodeInput(raw);
+  if (walletCode) {
+    const targetWallet = await Wallet.findOne({
+      where: { walletCode },
+      attributes: ['id', 'userId', 'walletCode'],
+      ...(transaction ? { transaction } : {})
+    });
+    if (!targetWallet) return null;
+    return User.findByPk(targetWallet.userId, {
+      attributes: ['id', 'name', 'email', 'phone', 'isDeactivated'],
+      ...(transaction ? { transaction } : {})
+    });
+  }
+
+  const where = raw.includes('@')
+    ? { email: raw.toLowerCase() }
+    : { phone: { [Op.in]: getKenyanPhoneVariants(raw) } };
+
+  return User.findOne({
+    where,
+    attributes: ['id', 'name', 'email', 'phone', 'isDeactivated'],
+    ...(transaction ? { transaction } : {})
+  });
+};
+
+const maskPhone = (phone = '') => {
+  const s = sanitizeVisiblePhone(phone);
+  if (!s) return null;
+  if (s.length <= 6) return s;
+  return `${s.slice(0, 4)}***${s.slice(-3)}`;
+};
+
+const maskEmail = (email = '') => {
+  const [local, domain] = String(email || '').split('@');
+  if (!domain) return email;
+  const visible = local.slice(0, Math.min(2, local.length));
+  return `${visible}***@${domain}`;
+};
+
+/**
+ * Customer looks up another wallet by Wallet ID, email, or phone before sending funds.
+ */
+const lookupP2PRecipient = async (req, res) => {
+  try {
+    const identifier = req.query.identifier;
+    if (!identifier || !String(identifier).trim()) {
+      return res.status(400).json({ error: 'Enter recipient Wallet ID, email, or phone number' });
+    }
+
+    const recipient = await findRecipientByIdentifier(identifier);
+    if (!recipient) {
+      return res.status(404).json({ error: 'No customer wallet found matching that Wallet ID, email, or phone' });
+    }
+
+    if (Number(recipient.id) === Number(req.user.id)) {
+      return res.status(400).json({ error: 'You cannot send money to your own wallet' });
+    }
+
+    if (recipient.isDeactivated) {
+      return res.status(400).json({ error: 'Recipient account is currently unavailable to receive transfers' });
+    }
+
+    let recipientWallet = await Wallet.findOne({ where: { userId: recipient.id }, attributes: ['id', 'walletCode'] });
+    if (!recipientWallet) {
+      recipientWallet = await Wallet.create({ userId: recipient.id, balance: 0, pendingBalance: 0, successBalance: 0 });
+    }
+    const walletCode = await Wallet.ensureWalletCode(recipientWallet);
+
+    const visiblePhone = sanitizeVisiblePhone(recipient.phone);
+    res.json({
+      success: true,
+      recipient: {
+        id: recipient.id,
+        walletId: walletCode,
+        name: recipient.name,
+        phone: visiblePhone,
+        email: recipient.email || null,
+        maskedPhone: visiblePhone ? maskPhone(visiblePhone) : null,
+        maskedEmail: recipient.email ? maskEmail(recipient.email) : null
+      }
+    });
+  } catch (error) {
+    console.error('[lookupP2PRecipient] Error:', error);
+    res.status(500).json({ error: 'Failed to look up receiving wallet' });
+  }
+};
+
+/**
+ * Zero-fee customer-to-customer Main Wallet transfer.
+ * Customer A transfers `amount` from their Wallet.balance to Customer B's Wallet.balance.
+ */
+const transferToCustomer = async (req, res) => {
+  const senderId = req.user.id;
+  const { recipientId, recipientIdentifier, amount, note } = req.body;
+  const transferAmount = Number(Number(amount).toFixed(2));
+
+  if (!Number.isFinite(transferAmount) || transferAmount < 10) {
+    return res.status(400).json({ error: 'Minimum customer-to-customer transfer amount is KES 10' });
+  }
+
+  const cleanNote = note ? String(note).trim().slice(0, 140) : '';
+
+  const t = await sequelize.transaction();
+  try {
+    const sender = await User.findByPk(senderId, {
+      attributes: ['id', 'name', 'email', 'phone', 'isDeactivated'],
+      transaction: t
+    });
+
+    if (!sender || sender.isDeactivated) {
+      await t.rollback();
+      return res.status(403).json({ error: 'Your account is not eligible to send wallet transfers' });
+    }
+
+    const recipient = recipientId
+      ? await User.findByPk(recipientId, {
+          attributes: ['id', 'name', 'email', 'phone', 'isDeactivated'],
+          transaction: t
+        })
+      : await findRecipientByIdentifier(recipientIdentifier, t);
+
+    if (!recipient) {
+      await t.rollback();
+      return res.status(404).json({ error: 'Recipient customer account not found' });
+    }
+
+    if (Number(recipient.id) === Number(senderId)) {
+      await t.rollback();
+      return res.status(400).json({ error: 'You cannot transfer money to yourself' });
+    }
+
+    if (recipient.isDeactivated) {
+      await t.rollback();
+      return res.status(400).json({ error: 'Recipient account is deactivated' });
+    }
+
+    // Lock wallets in deterministic userId order to avoid SQL deadlocks
+    const orderedIds = [Number(senderId), Number(recipient.id)].sort((a, b) => a - b);
+    const walletMap = new Map();
+    for (const uid of orderedIds) {
+      let w = await Wallet.findOne({ where: { userId: uid }, transaction: t, lock: t.LOCK.UPDATE });
+      if (!w) {
+        w = await Wallet.create({ userId: uid, balance: 0, pendingBalance: 0, successBalance: 0 }, { transaction: t });
+      }
+      walletMap.set(uid, w);
+    }
+
+    const senderWallet = walletMap.get(Number(senderId));
+    const recipientWallet = walletMap.get(Number(recipient.id));
+
+    const senderAvailable = Number(senderWallet.balance || 0);
+    if (senderAvailable < transferAmount) {
+      await t.rollback();
+      return res.status(400).json({
+        error: `Insufficient Main Wallet balance. Available: KES ${senderAvailable.toLocaleString()}`
+      });
+    }
+
+    await senderWallet.decrement({ balance: transferAmount }, { transaction: t });
+    await recipientWallet.increment({ balance: transferAmount }, { transaction: t });
+    await senderWallet.reload({ transaction: t });
+    await recipientWallet.reload({ transaction: t });
+
+    const txRef = `P2P-${Date.now()}-${Math.floor(1000 + Math.random() * 9000)}`;
+    const noteSuffix = cleanNote ? ` — ${cleanNote}` : '';
+
+    const debitTx = await Transaction.create({
+      userId: senderId,
+      amount: transferAmount,
+      type: 'debit',
+      status: 'completed',
+      fee: 0,
+      walletType: 'customer',
+      description: `Sent to ${recipient.name}${noteSuffix}`,
+      note: `Zero-fee wallet transfer (${txRef}) to ${recipient.name}`,
+      metadata: JSON.stringify({
+        transferType: 'p2p',
+        direction: 'out',
+        reference: txRef,
+        fee: 0,
+        recipientId: recipient.id,
+        recipientName: recipient.name,
+        note: cleanNote || null
+      })
+    }, { transaction: t });
+
+    const creditTx = await Transaction.create({
+      userId: recipient.id,
+      amount: transferAmount,
+      type: 'credit',
+      status: 'completed',
+      fee: 0,
+      walletType: 'customer',
+      description: `Received from ${sender.name}${noteSuffix}`,
+      note: `Zero-fee wallet transfer (${txRef}) from ${sender.name}`,
+      metadata: JSON.stringify({
+        transferType: 'p2p',
+        direction: 'in',
+        reference: txRef,
+        fee: 0,
+        senderId: sender.id,
+        senderName: sender.name,
+        note: cleanNote || null
+      })
+    }, { transaction: t });
+
+    await t.commit();
+
+    // Non-blocking multi-channel notifications for sender, recipient, and admins
+    try {
+      await Promise.all([
+        notifyP2PSent(sender, recipient, transferAmount, Number(senderWallet.balance || 0), txRef, cleanNote),
+        notifyP2PReceived(recipient, sender, transferAmount, Number(recipientWallet.balance || 0), txRef, cleanNote),
+        notifyAdminsWalletEvent(
+          '💸 P2P Wallet Transfer',
+          `${sender.name} sent KES ${transferAmount.toLocaleString('en-KE')} to ${recipient.name} (0 fee · Ref: ${txRef}).`,
+          'info'
+        )
+      ]);
+    } catch (notifyErr) {
+      console.warn('[transferToCustomer] Notification failed:', notifyErr.message);
+    }
+
+    try {
+      const { getIO } = require('../../../realtime/socket');
+      const io = getIO();
+      if (io) {
+        io.to(`user:${senderId}`).emit('realtime:update', { scope: 'wallet', action: 'p2p_sent', amount: transferAmount, reference: txRef });
+        io.to(`user:${recipient.id}`).emit('realtime:update', { scope: 'wallet', action: 'p2p_received', amount: transferAmount, reference: txRef });
+      }
+    } catch (_) { }
+
+    console.log(`💸 [P2P Transfer] ${txRef}: User ${senderId} -> User ${recipient.id} | KES ${transferAmount} (0 fee)`);
+
+    return res.json({
+      success: true,
+      message: `Successfully sent KES ${transferAmount.toLocaleString()} to ${recipient.name} (0 fee).`,
+      reference: txRef,
+      fee: 0,
+      balance: senderWallet.balance,
+      recipient: {
+        id: recipient.id,
+        name: recipient.name
+      },
+      debitTransactionId: debitTx.id,
+      creditTransactionId: creditTx.id
+    });
+  } catch (error) {
+    if (!t.finished) await t.rollback();
+    console.error('[transferToCustomer] Error:', error);
+    res.status(500).json({ error: 'Failed to transfer funds to customer' });
+  }
+};
+
+// ─── Admin Wallet Management ─────────────────────────────────────────────────
+
+const ADMIN_EARNER_ROLES = ['seller', 'marketer', 'delivery_agent', 'station_manager', 'service_provider'];
+
+/**
+ * List all user wallets (Main Wallet + role earnings summary + Wallet ID) for Admin Wallet Management.
+ */
+const getAdminWallets = async (req, res) => {
+  try {
+    const search = String(req.query.search || '').trim();
+    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+    const limit = Math.min(100, Math.max(1, parseInt(req.query.limit, 10) || 25));
+    const offset = (page - 1) * limit;
+
+    let userWhere = {};
+    if (search) {
+      const likeTerm = `%${search}%`;
+      const codeMatches = await Wallet.findAll({
+        where: { walletCode: { [Op.like]: likeTerm } },
+        attributes: ['userId'],
+        raw: true
+      });
+      const codeUserIds = codeMatches.map(w => w.userId).filter(Boolean);
+      const orClauses = [
+        { name: { [Op.like]: likeTerm } },
+        { email: { [Op.like]: likeTerm } },
+        { phone: { [Op.like]: likeTerm } }
+      ];
+      if (codeUserIds.length > 0) {
+        orClauses.push({ id: { [Op.in]: codeUserIds } });
+      }
+      userWhere = { [Op.or]: orClauses };
+    }
+
+    const [
+      { count, rows: users },
+      totalWallets,
+      totalMainBalanceRaw,
+      totalPendingDepositsRaw,
+      pendingDepositsCount,
+      totalPendingWithdrawalsRaw,
+      pendingWithdrawalsCount
+    ] = await Promise.all([
+      User.findAndCountAll({
+        where: userWhere,
+        attributes: ['id', 'name', 'email', 'phone', 'role', 'roles', 'createdAt'],
+        order: [['id', 'ASC']],
+        limit,
+        offset,
+        raw: true
+      }),
+      Wallet.count(),
+      Wallet.sum('balance'),
+      Transaction.sum('amount', { where: { status: 'pending_deposit', walletType: 'customer' } }),
+      Transaction.count({ where: { status: 'pending_deposit', walletType: 'customer' } }),
+      Transaction.sum('amount', { where: { type: 'debit', status: 'pending' } }),
+      Transaction.count({ where: { type: 'debit', status: 'pending' } })
+    ]);
+
+    const pageUserIds = users.map(u => u.id);
+    const existingWallets = pageUserIds.length
+      ? await Wallet.findAll({ where: { userId: { [Op.in]: pageUserIds } } })
+      : [];
+    const walletByUserId = new Map(existingWallets.map(w => [w.userId, w]));
+
+    const pendingDepositRows = pageUserIds.length
+      ? await Transaction.findAll({
+          where: { userId: { [Op.in]: pageUserIds }, status: 'pending_deposit', walletType: 'customer' },
+          attributes: ['userId', [sequelize.fn('SUM', sequelize.col('amount')), 'total']],
+          group: ['userId'],
+          raw: true
+        })
+      : [];
+    const pendingDepositByUser = new Map(pendingDepositRows.map(r => [r.userId, Number(r.total || 0)]));
+
+    const roleTxRows = pageUserIds.length
+      ? await Transaction.findAll({
+          where: {
+            userId: { [Op.in]: pageUserIds },
+            walletType: { [Op.in]: ADMIN_EARNER_ROLES },
+            status: { [Op.in]: ['completed', 'pending', 'verified'] }
+          },
+          attributes: [
+            'userId',
+            'walletType',
+            'type',
+            'status',
+            [sequelize.fn('SUM', sequelize.col('amount')), 'total']
+          ],
+          group: ['userId', 'walletType', 'type', 'status'],
+          raw: true
+        })
+      : [];
+
+    const roleBalancesByUser = new Map();
+    for (const r of roleTxRows) {
+      if (!roleBalancesByUser.has(r.userId)) {
+        roleBalancesByUser.set(r.userId, {});
+      }
+      const userRolesMap = roleBalancesByUser.get(r.userId);
+      if (!userRolesMap[r.walletType]) userRolesMap[r.walletType] = 0;
+      const amt = Number(r.total || 0);
+      if (r.type === 'credit' && (r.status === 'completed' || r.status === 'verified')) {
+        userRolesMap[r.walletType] += amt;
+      } else if (r.type === 'debit' && (r.status === 'completed' || r.status === 'pending')) {
+        userRolesMap[r.walletType] -= amt;
+      }
+    }
+
+    const items = await Promise.all(users.map(async (u) => {
+      let w = walletByUserId.get(u.id);
+      if (!w) {
+        w = await Wallet.create({ userId: u.id, balance: 0, pendingBalance: 0, successBalance: 0 });
+      }
+      const walletCode = await Wallet.ensureWalletCode(w);
+      const roleBreakdown = {};
+      let roleEarningsTotal = 0;
+      const rawMap = roleBalancesByUser.get(u.id) || {};
+      for (const rKey of ADMIN_EARNER_ROLES) {
+        const val = Math.max(0, Number(rawMap[rKey] || 0));
+        if (val > 0) {
+          roleBreakdown[rKey] = val;
+          roleEarningsTotal += val;
+        }
+      }
+
+      let parsedRoles = Array.isArray(u.roles) ? u.roles : [];
+      if (!parsedRoles.length && typeof u.roles === 'string') {
+        try { parsedRoles = JSON.parse(u.roles); } catch { parsedRoles = []; }
+      }
+
+      return {
+        userId: u.id,
+        name: u.name,
+        email: u.email,
+        phone: u.phone,
+        role: u.role,
+        roles: parsedRoles,
+        walletId: walletCode,
+        mainBalance: Number(w.balance || 0),
+        pendingDeposits: pendingDepositByUser.get(u.id) || 0,
+        roleEarningsTotal,
+        roleBreakdown,
+        updatedAt: w.updatedAt
+      };
+    }));
+
+    res.json({
+      success: true,
+      summary: {
+        totalWallets,
+        totalMainBalance: Number(totalMainBalanceRaw || 0),
+        totalPendingDeposits: Number(totalPendingDepositsRaw || 0),
+        pendingDepositsCount,
+        totalPendingWithdrawals: Number(totalPendingWithdrawalsRaw || 0),
+        pendingWithdrawalsCount
+      },
+      pagination: {
+        total: count,
+        page,
+        limit,
+        totalPages: Math.max(1, Math.ceil(count / limit))
+      },
+      wallets: items
+    });
+  } catch (error) {
+    console.error('[getAdminWallets] Error:', error);
+    res.status(500).json({ error: 'Failed to load user wallets' });
+  }
+};
+
+/**
+ * Inspect a single user's Main Wallet, Wallet ID, role balances, and recent ledger transactions.
+ */
+const getAdminWalletDetails = async (req, res) => {
+  try {
+    const targetUserId = parseInt(req.params.userId, 10);
+    if (!targetUserId) {
+      return res.status(400).json({ error: 'Valid userId is required' });
+    }
+
+    const user = await User.findByPk(targetUserId, {
+      attributes: ['id', 'name', 'email', 'phone', 'role', 'roles', 'createdAt'],
+      raw: true
+    });
+    if (!user) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+
+    const roleData = await getUserRoleBalances(targetUserId);
+    const walletCode = await Wallet.ensureWalletCode(roleData.walletRecord);
+    const customerSummary = roleData.roles.customer || { withdrawable: 0, pending: 0, success: 0, credited: 0, debited: 0 };
+
+    const txWhere = { userId: targetUserId };
+    if (req.query.walletType && req.query.walletType !== 'all') {
+      txWhere.walletType = req.query.walletType;
+    }
+    if (req.query.status && req.query.status !== 'all') {
+      txWhere.status = req.query.status;
+    }
+
+    const transactions = await Transaction.findAll({
+      where: txWhere,
+      order: [['createdAt', 'DESC']],
+      limit: 100,
+      raw: true
+    });
+
+    res.json({
+      success: true,
+      user,
+      walletId: walletCode,
+      mainBalance: Number(roleData.walletRecord.balance || 0),
+      pendingDeposits: Number(customerSummary.pending || 0),
+      roleBalances: roleData.roles,
+      transactions
+    });
+  } catch (error) {
+    console.error('[getAdminWalletDetails] Error:', error);
+    res.status(500).json({ error: 'Failed to load wallet details' });
+  }
+};
+
+/**
+ * Admin credit or debit adjustment on a user's Main Wallet with audit trail and notification.
+ */
+const adminAdjustWallet = async (req, res) => {
+  const targetUserId = parseInt(req.params.userId, 10);
+  const { type, amount, reason } = req.body;
+  const numericAmount = Number(amount);
+
+  if (!targetUserId) {
+    return res.status(400).json({ error: 'Valid userId is required' });
+  }
+  if (!['credit', 'debit'].includes(type)) {
+    return res.status(400).json({ error: "Adjustment type must be 'credit' or 'debit'" });
+  }
+  if (!numericAmount || Number.isNaN(numericAmount) || numericAmount <= 0) {
+    return res.status(400).json({ error: 'Valid positive amount is required' });
+  }
+  const cleanReason = String(reason || '').trim();
+  if (!cleanReason) {
+    return res.status(400).json({ error: 'A clear reason is required for wallet adjustments' });
+  }
+
+  const t = await sequelize.transaction();
+  try {
+    const user = await User.findByPk(targetUserId, { attributes: ['id', 'name', 'email'], transaction: t });
+    if (!user) {
+      await t.rollback();
+      return res.status(404).json({ error: 'User not found' });
+    }
+
+    let wallet = await Wallet.findOne({ where: { userId: targetUserId }, transaction: t, lock: t.LOCK.UPDATE });
+    if (!wallet) {
+      wallet = await Wallet.create({ userId: targetUserId, balance: 0, pendingBalance: 0, successBalance: 0 }, { transaction: t });
+    }
+    const walletCode = await Wallet.ensureWalletCode(wallet, t);
+
+    const currentBalance = Number(wallet.balance || 0);
+    if (type === 'debit' && currentBalance < numericAmount) {
+      await t.rollback();
+      return res.status(400).json({
+        error: `Insufficient Main Wallet balance. Available: KES ${currentBalance.toLocaleString()}`
+      });
+    }
+
+    if (type === 'credit') {
+      await wallet.increment({ balance: numericAmount }, { transaction: t });
+    } else {
+      await wallet.decrement({ balance: numericAmount }, { transaction: t });
+    }
+    await wallet.reload({ transaction: t });
+
+    const tx = await Transaction.create({
+      userId: targetUserId,
+      amount: numericAmount,
+      type,
+      status: 'completed',
+      walletType: 'customer',
+      description: `Admin Wallet ${type === 'credit' ? 'Credit' : 'Debit'}: ${cleanReason}`,
+      note: cleanReason,
+      metadata: JSON.stringify({
+        isAdminAdjustment: true,
+        adjustedBy: req.user.id,
+        adjustedByEmail: req.user.email,
+        reason: cleanReason,
+        previousBalance: currentBalance,
+        newBalance: Number(wallet.balance || 0)
+      })
+    }, { transaction: t });
+
+    await t.commit();
+
+    try {
+      const newBal = Number(wallet.balance || 0);
+      await Promise.all([
+        notifyWalletAdjusted(targetUserId, type, numericAmount, walletCode, cleanReason, newBal),
+        notifyAdminsWalletEvent(
+          type === 'credit' ? '💰 Wallet Credited by Admin' : '⚠️ Wallet Debited by Admin',
+          `Admin ${req.user?.email || `#${req.user?.id}`} ${type}ed KES ${numericAmount.toLocaleString('en-KE')} on ${user.name}'s wallet (${walletCode}). Reason: ${cleanReason}. New balance: KES ${newBal.toLocaleString('en-KE')}.`,
+          type === 'credit' ? 'info' : 'warning'
+        )
+      ]);
+    } catch (notifyErr) {
+      console.warn('[adminAdjustWallet] Notification failed:', notifyErr.message);
+    }
+
+    res.json({
+      success: true,
+      message: `Wallet ${type === 'credit' ? 'credited' : 'debited'} successfully`,
+      walletId: walletCode,
+      mainBalance: Number(wallet.balance || 0),
+      transaction: tx
+    });
+  } catch (error) {
+    if (!t.finished) await t.rollback();
+    console.error('[adminAdjustWallet] Error:', error);
+    res.status(500).json({ error: 'Failed to adjust wallet balance' });
+  }
+};
+
+const parseFinanceSettings = (configRecord) => {
+  if (!configRecord) return {};
+  try {
+    return typeof configRecord.value === 'string'
+      ? JSON.parse(configRecord.value || '{}')
+      : (configRecord.value || {});
+  } catch {
+    return {};
+  }
+};
+
+/**
+ * Get current withdrawal fee ranges and minimum withdrawal threshold.
+ */
+const getWithdrawalFeeTiers = async (req, res) => {
+  try {
+    const configRecord = await PlatformConfig.findOne({ where: { key: 'finance_settings' } });
+    const settings = parseFinanceSettings(configRecord);
+    const tiers = Array.isArray(settings.withdrawalTiers) && settings.withdrawalTiers.length > 0
+      ? settings.withdrawalTiers
+      : DEFAULT_WITHDRAWAL_TIERS;
+
+    const minWithdrawal = Number(settings.minPayout?.customer || 100);
+    res.json({
+      success: true,
+      withdrawalTiers: tiers,
+      minWithdrawal,
+      isDefault: !Array.isArray(settings.withdrawalTiers) || settings.withdrawalTiers.length === 0
+    });
+  } catch (error) {
+    console.error('[getWithdrawalFeeTiers] Error:', error);
+    res.status(500).json({ error: 'Failed to load withdrawal fee ranges' });
+  }
+};
+
+/**
+ * Admin endpoint to save withdrawal fee ranges and minimum withdrawal threshold.
+ */
+const updateWithdrawalFeeTiers = async (req, res) => {
+  try {
+    const { withdrawalTiers, minWithdrawal } = req.body;
+    if (!Array.isArray(withdrawalTiers) || withdrawalTiers.length === 0) {
+      return res.status(400).json({ error: 'At least one withdrawal fee range is required' });
+    }
+
+    const sanitizedTiers = [];
+    for (let i = 0; i < withdrawalTiers.length; i++) {
+      const row = withdrawalTiers[i] || {};
+      const min = Number(row.min);
+      const hasMax = row.max !== null && row.max !== undefined && row.max !== '' && Number(row.max) > 0;
+      const max = hasMax ? Number(row.max) : null;
+      const feeType = row.feeType === 'percent' ? 'percent' : 'flat';
+      const fee = feeType === 'flat' ? Number(row.fee || 0) : 0;
+      const feePercent = feeType === 'percent' ? Number(row.feePercent || 0) : 0;
+
+      if (!Number.isFinite(min) || min < 0) {
+        return res.status(400).json({ error: `Range #${i + 1}: Min amount must be 0 or greater` });
+      }
+      if (max !== null && (!Number.isFinite(max) || max < min)) {
+        return res.status(400).json({ error: `Range #${i + 1}: Max amount must be greater than or equal to Min amount` });
+      }
+      if (feeType === 'flat' && (!Number.isFinite(fee) || fee < 0)) {
+        return res.status(400).json({ error: `Range #${i + 1}: Fee must be 0 or greater` });
+      }
+      if (feeType === 'percent' && (!Number.isFinite(feePercent) || feePercent < 0 || feePercent > 100)) {
+        return res.status(400).json({ error: `Range #${i + 1}: Percentage fee must be between 0 and 100` });
+      }
+
+      sanitizedTiers.push({ min, max, feeType, fee, feePercent });
+    }
+
+    sanitizedTiers.sort((a, b) => a.min - b.min);
+
+    const parsedMinWithdrawal = minWithdrawal !== undefined && minWithdrawal !== null && minWithdrawal !== ''
+      ? Math.max(10, Number(minWithdrawal))
+      : null;
+
+    let configRecord = await PlatformConfig.findOne({ where: { key: 'finance_settings' } });
+    const currentSettings = parseFinanceSettings(configRecord);
+    const updatedSettings = {
+      ...currentSettings,
+      minPayout: {
+        ...(currentSettings.minPayout || {}),
+        ...(parsedMinWithdrawal !== null && Number.isFinite(parsedMinWithdrawal) ? { customer: parsedMinWithdrawal } : {})
+      },
+      withdrawalTiers: sanitizedTiers
+    };
+
+    if (configRecord) {
+      await configRecord.update({ value: JSON.stringify(updatedSettings) });
+    } else {
+      configRecord = await PlatformConfig.create({
+        key: 'finance_settings',
+        value: JSON.stringify(updatedSettings)
+      });
+    }
+
+    res.json({
+      success: true,
+      message: 'Withdrawal fee ranges updated successfully',
+      withdrawalTiers: sanitizedTiers,
+      minWithdrawal: Number(updatedSettings.minPayout?.customer || 100)
+    });
+  } catch (error) {
+    console.error('[updateWithdrawalFeeTiers] Error:', error);
+    res.status(500).json({ error: 'Failed to save withdrawal fee ranges' });
+  }
+};
+
 module.exports = {
   getWallet,
   getUserWallet,
@@ -992,8 +1790,15 @@ module.exports = {
   getPendingDeposits,
   getDepositHistory,
   convertEarnings,
+  lookupP2PRecipient,
+  transferToCustomer,
   getAdminWithdrawals,
   approveWithdrawal,
   rejectWithdrawal,
-  getAdminWithdrawalStats
+  getAdminWithdrawalStats,
+  getAdminWallets,
+  getAdminWalletDetails,
+  adminAdjustWallet,
+  getWithdrawalFeeTiers,
+  updateWithdrawalFeeTiers
 };

@@ -586,24 +586,23 @@ const getStationWallet = async (req, res) => {
       return res.status(404).json({ success: false, message: 'No manager account linked to this station.' });
     }
 
-    // Get or create wallet
-    let wallet = await Wallet.findOne({ where: { userId: realUserId } });
-    if (!wallet) {
-      wallet = await Wallet.create({ userId: realUserId, balance: 0, pendingBalance: 0, successBalance: 0 });
-    }
+    const { getUserRoleBalances } = require('../../../utils/walletHelpers');
+    const roleData = await getUserRoleBalances(realUserId);
+    const stationSummary = roleData.roles['station_manager'] || { withdrawable: 0, pending: 0, success: 0 };
 
-    // Get transactions
+    // Get station-scoped transactions
     const transactions = await Transaction.findAll({
-      where: { userId: realUserId },
+      where: { userId: realUserId, walletType: 'station_manager' },
       order: [['createdAt', 'DESC']],
       limit: 50
     });
 
     res.json({
       success: true,
-      balance: wallet.balance || 0,
-      pendingBalance: wallet.pendingBalance || 0,
-      successBalance: wallet.successBalance || 0,
+      balance: stationSummary.withdrawable,
+      pendingBalance: stationSummary.pending,
+      successBalance: stationSummary.success,
+      totalAccountBalance: roleData.totalSpendableBalance,
       transactions: transactions.map(tx => ({
         id: tx.id,
         amount: tx.amount,
@@ -623,7 +622,14 @@ const getStationWallet = async (req, res) => {
 const requestStationWithdrawal = async (req, res) => {
   try {
     const stationUser = req.user;
-    const { amount, paymentMethod, paymentDetails, paymentMeta } = req.body;
+    const { amount, paymentMethod } = req.body;
+
+    if (paymentMethod !== 'customer_wallet') {
+      return res.status(400).json({
+        success: false,
+        message: 'Direct withdrawals from role wallets are disabled. Please transfer your earnings to your Main (Customer) Wallet first, then withdraw from there.'
+      });
+    }
 
     let realUserId = null;
     if (stationUser.stationId) {
@@ -640,76 +646,24 @@ const requestStationWithdrawal = async (req, res) => {
       return res.status(404).json({ success: false, message: 'No manager account linked to this station.' });
     }
 
-    // Re-use the unified withdrawal logic from walletController if possible, 
-    // but here we call it manually or simulate it because req.user is different.
-    const { calculateWithdrawalFee } = require('../../../utils/walletHelpers');
-    
-    const t = await sequelize.transaction();
-    try {
-      const user = await User.findByPk(realUserId, { transaction: t });
-      if (!user) throw new Error('Manager user not found');
+    const { transferEarningsToCustomerWallet } = require('../../../utils/walletHelpers');
+    const result = await transferEarningsToCustomerWallet(
+      realUserId,
+      'station_manager',
+      Number(amount),
+      `Transferred by station manager (${stationUser.stationName || 'Station'})`
+    );
 
-      const wallet = await Wallet.findOne({ 
-        where: { userId: realUserId }, 
-        transaction: t, 
-        lock: t.LOCK.UPDATE 
-      });
-
-      if (!wallet || wallet.balance < amount) {
-        throw new Error('Insufficient balance');
-      }
-
-      // Load config for thresholds
-      const configRecord = await PlatformConfig.findOne({ where: { key: 'finance_settings' }, transaction: t });
-      const financeSettings = configRecord ? (typeof configRecord.value === 'string' ? JSON.parse(configRecord.value) : configRecord.value) : {};
-      
-      const thresholds = financeSettings.minPayout || {};
-      const minAmount = thresholds.station_manager || 500;
-      if (amount < minAmount) {
-        throw new Error(`Minimum withdrawal for station managers is KES ${minAmount}`);
-      }
-
-      const fee = calculateWithdrawalFee(amount, financeSettings);
-      const netAmount = Math.max(0, amount - fee);
-
-      await wallet.decrement({ balance: amount }, { transaction: t });
-
-      const tx = await Transaction.create({
-        userId: realUserId,
-        amount,
-        type: 'debit',
-        status: 'pending',
-        description: `Station Payout (${paymentMethod || 'mpesa'})`,
-        note: `Station Manager (${stationUser.stationName}) requested payout of KES ${amount}. Fee: KES ${fee}. Net: KES ${netAmount}.`,
-        metadata: JSON.stringify({
-          method: paymentMethod || 'mpesa',
-          details: paymentDetails || user.phone,
-          stationName: stationUser.stationName,
-          stationId: stationUser.stationId,
-          stationType: stationUser.stationType,
-          managerName: user.name,
-          withdrawalFee: fee,
-          netAmountToPay: netAmount,
-          ...(paymentMeta || {})
-        }),
-        fee,
-        walletType: 'station_manager'
-      }, { transaction: t });
-
-      await t.commit();
-      res.json({
-        success: true,
-        message: 'Withdrawal request submitted successfully.',
-        balance: wallet.balance - amount,
-        transactionId: tx.id
-      });
-    } catch (err) {
-      await t.rollback();
-      return res.status(400).json({ success: false, message: err.message });
-    }
+    return res.json({
+      success: true,
+      message: result.message,
+      balance: result.newBalance,
+      fee: 0,
+      netAmount: Number(amount)
+    });
   } catch (error) {
     console.error('[stationManagerController] requestStationWithdrawal error:', error);
-    res.status(500).json({ success: false, message: 'Failed to process withdrawal.' });
+    return res.status(400).json({ success: false, message: error.message || 'Failed to transfer earnings to Main Wallet.' });
   }
 };
 

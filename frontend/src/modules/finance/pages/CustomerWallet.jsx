@@ -4,7 +4,8 @@ import { useWalletNotifications } from '../../../hooks/useWalletNotifications';
 import {
   Wallet as WalletIcon, ArrowDownCircle, ArrowUpCircle, Upload,
   Clock, CheckCircle, XCircle, RefreshCw, Info, AlertTriangle,
-  Repeat, Store, Award, Truck, Wrench, Smartphone, Building2, Banknote, Zap
+  Repeat, Store, Award, Truck, Wrench, Smartphone, Building2, Banknote, Zap,
+  Send, UserCheck, Copy, Check, ChevronDown, ChevronUp
 } from 'lucide-react';
 
 const TX_STATUS_STYLES = {
@@ -27,25 +28,31 @@ const ROLE_ICONS = {
   seller: <Store size={16} className="text-emerald-600" />,
   marketer: <Award size={16} className="text-purple-600" />,
   delivery_agent: <Truck size={16} className="text-blue-600" />,
-  service_provider: <Wrench size={16} className="text-orange-600" />
+  service_provider: <Wrench size={16} className="text-orange-600" />,
+  station_manager: <Building2 size={16} className="text-indigo-600" />
 };
 
 const ROLE_NAMES = {
   seller: 'Seller Store Sales',
   marketer: 'Referral & Marketing Commissions',
   delivery_agent: 'Delivery Tasks Share',
-  service_provider: 'Service Invoices'
+  service_provider: 'Service Invoices',
+  station_manager: 'Station Handling Fees'
 };
 
 export default function CustomerWallet() {
   const [wallet, setWallet] = useState({
+    walletId: null,
     balance: 0,
     customerBalance: 0,
     pendingBalance: 0,
+    pendingWithdrawals: 0,
+    pendingWithdrawalsCount: 0,
     successBalance: 0,
     totalGeneratedEarnings: 0,
     generatedBreakdown: {}
   });
+  const [copiedWalletId, setCopiedWalletId] = useState(false);
   const [transactions, setTransactions] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -69,14 +76,27 @@ export default function CustomerWallet() {
   const proofInputRef = React.useRef(null);
 
   // Conversion / Transfer from earnings state
+  const [showRoleBreakdown, setShowRoleBreakdown] = useState(false);
   const [showConvertModal, setShowConvertModal] = useState(false);
   const [convertRole, setConvertRole] = useState(null);
   const [convertAmount, setConvertAmount] = useState('');
   const [convertSubmitting, setConvertSubmitting] = useState(false);
   const [convertMessage, setConvertMessage] = useState(null);
+  const roleTransferSectionRef = React.useRef(null);
 
   // Withdrawal form state
   const [showWithdrawForm, setShowWithdrawForm] = useState(false);
+
+  // Customer-to-Customer (P2P) zero-fee transfer state
+  const [showSendForm, setShowSendForm] = useState(false);
+  const [sendRecipientInput, setSendRecipientInput] = useState('');
+  const [sendRecipientInfo, setSendRecipientInfo] = useState(null);
+  const [lookingUpRecipient, setLookingUpRecipient] = useState(false);
+  const [sendLookupError, setSendLookupError] = useState('');
+  const [sendAmount, setSendAmount] = useState('');
+  const [sendNote, setSendNote] = useState('');
+  const [sendSubmitting, setSendSubmitting] = useState(false);
+  const [sendFeedback, setSendFeedback] = useState(null);
   const [withdrawAmount, setWithdrawAmount] = useState('');
   const [withdrawMethod, setWithdrawMethod] = useState('');
   const [withdrawPhone, setWithdrawPhone] = useState('');
@@ -97,9 +117,12 @@ export default function CustomerWallet() {
       const res = await api.get('/wallet');
       const data = res.data || res;
       setWallet({
+        walletId: data.walletId || null,
         balance: data.balance || 0,
         customerBalance: data.customerBalance || 0,
         pendingBalance: data.pendingBalance || 0,
+        pendingWithdrawals: data.pendingWithdrawals || 0,
+        pendingWithdrawalsCount: data.pendingWithdrawalsCount || 0,
         successBalance: data.successBalance || 0,
         totalGeneratedEarnings: data.totalGeneratedEarnings || 0,
         generatedBreakdown: data.generatedBreakdown || {}
@@ -136,6 +159,11 @@ export default function CustomerWallet() {
       setTimeout(() => setRealtimeAlert(null), 7000);
     },
     onWithdrawalUpdate: (notification) => {
+      setRealtimeAlert({ type: notification.type || 'info', text: notification.message || notification.title });
+      fetchWallet();
+      setTimeout(() => setRealtimeAlert(null), 7000);
+    },
+    onTransferUpdate: (notification) => {
       setRealtimeAlert({ type: notification.type || 'info', text: notification.message || notification.title });
       fetchWallet();
       setTimeout(() => setRealtimeAlert(null), 7000);
@@ -319,6 +347,83 @@ export default function CustomerWallet() {
     }
   };
 
+  // ── P2P Send Money (Zero Fee) ─────────────────────────────
+  const handleLookupRecipient = useCallback(async (overrideInput = null) => {
+    const q = (overrideInput !== null ? overrideInput : sendRecipientInput).trim();
+    if (!q) {
+      setSendLookupError('Enter recipient Wallet ID, email, or phone number.');
+      setSendRecipientInfo(null);
+      return null;
+    }
+    setLookingUpRecipient(true);
+    setSendLookupError('');
+    setSendRecipientInfo(null);
+    try {
+      const res = await api.get('/wallet/recipient-lookup', { params: { identifier: q } });
+      const info = res.data?.recipient || null;
+      setSendRecipientInfo(info);
+      return info;
+    } catch (err) {
+      setSendLookupError(err?.response?.data?.error || 'No wallet found for that Wallet ID, email, or phone.');
+      return null;
+    } finally {
+      setLookingUpRecipient(false);
+    }
+  }, [sendRecipientInput]);
+
+  // Auto-lookup receiver when an alphanumeric Wallet ID (8-10 chars), email, or phone looks complete
+  useEffect(() => {
+    if (!showSendForm) return;
+    const q = sendRecipientInput.trim();
+    const compact = q.replace(/[^a-zA-Z0-9]/g, '');
+    const looksLikeWalletId = /^[a-zA-Z0-9]{8,10}$/.test(compact) && /[a-zA-Z]/.test(compact) && /\d/.test(compact);
+    const looksComplete =
+      looksLikeWalletId ||
+      (q.includes('@') && q.includes('.')) ||
+      q.replace(/\D/g, '').length >= 9;
+    if (!looksComplete) return;
+
+    const timer = setTimeout(() => {
+      handleLookupRecipient(q);
+    }, 450);
+    return () => clearTimeout(timer);
+  }, [showSendForm, sendRecipientInput, handleLookupRecipient]);
+
+  const handleSendSubmit = async (e) => {
+    e.preventDefault();
+    const amt = Number(sendAmount);
+    if (!amt || amt < 10) return;
+
+    setSendFeedback(null);
+    let verified = sendRecipientInfo;
+    if (!verified) {
+      verified = await handleLookupRecipient();
+      if (!verified) return;
+    }
+
+    setSendSubmitting(true);
+    try {
+      const res = await api.post('/wallet/transfer-p2p', {
+        recipientId: verified.id,
+        recipientIdentifier: sendRecipientInput.trim(),
+        amount: amt,
+        note: sendNote.trim() || undefined
+      });
+      const data = res.data || res;
+      setSendFeedback({ type: 'success', text: `✅ ${data.message || `Sent KES ${amt.toLocaleString()} to ${verified.name}`}` });
+      setSendAmount('');
+      setSendNote('');
+      setSendRecipientInput('');
+      setSendRecipientInfo(null);
+      setSendLookupError('');
+      await fetchWallet();
+    } catch (err) {
+      setSendFeedback({ type: 'error', text: `❌ ${err?.response?.data?.error || err.message || 'Transfer failed'}` });
+    } finally {
+      setSendSubmitting(false);
+    }
+  };
+
   // ── Withdrawal ─────────────────────────────────────────────
   const handleWithdrawSubmit = async (e) => {
     e.preventDefault();
@@ -383,45 +488,100 @@ export default function CustomerWallet() {
     );
   }
 
-  const earnerRolesWithFunds = Object.keys(wallet.generatedBreakdown || {}).filter(
-    r => (wallet.generatedBreakdown[r]?.withdrawable || 0) > 0
+  const MIN_ROLE_TRANSFER_THRESHOLD = 50;
+  const allEarnerRoles = Object.keys(wallet.generatedBreakdown || {});
+  const earnerRolesWithFunds = allEarnerRoles.filter(
+    r => Number(wallet.generatedBreakdown[r]?.withdrawable || 0) > MIN_ROLE_TRANSFER_THRESHOLD
   );
 
+  const openRoleTransferModal = (preferredRole = null) => {
+    const chosenRole =
+      (preferredRole && Number(wallet.generatedBreakdown[preferredRole]?.withdrawable || 0) > MIN_ROLE_TRANSFER_THRESHOLD ? preferredRole : null) ||
+      earnerRolesWithFunds[0] ||
+      null;
+    if (!chosenRole) return;
+    setConvertRole(chosenRole);
+    const maxAvail = Number(wallet.generatedBreakdown[chosenRole]?.withdrawable || 0);
+    setConvertAmount(maxAvail > MIN_ROLE_TRANSFER_THRESHOLD ? String(maxAvail) : '');
+    setConvertMessage(null);
+    setShowConvertModal(true);
+  };
+
   return (
-    <div className="space-y-6 max-w-4xl mx-auto p-4">
+    <div className="space-y-6 max-w-6xl mx-auto p-4">
       {/* ── Balance Cards ─────────────────────────────────── */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         {/* Available Spendable Balance */}
         <div className="bg-gradient-to-br from-emerald-600 to-emerald-800 rounded-xl p-5 text-white shadow-md relative overflow-hidden">
-          <div className="flex items-center gap-2 mb-1 opacity-90">
-            <WalletIcon size={16} />
-            <span className="text-sm font-medium">Spendable Balance</span>
+          <div className="flex items-center justify-between gap-2 mb-1 opacity-90">
+            <div className="flex items-center gap-2">
+              <WalletIcon size={16} />
+              <span className="text-sm font-medium">Main Wallet</span>
+            </div>
+            {wallet.walletId && (
+              <button
+                type="button"
+                onClick={() => {
+                  navigator.clipboard?.writeText(wallet.walletId);
+                  setCopiedWalletId(true);
+                  setTimeout(() => setCopiedWalletId(false), 2000);
+                }}
+                title="Copy your Wallet ID to receive money from other customers"
+                className="flex items-center gap-1 bg-white/15 hover:bg-white/25 px-2 py-0.5 rounded text-[11px] font-mono font-bold transition"
+              >
+                <span>{wallet.walletId}</span>
+                {copiedWalletId ? <Check size={11} /> : <Copy size={11} />}
+              </button>
+            )}
           </div>
           <div className="text-3xl font-extrabold tracking-tight">KES {Number(wallet.balance).toLocaleString()}</div>
           <div className="text-xs opacity-80 mt-1 flex items-center justify-between">
-            <span>Usable for Checkout & Orders</span>
+            <span>Usable for Checkout & Withdrawals</span>
             <span className="bg-emerald-500/40 px-2 py-0.5 rounded text-[10px] uppercase font-bold">Active</span>
           </div>
         </div>
 
-        {/* Generated Platform Earnings */}
-        <div className="bg-white border border-purple-200 rounded-xl p-5 shadow-sm">
+        {/* Generated Platform Earnings — Clickable to view per-role wallet balances */}
+        <button
+          type="button"
+          onClick={() => {
+            setShowRoleBreakdown(v => !v);
+            setTimeout(() => {
+              roleTransferSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+            }, 50);
+          }}
+          className={`text-left bg-white rounded-xl p-5 shadow-sm border transition-all group cursor-pointer ${showRoleBreakdown
+            ? 'border-purple-500 ring-2 ring-purple-200'
+            : 'border-purple-200 hover:border-purple-400 hover:shadow-md'
+            }`}
+        >
           <div className="flex items-center justify-between mb-1">
             <div className="flex items-center gap-1.5 text-purple-700">
               <Award size={16} />
               <span className="text-sm font-medium">System Earnings</span>
             </div>
-            {earnerRolesWithFunds.length > 0 && (
-              <span className="text-[10px] bg-purple-100 text-purple-800 font-bold px-2 py-0.5 rounded-full">
-                Transferable
+            <div className="flex items-center gap-1.5">
+              {earnerRolesWithFunds.length > 0 && (
+                <span className="text-[10px] bg-purple-100 text-purple-800 font-bold px-2 py-0.5 rounded-full">
+                  Transferable
+                </span>
+              )}
+              <span className="text-purple-500 group-hover:text-purple-700">
+                {showRoleBreakdown ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
               </span>
-            )}
+            </div>
           </div>
           <div className="text-2xl font-bold text-gray-800">KES {Number(wallet.totalGeneratedEarnings).toLocaleString()}</div>
-          <div className="text-xs text-gray-500 mt-1">From seller, referral & delivery work</div>
-        </div>
+          <div className="text-xs text-gray-500 mt-1 flex items-center justify-between gap-2">
+            <span>
+              {allEarnerRoles.length > 0
+                ? `${allEarnerRoles.length} role wallet${allEarnerRoles.length > 1 ? 's' : ''} · Click to view balances`
+                : 'From seller, referral & delivery work'}
+            </span>
+          </div>
+        </button>
 
-        {/* Pending & Clearing */}
+        {/* Pending Deposits */}
         <div className="bg-white border border-amber-200 rounded-xl p-5 shadow-sm">
           <div className="flex items-center gap-2 mb-1 text-amber-700">
             <Clock size={16} />
@@ -430,7 +590,100 @@ export default function CustomerWallet() {
           <div className="text-2xl font-bold text-gray-800">KES {Number(wallet.pendingBalance).toLocaleString()}</div>
           <div className="text-xs text-gray-500 mt-1">Awaiting verification</div>
         </div>
+
+        {/* Pending Withdrawals */}
+        <div className="bg-white border border-blue-200 rounded-xl p-5 shadow-sm">
+          <div className="flex items-center justify-between gap-2 mb-1 text-blue-700">
+            <div className="flex items-center gap-2">
+              <ArrowUpCircle size={16} />
+              <span className="text-sm font-medium">Pending Withdrawals</span>
+            </div>
+            {wallet.pendingWithdrawalsCount > 0 && (
+              <span className="text-[10px] bg-blue-100 text-blue-800 font-bold px-2 py-0.5 rounded-full">
+                {wallet.pendingWithdrawalsCount}
+              </span>
+            )}
+          </div>
+          <div className="text-2xl font-bold text-gray-800">KES {Number(wallet.pendingWithdrawals).toLocaleString()}</div>
+          <div className="text-xs text-gray-500 mt-1">
+            {wallet.pendingWithdrawalsCount > 0 ? 'Awaiting disbursement' : 'No pending withdrawals'}
+          </div>
+        </div>
       </div>
+
+      {/* ── Expandable Per-Role Wallet Breakdown (opened by clicking System Earnings card) ── */}
+      {showRoleBreakdown && (
+        <div className="bg-white border border-purple-200 rounded-xl p-5 shadow-sm space-y-4">
+          <div className="flex items-center justify-between flex-wrap gap-2">
+            <div>
+              <h4 className="font-bold text-gray-900 text-sm flex items-center gap-2">
+                <Award size={16} className="text-purple-600" />
+                Role-Based Wallet Balances
+              </h4>
+              <p className="text-xs text-gray-500">
+                Balances across each role you hold. Transfer any available role balance to your Main Wallet at 0 fees.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowRoleBreakdown(false)}
+              className="text-xs font-semibold text-gray-500 hover:text-gray-800 px-2.5 py-1 rounded-lg bg-gray-100"
+            >
+              Hide
+            </button>
+          </div>
+
+          {allEarnerRoles.length === 0 ? (
+            <p className="text-sm text-gray-500 py-3">
+              You do not currently hold any seller, marketer, delivery, or provider earning roles.
+            </p>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              {allEarnerRoles.map(roleKey => {
+                const info = wallet.generatedBreakdown[roleKey] || {};
+                const avail = Number(info.withdrawable || 0);
+                const clearing = Number(info.pending || 0) + Number(info.success || 0);
+                return (
+                  <div key={roleKey} className="border border-purple-100 bg-purple-50/30 rounded-xl p-3.5 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 text-xs font-bold text-gray-800">
+                        {ROLE_ICONS[roleKey]}
+                        <span>{ROLE_NAMES[roleKey] || roleKey}</span>
+                      </div>
+                      <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${avail > MIN_ROLE_TRANSFER_THRESHOLD ? 'bg-emerald-100 text-emerald-700' : 'bg-gray-100 text-gray-500'}`}>
+                        {avail > MIN_ROLE_TRANSFER_THRESHOLD ? 'Ready' : avail > 0 ? 'Min > KES 50' : 'KES 0'}
+                      </span>
+                    </div>
+
+                    <div>
+                      <p className="text-[11px] text-gray-500">Transferable Balance</p>
+                      <p className="text-lg font-extrabold text-purple-900">KES {avail.toLocaleString()}</p>
+                    </div>
+
+                    <div className="flex items-center justify-between text-[11px] text-gray-500 pt-1 border-t border-purple-100">
+                      <span>Pending: KES {clearing.toLocaleString()}</span>
+                      <span>Lifetime: KES {Number(info.totalEarned || 0).toLocaleString()}</span>
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={avail <= MIN_ROLE_TRANSFER_THRESHOLD}
+                      onClick={() => openRoleTransferModal(roleKey)}
+                      className={`w-full flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-semibold transition ${avail > MIN_ROLE_TRANSFER_THRESHOLD
+                        ? 'bg-purple-600 text-white hover:bg-purple-700'
+                        : 'bg-gray-100 text-gray-400 cursor-not-allowed'
+                        }`}
+                    >
+                      <Repeat size={13} />
+                      {avail > MIN_ROLE_TRANSFER_THRESHOLD ? 'Transfer to Main Wallet' : avail > 0 ? 'Above KES 50 Required' : 'No Available Balance'}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
 
       {error && (
         <div className="flex items-center gap-2 bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-lg">
@@ -453,45 +706,50 @@ export default function CustomerWallet() {
         </div>
       )}
 
-      {/* ── System Earnings Funding Tile ──────────────────── */}
+      {/* ── System Earnings Funding Tile (Per-Role Transfer Section: only balances > KES 50) ──────────────────── */}
       {earnerRolesWithFunds.length > 0 && (
-        <div className="bg-gradient-to-r from-purple-50 via-white to-purple-50 border border-purple-200 rounded-xl p-4 shadow-sm">
+        <div ref={roleTransferSectionRef} className="bg-gradient-to-r from-purple-50 via-white to-purple-50 border border-purple-200 rounded-xl p-4 shadow-sm">
           <div className="flex items-center justify-between flex-wrap gap-2 mb-3">
             <div className="flex items-center gap-2">
               <div className="w-8 h-8 rounded-lg bg-purple-600 text-white flex items-center justify-center font-bold text-sm">
                 💰
               </div>
               <div>
-                <h4 className="font-bold text-gray-900 text-sm">Fund Wallet from Money Generated in System</h4>
+                <h4 className="font-bold text-gray-900 text-sm">Transfer Role Earnings to Main Wallet</h4>
                 <p className="text-xs text-gray-600">
-                  You have cleared earnings from your roles on Comrades360. You can transfer them into your shopping wallet with 0 fees.
+                  Role wallets with balances above KES {MIN_ROLE_TRANSFER_THRESHOLD} can be transferred into your Main Wallet with 0 fees.
                 </p>
               </div>
             </div>
+            <button
+              type="button"
+              onClick={() => openRoleTransferModal()}
+              className="flex items-center gap-1.5 px-3 py-1.5 bg-purple-600 text-white text-xs font-semibold rounded-lg hover:bg-purple-700 transition"
+            >
+              <Repeat size={13} />
+              Transfer by Role
+            </button>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
             {earnerRolesWithFunds.map(roleKey => {
-              const info = wallet.generatedBreakdown[roleKey];
+              const info = wallet.generatedBreakdown[roleKey] || {};
+              const avail = Number(info.withdrawable || 0);
               return (
-                <div key={roleKey} className="bg-white border border-purple-100 rounded-lg p-3 flex items-center justify-between shadow-xs">
-                  <div className="space-y-0.5">
-                    <div className="flex items-center gap-1.5 text-xs font-semibold text-gray-800">
+                <div key={roleKey} className="bg-white border border-purple-100 rounded-lg p-3 flex items-center justify-between gap-2 shadow-xs">
+                  <div className="space-y-0.5 min-w-0">
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-gray-800 truncate">
                       {ROLE_ICONS[roleKey]}
-                      <span>{ROLE_NAMES[roleKey] || roleKey}</span>
+                      <span className="truncate">{ROLE_NAMES[roleKey] || roleKey}</span>
                     </div>
                     <div className="text-sm font-bold text-purple-900">
-                      KES {Number(info.withdrawable).toLocaleString()}
+                      KES {avail.toLocaleString()}
                     </div>
                   </div>
                   <button
-                    onClick={() => {
-                      setConvertRole(roleKey);
-                      setConvertAmount(String(info.withdrawable));
-                      setShowConvertModal(true);
-                      setConvertMessage(null);
-                    }}
-                    className="flex items-center gap-1 px-2.5 py-1.5 bg-purple-600 text-white text-xs font-medium rounded-md hover:bg-purple-700 transition"
+                    type="button"
+                    onClick={() => openRoleTransferModal(roleKey)}
+                    className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-md transition shrink-0 bg-purple-600 text-white hover:bg-purple-700"
                   >
                     <Repeat size={12} />
                     <span>Transfer</span>
@@ -506,14 +764,25 @@ export default function CustomerWallet() {
       {/* ── Action Buttons ────────────────────────────────── */}
       <div className="flex gap-3 flex-wrap">
         <button
-          onClick={() => { setShowDepositForm(v => !v); setShowWithdrawForm(false); setDepositSuccess(null); }}
+          onClick={() => { setShowDepositForm(v => !v); setShowWithdrawForm(false); setShowSendForm(false); setDepositSuccess(null); }}
           className="flex items-center gap-2 px-4 py-2.5 rounded-lg bg-emerald-600 text-white text-sm font-semibold hover:bg-emerald-700 transition shadow-sm"
         >
           <ArrowDownCircle size={16} />
           Deposit Funds (M-Pesa / Bank)
         </button>
         <button
-          onClick={() => { setShowWithdrawForm(v => !v); setShowDepositForm(false); setWithdrawSuccess(null); }}
+          onClick={() => { setShowSendForm(v => !v); setShowDepositForm(false); setShowWithdrawForm(false); setSendFeedback(null); }}
+          disabled={wallet.balance < 10}
+          className={`flex items-center gap-2 px-4 py-2.5 rounded-lg text-sm font-semibold transition shadow-sm ${wallet.balance >= 10
+            ? 'bg-indigo-600 text-white hover:bg-indigo-700'
+            : 'bg-gray-100 text-gray-400 cursor-not-allowed'
+            }`}
+        >
+          <Send size={16} />
+          Send Money (0 Fee)
+        </button>
+        <button
+          onClick={() => { setShowWithdrawForm(v => !v); setShowDepositForm(false); setShowSendForm(false); setWithdrawSuccess(null); }}
           disabled={wallet.balance < 100}
           className={`flex items-center gap-2 px-4 py-2.5 rounded-lg text-sm font-semibold transition shadow-sm ${wallet.balance >= 100
             ? 'bg-blue-600 text-white hover:bg-blue-700'
@@ -532,14 +801,165 @@ export default function CustomerWallet() {
         </button>
       </div>
 
-      {/* ── Earnings Transfer Modal ───────────────────────── */}
+      {/* ── Customer-to-Customer Transfer Form ────────────── */}
+      {showSendForm && (
+        <div className="bg-white border border-indigo-200 rounded-xl p-5 shadow-sm space-y-4">
+          <div className="flex items-center justify-between flex-wrap gap-2">
+            <h3 className="font-semibold text-gray-800 flex items-center gap-2">
+              <Send size={18} className="text-indigo-600" />
+              Send Money to Another Customer
+            </h3>
+            <span className="text-[11px] bg-emerald-100 text-emerald-800 font-bold px-2.5 py-0.5 rounded-full">
+              0 Fee · Instant
+            </span>
+          </div>
+
+          <div className="bg-indigo-50 border border-indigo-200 rounded-lg p-3 text-sm text-indigo-900 flex gap-2">
+            <Info size={16} className="shrink-0 mt-0.5" />
+            <span>
+              Available in Main Wallet: <strong>KES {Number(wallet.balance).toLocaleString()}</strong>. Minimum transfer is KES 10 with zero fees.
+            </span>
+          </div>
+
+          <form onSubmit={handleSendSubmit} className="space-y-4">
+            <div>
+              <label className="block text-xs font-semibold text-gray-600 uppercase tracking-wide mb-1">
+                Recipient Wallet ID, Email, or Phone <span className="text-red-500">*</span>
+              </label>
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={sendRecipientInput}
+                  onChange={e => {
+                    setSendRecipientInput(e.target.value);
+                    setSendRecipientInfo(null);
+                    setSendLookupError('');
+                  }}
+                  required
+                  placeholder="e.g. 4K8M2P9X7, friend@example.com, or 0712345678"
+                  className="flex-1 border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
+                />
+                <button
+                  type="button"
+                  onClick={() => handleLookupRecipient()}
+                  disabled={lookingUpRecipient || !sendRecipientInput.trim()}
+                  className="px-4 py-2 rounded-lg bg-indigo-100 text-indigo-700 text-xs font-bold hover:bg-indigo-200 disabled:opacity-50 transition whitespace-nowrap"
+                >
+                  {lookingUpRecipient ? 'Looking up...' : 'Check Wallet'}
+                </button>
+              </div>
+              {sendLookupError && (
+                <p className="text-xs text-red-600 mt-1">{sendLookupError}</p>
+              )}
+              {sendRecipientInfo && (
+                <div className="mt-2 bg-emerald-50 border border-emerald-200 text-emerald-900 p-3 rounded-xl text-xs space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="flex items-center gap-1.5 font-bold text-emerald-800">
+                      <UserCheck size={15} className="shrink-0 text-emerald-600" />
+                      Receiving Wallet Found
+                    </span>
+                    {sendRecipientInfo.walletId && (
+                      <span className="font-mono font-bold bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded">
+                        {sendRecipientInfo.walletId}
+                      </span>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1 border-t border-emerald-200/70">
+                    <div>
+                      <span className="text-[10px] uppercase font-semibold text-emerald-700 block">Name</span>
+                      <span className="font-bold text-gray-900">{sendRecipientInfo.name}</span>
+                    </div>
+                    <div>
+                      <span className="text-[10px] uppercase font-semibold text-emerald-700 block">Phone</span>
+                      <span className="font-semibold text-gray-800">{sendRecipientInfo.phone || 'Not linked'}</span>
+                    </div>
+                    <div>
+                      <span className="text-[10px] uppercase font-semibold text-emerald-700 block">Email</span>
+                      <span className="font-semibold text-gray-800 break-all">{sendRecipientInfo.email || 'Not linked'}</span>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-semibold text-gray-600 uppercase tracking-wide mb-1">
+                  Amount (KES) <span className="text-red-500">*</span>
+                </label>
+                <input
+                  type="number"
+                  min="10"
+                  max={wallet.balance}
+                  step="1"
+                  value={sendAmount}
+                  onChange={e => setSendAmount(e.target.value)}
+                  required
+                  placeholder="e.g. 500"
+                  className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
+                />
+                {sendAmount && Number(sendAmount) > wallet.balance && (
+                  <p className="text-xs text-red-500 mt-1">Amount exceeds available balance.</p>
+                )}
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-gray-600 uppercase tracking-wide mb-1">
+                  Note (optional)
+                </label>
+                <input
+                  type="text"
+                  maxLength={140}
+                  value={sendNote}
+                  onChange={e => setSendNote(e.target.value)}
+                  placeholder="e.g. Lunch share"
+                  className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
+                />
+              </div>
+            </div>
+
+            {sendAmount && Number(sendAmount) >= 10 && Number(sendAmount) <= wallet.balance && (
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs flex items-center justify-between text-emerald-800">
+                <span>Recipient receives: <strong>KES {Number(sendAmount).toLocaleString()}</strong></span>
+                <span className="font-bold">Fee: KES 0</span>
+              </div>
+            )}
+
+            {sendFeedback && (
+              <div className={`text-sm px-4 py-3 rounded-xl border font-medium ${sendFeedback.type === 'error'
+                ? 'bg-red-50 text-red-700 border-red-200'
+                : 'bg-green-50 text-green-800 border-green-200'
+                }`}>
+                {sendFeedback.text}
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={
+                sendSubmitting ||
+                lookingUpRecipient ||
+                !sendRecipientInput.trim() ||
+                !sendAmount ||
+                Number(sendAmount) < 10 ||
+                Number(sendAmount) > wallet.balance
+              }
+              className="w-full bg-indigo-600 text-white py-3 rounded-xl text-sm font-semibold hover:bg-indigo-700 disabled:bg-gray-200 disabled:text-gray-400 disabled:cursor-not-allowed transition flex items-center justify-center gap-2"
+            >
+              <Send size={15} />
+              {sendSubmitting ? 'Sending...' : `Send Money${sendAmount ? ` — KES ${Number(sendAmount).toLocaleString()}` : ''}`}
+            </button>
+          </form>
+        </div>
+      )}
+
+      {/* ── Earnings Transfer Modal (Per-Role) ───────────────────────── */}
       {showConvertModal && (
         <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl space-y-4">
             <div className="flex items-center justify-between border-b pb-3">
               <h3 className="font-bold text-gray-900 text-base flex items-center gap-2">
                 <Repeat size={18} className="text-purple-600" />
-                Transfer Earnings to Shopping Wallet
+                Transfer Role Earnings to Main Wallet
               </h3>
               <button
                 onClick={() => setShowConvertModal(false)}
@@ -549,23 +969,57 @@ export default function CustomerWallet() {
               </button>
             </div>
 
-            <p className="text-xs text-gray-600">
-              Transfer cleared funds from your <strong>{ROLE_NAMES[convertRole]}</strong> into your Spendable Customer Wallet.
-              You will be able to immediately spend this money at checkout.
-            </p>
-
             <form onSubmit={handleConvertSubmit} className="space-y-3">
               <div>
                 <label className="block text-xs font-semibold text-gray-700 mb-1">
-                  Amount to Transfer (Max: KES {Number(wallet.generatedBreakdown[convertRole]?.withdrawable || 0).toLocaleString()})
+                  Source Role Wallet
                 </label>
+                <select
+                  value={convertRole || ''}
+                  onChange={e => {
+                    const nextRole = e.target.value;
+                    setConvertRole(nextRole);
+                    const nextAvail = Number(wallet.generatedBreakdown[nextRole]?.withdrawable || 0);
+                    setConvertAmount(nextAvail > 0 ? String(nextAvail) : '');
+                    setConvertMessage(null);
+                  }}
+                  className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg bg-white focus:ring-2 focus:ring-purple-500 focus:outline-none font-medium"
+                >
+                  {earnerRolesWithFunds.map(roleKey => {
+                    const avail = Number(wallet.generatedBreakdown[roleKey]?.withdrawable || 0);
+                    return (
+                      <option key={roleKey} value={roleKey}>
+                        {ROLE_NAMES[roleKey] || roleKey} — KES {avail.toLocaleString()}
+                      </option>
+                    );
+                  })}
+                </select>
+              </div>
+
+              <p className="text-xs text-gray-600">
+                Transfer cleared funds from your <strong>{ROLE_NAMES[convertRole] || convertRole}</strong> wallet into your Main Wallet (0 fees).
+              </p>
+
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-xs font-semibold text-gray-700">
+                    Amount to Transfer (Max: KES {Number(wallet.generatedBreakdown[convertRole]?.withdrawable || 0).toLocaleString()})
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setConvertAmount(String(wallet.generatedBreakdown[convertRole]?.withdrawable || 0))}
+                    className="text-[11px] font-bold text-purple-600 hover:underline"
+                  >
+                    Max
+                  </button>
+                </div>
                 <div className="relative">
                   <span className="absolute left-3 top-2.5 text-xs text-gray-500 font-bold">KES</span>
                   <input
                     type="number"
                     min="1"
                     max={wallet.generatedBreakdown[convertRole]?.withdrawable || 0}
-                    step="1"
+                    step="any"
                     value={convertAmount}
                     onChange={e => setConvertAmount(e.target.value)}
                     required
@@ -593,7 +1047,7 @@ export default function CustomerWallet() {
                 </button>
                 <button
                   type="submit"
-                  disabled={convertSubmitting || !convertAmount}
+                  disabled={convertSubmitting || !convertAmount || Number(convertAmount) <= 0 || Number(convertAmount) > Number(wallet.generatedBreakdown[convertRole]?.withdrawable || 0)}
                   className="flex-1 py-2 text-sm font-semibold text-white bg-purple-600 hover:bg-purple-700 rounded-lg disabled:opacity-50"
                 >
                   {convertSubmitting ? 'Transferring...' : 'Confirm Transfer'}

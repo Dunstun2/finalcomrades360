@@ -17,8 +17,9 @@ const formatPrice = (amount) =>
     new Intl.NumberFormat('en-KE', { style: 'currency', currency: 'KES' }).format(amount || 0);
 
 const WithdrawalModal = ({ isOpen, onClose, balance, role, onSuccess, endpoint: customEndpoint }) => {
+    const isRoleWallet = Boolean(role && role !== 'customer');
     const [amount, setAmount] = useState('');
-    const [paymentMethod, setPaymentMethod] = useState('mpesa');
+    const [paymentMethod, setPaymentMethod] = useState(isRoleWallet ? 'customer_wallet' : 'mpesa');
     const [mpesaNumber, setMpesaNumber] = useState('');
     const [bankName, setBankName] = useState('');
     const [accountNumber, setAccountNumber] = useState('');
@@ -33,6 +34,9 @@ const WithdrawalModal = ({ isOpen, onClose, balance, role, onSuccess, endpoint: 
     // Load finance settings (tiers & min payout)
     useEffect(() => {
         if (isOpen) {
+            if (isRoleWallet) {
+                setPaymentMethod('customer_wallet');
+            }
             const fetchConfig = async () => {
                 setLoadingConfig(true);
                 try {
@@ -104,13 +108,16 @@ const WithdrawalModal = ({ isOpen, onClose, balance, role, onSuccess, endpoint: 
 
             const payload = {
                 amount: numAmount,
-                paymentMethod,
-                paymentDetails: paymentMethod === 'mpesa' ? mpesaNumber : (paymentMethod === 'customer_wallet' ? 'Customer Shopping Wallet' : accountNumber),
+                sourceRole: role || undefined,
+                paymentMethod: isRoleWallet ? 'customer_wallet' : paymentMethod,
+                paymentDetails: (isRoleWallet || paymentMethod === 'customer_wallet')
+                    ? 'Main (Customer) Wallet'
+                    : (paymentMethod === 'mpesa' ? mpesaNumber : accountNumber),
                 paymentMeta: {
-                    mpesaNumber: paymentMethod === 'mpesa' ? mpesaNumber : undefined,
-                    bankName: paymentMethod === 'bank' ? bankName : undefined,
-                    accountNumber: paymentMethod === 'bank' ? accountNumber : undefined,
-                    accountName: paymentMethod === 'bank' ? accountName : undefined,
+                    mpesaNumber: !isRoleWallet && paymentMethod === 'mpesa' ? mpesaNumber : undefined,
+                    bankName: !isRoleWallet && paymentMethod === 'bank' ? bankName : undefined,
+                    accountNumber: !isRoleWallet && paymentMethod === 'bank' ? accountNumber : undefined,
+                    accountName: !isRoleWallet && paymentMethod === 'bank' ? accountName : undefined,
                     withdrawalFee: fee,
                     netAmountToPay: netAmount
                 }
@@ -142,8 +149,12 @@ const WithdrawalModal = ({ isOpen, onClose, balance, role, onSuccess, endpoint: 
                             <FaMoneyBillWave className="text-2xl" />
                         </div>
                         <div>
-                            <h3 className="text-2xl font-black uppercase tracking-tight">Withdraw Funds</h3>
-                            <p className="text-indigo-100 text-sm font-bold opacity-80">Safe & Secure Disbursement</p>
+                            <h3 className="text-2xl font-black uppercase tracking-tight">
+                                {isRoleWallet ? 'Transfer to Main Wallet' : 'Withdraw Funds'}
+                            </h3>
+                            <p className="text-indigo-100 text-sm font-bold opacity-80">
+                                {isRoleWallet ? 'Instant · 0 Fee · Move Earnings to Main Account' : 'Safe & Secure Disbursement'}
+                            </p>
                         </div>
                     </div>
                 </div>
@@ -194,6 +205,7 @@ const WithdrawalModal = ({ isOpen, onClose, balance, role, onSuccess, endpoint: 
                         </div>
 
                         {/* Payment Method Selector */}
+                        {!isRoleWallet && (
                         <div className="space-y-4">
                             <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest">Choose Withdrawal Destination</label>
                             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -221,22 +233,23 @@ const WithdrawalModal = ({ isOpen, onClose, balance, role, onSuccess, endpoint: 
                                     className={`flex flex-col items-center justify-center p-4 rounded-3xl border-2 transition-all gap-1.5 ${paymentMethod === 'customer_wallet' ? 'bg-purple-50 border-purple-500 shadow-md' : 'bg-white border-gray-100 hover:border-gray-200'}`}
                                 >
                                     <FaWallet className={paymentMethod === 'customer_wallet' ? 'text-purple-600 text-xl' : 'text-gray-300 text-xl'} />
-                                    <span className={`text-[11px] font-black uppercase tracking-wider ${paymentMethod === 'customer_wallet' ? 'text-purple-700' : 'text-gray-400'}`}>Customer Wallet</span>
+                                    <span className={`text-[11px] font-black uppercase tracking-wider ${paymentMethod === 'customer_wallet' ? 'text-purple-700' : 'text-gray-400'}`}>Main Wallet</span>
                                     <span className="text-[9px] font-bold text-emerald-600 bg-emerald-50 px-1.5 py-0.5 rounded-full">0 Fee · Instant</span>
                                 </button>
                             </div>
                         </div>
+                        )}
 
                         {/* Dynamic Fields */}
                         <div className="animate-in fade-in duration-500">
-                            {paymentMethod === 'customer_wallet' ? (
+                            {(isRoleWallet || paymentMethod === 'customer_wallet') ? (
                                 <div className="p-4 bg-purple-50 border border-purple-200 rounded-2xl text-left space-y-1">
                                     <div className="flex items-center gap-2 text-xs font-bold text-purple-900">
                                         <FaWallet className="text-purple-600" />
-                                        <span>Instant Transfer to Customer Shopping Balance</span>
+                                        <span>Instant Transfer to Main (Customer) Wallet</span>
                                     </div>
                                     <p className="text-xs text-purple-800 leading-relaxed">
-                                        Funds will be credited immediately to your Comrades360 Customer Wallet with <strong>0 withdrawal fees</strong>. You can use it right away to place orders or buy vouchers across the platform.
+                                        Earnings will be moved immediately to your Main Wallet with <strong>0 fees</strong>. Once in your Main Wallet, you can spend them at checkout or withdraw to M-Pesa / Bank.
                                     </p>
                                 </div>
                             ) : paymentMethod === 'mpesa' ? (
@@ -305,7 +318,7 @@ const WithdrawalModal = ({ isOpen, onClose, balance, role, onSuccess, endpoint: 
                                 <FaSpinner className="animate-spin text-lg" />
                             ) : (
                                 <>
-                                    Confirm Withdrawal
+                                    {isRoleWallet ? 'Confirm Transfer to Main Wallet' : 'Confirm Withdrawal'}
                                     <FaArrowRight className="text-[10px] opacity-60" />
                                 </>
                             )}

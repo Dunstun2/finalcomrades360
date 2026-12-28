@@ -1535,15 +1535,13 @@ const createOrderFromCart = async (req, res) => {
         });
       }
 
-      const { getUserRoleBalances } = require('../../../utils/walletHelpers');
       let userWallet = await Wallet.findOne({
         where: { userId: effectiveUserId },
         transaction: t,
         lock: t.LOCK.UPDATE
       });
 
-      const roleData = await getUserRoleBalances(effectiveUserId, t);
-      const currentBalance = Number(roleData.roles?.customer?.withdrawable || 0);
+      const currentBalance = userWallet ? Number(userWallet.balance || 0) : 0;
       if (currentBalance < finalPayableTotal) {
         await t.rollback();
         return res.status(400).json({
@@ -1553,12 +1551,9 @@ const createOrderFromCart = async (req, res) => {
         });
       }
 
-      // Deduct payable amount from customer wallet (and keep Wallet.balance in sync safely)
+      // Deduct payable amount from Main Wallet
       const debitAmount = Number(finalPayableTotal.toFixed(2));
-      const nextWalletTotal = Math.max(0, Number((Number(userWallet?.balance || 0) - debitAmount).toFixed(2)));
-      if (userWallet) {
-        await userWallet.update({ balance: nextWalletTotal }, { transaction: t });
-      }
+      await userWallet.decrement({ balance: debitAmount }, { transaction: t });
       walletRemainingBalance = Math.max(0, Number((currentBalance - debitAmount).toFixed(2)));
 
       // Record completed debit transaction in customer wallet

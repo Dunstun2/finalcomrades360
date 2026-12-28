@@ -22,7 +22,9 @@ const {
     getAdminWithdrawals,
     approveWithdrawal,
     rejectWithdrawal,
-    getAdminWithdrawalStats
+    getAdminWithdrawalStats,
+    getWithdrawalFeeTiers,
+    updateWithdrawalFeeTiers
 } = require('../controllers/wallet.controller');
 const {
     getPlatformWalletDetails,
@@ -83,9 +85,11 @@ router.post('/collect-system-revenue', auth, checkRole('admin', 'superadmin', 's
 router.get('/platform-wallet', auth, checkRole('admin', 'superadmin', 'super_admin', 'finance_manager'), getPlatformWalletDetails);
 router.post('/platform-wallet/withdraw', auth, checkRole('super_admin', 'superadmin'), withdrawPlatformFunds);
 
-// Admin Withdrawal Management
+// Admin Withdrawal Management & Fee Ranges
 router.get('/admin-withdrawals', auth, checkRole('admin', 'superadmin', 'super_admin', 'finance_manager'), getAdminWithdrawals);
 router.get('/admin-withdrawals/stats', auth, checkRole('admin', 'superadmin', 'super_admin', 'finance_manager'), getAdminWithdrawalStats);
+router.get('/withdrawal-fee-tiers', auth, checkRole('admin', 'superadmin', 'super_admin', 'finance_manager'), getWithdrawalFeeTiers);
+router.put('/withdrawal-fee-tiers', auth, checkRole('admin', 'superadmin', 'super_admin', 'finance_manager'), updateWithdrawalFeeTiers);
 router.post('/admin-withdrawals/:txId/approve', auth, checkRole('admin', 'superadmin', 'super_admin', 'finance_manager'), approveWithdrawal);
 router.post('/admin-withdrawals/:txId/reject', auth, checkRole('admin', 'superadmin', 'super_admin', 'finance_manager'), rejectWithdrawal);
 

@@ -171,6 +171,8 @@ const CustomerWallet = lazy(() => import('./modules/finance/pages/CustomerWallet
 const MyLoyaltyPoints = lazy(() => import('./modules/users/pages/MyLoyaltyPoints'));
 const LoyaltyPointsAdmin = lazy(() => import('./modules/admin/pages/LoyaltyPointsAdmin'));
 const AdminDepositRequests = lazy(() => import('./modules/finance/pages/AdminDepositRequests'));
+const AdminWalletManagement = lazy(() => import('./modules/finance/pages/AdminWalletManagement'));
+const AdminWithdrawalProcessing = lazy(() => import('./modules/finance/pages/AdminWithdrawalProcessing'));
 import ScrollToTop from './shared/components/ScrollToTop';
 
 const Customer = lazy(() => import('./modules/users/pages/Customer'));
@@ -628,6 +630,8 @@ const AppContent = () => {
                   <Route path="finance/reports" element={<AdvancedReports />} />
                   <Route path="finance/revenue" element={<SystemRevenue />} />
                   <Route path="finance/payouts" element={<PendingPayouts />} />
+                  <Route path="finance/withdrawals" element={<AdminWithdrawalProcessing />} />
+                  <Route path="finance/wallets" element={<AdminWalletManagement />} />
                   <Route path="finance/deposit-requests" element={<AdminDepositRequests />} />
                   <Route path="finance/learning" element={<LearningResources />} />
                   <Route path="loyalty" element={<LoyaltyPointsAdmin />} />
@@ -642,10 +646,10 @@ const AppContent = () => {
                   <Route path="marketing/thank-you" element={<MarketingNotifications />} />
                   <Route path="marketing/pricing-promotions" element={<PricingPromotions />} />
                   <Route path="direct-orders" element={<DirectOrders />} />
-                  <Route path="users/sellers/earning-verification" element={<RoleEarningVerification userType="seller" />} />
-                  <Route path="users/marketers/earning-verification" element={<RoleEarningVerification userType="marketer" />} />
-                  <Route path="users/delivery-agents/earning-verification" element={<DeliveryEarningVerification />} />
-                  <Route path="delivery/earning-verification" element={<DeliveryEarningVerification />} />
+                  <Route path="users/sellers/earning-verification" element={<Navigate to="/dashboard/finance/payouts?tab=audit&role=seller" replace />} />
+                  <Route path="users/marketers/earning-verification" element={<Navigate to="/dashboard/finance/payouts?tab=audit&role=marketer" replace />} />
+                  <Route path="users/delivery-agents/earning-verification" element={<Navigate to="/dashboard/finance/payouts?tab=audit&role=delivery_agent" replace />} />
+                  <Route path="delivery/earning-verification" element={<Navigate to="/dashboard/finance/payouts?tab=audit&role=delivery_agent" replace />} />
                   <Route path="admin-tools" element={<AdminTools />} />
                   <Route path="admin/config" element={<AdminConfig />} />
                   <Route path="subscriptions" element={<AdminSubscriptions />} />

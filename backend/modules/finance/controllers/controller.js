@@ -396,7 +396,7 @@ const getSuccessBalances = async (req, res) => {
     try {
         const { role } = req.query;
         const where = {};
-        if (role) {
+        if (role && role !== 'all') {
             const { Sequelize } = User.sequelize;
             where[Op.or] = [
                 { role: role },

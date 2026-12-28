@@ -10,7 +10,12 @@ const {
   rejectDeposit,
   getPendingDeposits,
   getDepositHistory,
-  convertEarnings
+  convertEarnings,
+  lookupP2PRecipient,
+  transferToCustomer,
+  getAdminWallets,
+  getAdminWalletDetails,
+  adminAdjustWallet
 } = require('../controllers/wallet.controller');
 const router = express.Router();
 
@@ -40,6 +45,10 @@ router.get('/withdrawal-fee', async (req, res) => {
 // Customer: convert/transfer earnings from Seller/Marketer/Delivery into Customer shopping balance
 router.post('/convert-earnings', auth, convertEarnings);
 
+// Customer: P2P zero-fee transfer to another customer's Main Wallet
+router.get('/recipient-lookup', auth, lookupP2PRecipient);
+router.post('/transfer-p2p', auth, transferToCustomer);
+
 // Admin: view pending deposit requests
 router.get('/deposit/pending', auth, checkRole('admin', 'superadmin', 'super_admin', 'finance_manager'), getPendingDeposits);
 
@@ -54,6 +63,11 @@ router.post('/deposit/:txId/reject', auth, checkRole('admin', 'superadmin', 'sup
 
 // Admin: direct credit (top-up bypass, legacy)
 router.post('/credit', auth, checkRole('admin', 'superadmin', 'super_admin', 'finance_manager'), creditWallet);
+
+// Admin: Wallet Management directory, ledger inspection, and credit/debit adjustments
+router.get('/admin/wallets', auth, checkRole('admin', 'superadmin', 'super_admin', 'finance_manager'), getAdminWallets);
+router.get('/admin/wallets/:userId', auth, checkRole('admin', 'superadmin', 'super_admin', 'finance_manager'), getAdminWalletDetails);
+router.post('/admin/wallets/:userId/adjust', auth, checkRole('admin', 'superadmin', 'super_admin', 'finance_manager'), adminAdjustWallet);
 
 // Customer: withdraw to M-Pesa/bank
 router.post('/withdraw', auth, withdraw);

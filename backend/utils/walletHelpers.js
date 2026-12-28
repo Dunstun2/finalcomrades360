@@ -141,7 +141,9 @@ const moveToSuccess = async (userId, amount, orderNumber, description, orderId =
 };
 
 /**
- * Moves funds from successBalance to balance (withdrawable) and updates transaction status.
+ * Moves funds from successBalance to withdrawable role/wallet balance and updates transaction status.
+ * For earner role transactions (seller, marketer, delivery_agent, service_provider, station_manager),
+ * funds stay in that role wallet until transferred to the Main (Customer) Wallet.
  */
 const moveToPaid = async (userId, amount, transactionId = null, transaction = null) => {
     if (amount <= 0) return;
@@ -155,20 +157,30 @@ const moveToPaid = async (userId, amount, transactionId = null, transaction = nu
     if (wallet) {
         const isSqlite = sequelize.getDialect() === 'sqlite';
         const maxFunc = isSqlite ? 'MAX' : 'GREATEST';
+        const roleScopedTypes = new Set(['seller', 'marketer', 'delivery_agent', 'service_provider', 'station_manager']);
 
-        await wallet.update({
-            successBalance: sequelize.literal(`${maxFunc}(0, successBalance - ${amount})`),
-            balance: sequelize.literal(`balance + ${amount}`)
-        }, { transaction });
-
+        let tx = null;
         if (transactionId) {
-            const tx = await Transaction.findByPk(transactionId, {
+            tx = await Transaction.findByPk(transactionId, {
                 transaction,
                 lock: transaction ? transaction.LOCK.UPDATE : false
             });
-            if (tx && tx.status !== 'completed') {
-                await tx.update({ status: 'completed', description: tx.description + ' (Paid)' }, { transaction });
-            }
+        }
+
+        const isRoleScoped = tx && roleScopedTypes.has(tx.walletType);
+        const walletUpdates = {
+            successBalance: sequelize.literal(`${maxFunc}(0, successBalance - ${amount})`)
+        };
+
+        // Only credit Main Wallet.balance directly when the payout is not held inside an isolated role wallet
+        if (!isRoleScoped) {
+            walletUpdates.balance = sequelize.literal(`balance + ${amount}`);
+        }
+
+        await wallet.update(walletUpdates, { transaction });
+
+        if (tx && tx.status !== 'completed') {
+            await tx.update({ status: 'completed', description: tx.description + ' (Paid)' }, { transaction });
         }
     }
 };
@@ -209,23 +221,51 @@ const revertPending = async (userId, amount, orderId, transaction = null) => {
     }
 };
 
+const DEFAULT_WITHDRAWAL_TIERS = [
+    { min: 100, max: 500, feeType: 'flat', fee: 15, feePercent: 0 },
+    { min: 501, max: 1500, feeType: 'flat', fee: 25, feePercent: 0 },
+    { min: 1501, max: 5000, feeType: 'flat', fee: 45, feePercent: 0 },
+    { min: 5001, max: 20000, feeType: 'flat', fee: 75, feePercent: 0 },
+    { min: 20001, max: null, feeType: 'flat', fee: 120, feePercent: 0 }
+];
+
 /**
  * Calculates a tiered withdrawal fee based on the amount and settings.
  */
 const calculateWithdrawalFee = (amount, settings) => {
-    if (!settings || !settings.withdrawalTiers || !Array.isArray(settings.withdrawalTiers)) {
-        return 0;
+    const numericAmount = Number(amount);
+    if (!Number.isFinite(numericAmount) || numericAmount <= 0) return 0;
+
+    const rawTiers = Array.isArray(settings?.withdrawalTiers) && settings.withdrawalTiers.length > 0
+        ? settings.withdrawalTiers
+        : DEFAULT_WITHDRAWAL_TIERS;
+
+    const sortedTiers = [...rawTiers]
+        .filter(t => t && Number.isFinite(Number(t.min)))
+        .sort((a, b) => Number(a.min) - Number(b.min));
+
+    if (sortedTiers.length === 0) return 0;
+
+    let matched = sortedTiers.find(t => {
+        const minVal = Number(t.min) || 0;
+        const hasFiniteMax = t.max !== null && t.max !== undefined && t.max !== '' && Number.isFinite(Number(t.max)) && Number(t.max) > 0;
+        const maxVal = hasFiniteMax ? Number(t.max) : Infinity;
+        return numericAmount >= minVal && numericAmount <= maxVal;
+    });
+
+    if (!matched) {
+        const firstMin = Number(sortedTiers[0].min) || 0;
+        matched = numericAmount < firstMin ? sortedTiers[0] : sortedTiers[sortedTiers.length - 1];
     }
 
-    const tier = settings.withdrawalTiers.find(t => Number(amount) >= Number(t.min) && Number(amount) <= Number(t.max));
-    const matched = tier || settings.withdrawalTiers[settings.withdrawalTiers.length - 1];
-    if (!matched) return 0;
-
-    // Support both flat fee and percentage-based fee
-    if (matched.feeType === 'percent' && matched.feePercent) {
-        return Math.round((parseFloat(matched.feePercent) / 100) * Number(amount));
+    let fee = 0;
+    if (matched.feeType === 'percent' && Number(matched.feePercent) > 0) {
+        fee = Math.round((Number(matched.feePercent) / 100) * numericAmount);
+    } else {
+        fee = Math.round(Number(matched.fee) || 0);
     }
-    return parseFloat(matched.fee) || 0;
+
+    return Math.max(0, Math.min(fee, numericAmount));
 };
 
 /**
@@ -349,26 +389,45 @@ const transferEarningsToCustomerWallet = async (userId, sourceRole, amount, note
             walletType: 'customer'
         }, { transaction: t });
 
-        // 3. Recompute updated customer spendable balance without double-counting Wallet.balance
-        // (Earner payouts already incremented Wallet.balance when cleared via moveToPaid.)
-        const customerBefore = Number(roleData.roles?.customer?.withdrawable || 0);
-        const newCustomerBalance = Number((customerBefore + transferAmount).toFixed(2));
-        const currentTotalBalance = Number(wallet.balance || 0);
-        if (currentTotalBalance < newCustomerBalance) {
-            await wallet.update({ balance: newCustomerBalance }, { transaction: t });
-        }
+        // 3. Move funds from the role wallet into the Main (Customer) Wallet balance
+        await wallet.increment({ balance: transferAmount }, { transaction: t });
         await wallet.reload({ transaction: t });
 
-        console.log(`💰 [Helper Transfer] User ${userId}: Transferred KES ${transferAmount} from ${sourceRole} to customer wallet. Customer balance: KES ${newCustomerBalance} (Account total: KES ${wallet.balance})`);
+        console.log(`💰 [Helper Transfer] User ${userId}: Transferred KES ${transferAmount} from ${sourceRole} to Main Wallet. New Main Wallet balance: KES ${wallet.balance}`);
 
         await t.commit();
 
+        // Non-blocking customer + admin notifications and real-time socket sync
+        try {
+            const { User } = require('../database/models.registry');
+            const { notifyEarningsTransferred, notifyAdminsWalletEvent } = require('./notificationHelpers');
+            const actor = await User.findByPk(userId, { attributes: ['id', 'name', 'email'], raw: true });
+            await Promise.all([
+                notifyEarningsTransferred(userId, sourceRole, transferAmount, wallet.balance),
+                notifyAdminsWalletEvent(
+                    '🔄 Role Wallet Transfer',
+                    `${actor?.name || `User #${userId}`} transferred KES ${transferAmount.toLocaleString('en-KE')} from ${roleLabel} earnings into Main Wallet (New balance: KES ${Number(wallet.balance || 0).toLocaleString('en-KE')}).`,
+                    'info'
+                )
+            ]);
+        } catch (notifyErr) {
+            console.warn('[transferEarningsToCustomerWallet] Notification failed:', notifyErr.message);
+        }
+
+        try {
+            const { getIO } = require('../realtime/socket');
+            const io = getIO();
+            if (io) {
+                io.to(`user:${userId}`).emit('realtime:update', { scope: 'wallet', action: 'role_transfer', sourceRole, amount: transferAmount });
+            }
+        } catch (_) { }
+
         return {
             success: true,
-            message: `Successfully transferred KES ${transferAmount} from ${roleLabel} earnings to your Customer Wallet.`,
+            message: `Successfully transferred KES ${transferAmount} from ${roleLabel} earnings to your Main Wallet.`,
             transferredAmount: transferAmount,
             sourceRole,
-            newBalance: newCustomerBalance,
+            newBalance: wallet.balance,
             totalAccountBalance: wallet.balance
         };
     } catch (err) {
@@ -382,6 +441,7 @@ module.exports = {
     moveToSuccess,
     moveToPaid,
     revertPending,
+    DEFAULT_WITHDRAWAL_TIERS,
     calculateWithdrawalFee,
     getUserRoleBalances,
     transferEarningsToCustomerWallet

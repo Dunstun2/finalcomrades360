@@ -24,8 +24,8 @@ router.post('/me/email-change/confirm', auth, confirmEmailChange);
 router.post('/me/phone-otp/request', auth, requestPhoneOtp);
 router.post('/me/phone-otp/confirm', auth, confirmPhoneOtp);
 router.post('/me/change-password', auth, changePassword);
-// Role switching for superadmins
-router.post('/switch-role', auth, superAdminOnly, switchRole);
+// Role switching (superadmins can switch to any dashboard; regular users only between held roles)
+router.post('/switch-role', auth, switchRole);
 router.post('/roles/apply', applyRole);
 router.post('/roles/verify-phone', verifyRolePhone);
 router.get('/roles/pending', auth, adminOnly, listPendingRoles);

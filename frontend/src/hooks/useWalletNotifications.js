@@ -10,24 +10,28 @@ import { getSocket } from '@/shared/services/socket';
  * show a toast, etc.).
  *
  * @param {object} options
- * @param {function} [options.onDepositUpdate]   - Called when a deposit notification arrives.
+ * @param {function} [options.onDepositUpdate]    - Called when a deposit notification arrives.
  * @param {function} [options.onWithdrawalUpdate] - Called when a withdrawal notification arrives.
- * @param {function} [options.onAny]             - Called for ANY wallet notification.
+ * @param {function} [options.onTransferUpdate]   - Called when a P2P send/receive, role transfer, or wallet adjustment notification arrives.
+ * @param {function} [options.onAny]              - Called for ANY wallet notification.
  * @param {boolean}  [options.enabled=true]       - Set false to skip wiring (e.g. not logged in).
  */
 export function useWalletNotifications({
   onDepositUpdate,
   onWithdrawalUpdate,
+  onTransferUpdate,
   onAny,
   enabled = true,
 } = {}) {
   // Keep callbacks stable across renders without requiring the caller to memoize them
   const onDepositRef = useRef(onDepositUpdate);
   const onWithdrawalRef = useRef(onWithdrawalUpdate);
+  const onTransferRef = useRef(onTransferUpdate);
   const onAnyRef = useRef(onAny);
 
   useEffect(() => { onDepositRef.current = onDepositUpdate; }, [onDepositUpdate]);
   useEffect(() => { onWithdrawalRef.current = onWithdrawalUpdate; }, [onWithdrawalUpdate]);
+  useEffect(() => { onTransferRef.current = onTransferUpdate; }, [onTransferUpdate]);
   useEffect(() => { onAnyRef.current = onAny; }, [onAny]);
 
   const handleNotification = useCallback((notification) => {
@@ -44,13 +48,24 @@ export function useWalletNotifications({
       title.includes('payout') ||
       title.includes('withdraw');
 
+    const isTransfer =
+      title.includes('money sent') ||
+      title.includes('money received') ||
+      title.includes('transfer') ||
+      title.includes('p2p') ||
+      title.includes('wallet debited') ||
+      title.includes('wallet credited');
+
     if (isDeposit && onDepositRef.current) {
       onDepositRef.current(notification);
     }
     if (isWithdrawal && onWithdrawalRef.current) {
       onWithdrawalRef.current(notification);
     }
-    if ((isDeposit || isWithdrawal) && onAnyRef.current) {
+    if (isTransfer && onTransferRef.current) {
+      onTransferRef.current(notification);
+    }
+    if ((isDeposit || isWithdrawal || isTransfer) && onAnyRef.current) {
       onAnyRef.current(notification);
     }
   }, []);

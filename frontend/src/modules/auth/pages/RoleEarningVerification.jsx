@@ -71,8 +71,10 @@ export default function RoleEarningVerification({ role = 'all', hideHeader = fal
         marketer: 'Marketer',
         seller: 'Seller',
         delivery_agent: 'Delivery Agent',
+        service_provider: 'Service Provider',
         all: 'Partner'
     };
+    const activeRoleLabel = roleLabels[role] || 'Partner';
 
     // ── Lifecycle
     useEffect(() => {
@@ -272,12 +274,12 @@ export default function RoleEarningVerification({ role = 'all', hideHeader = fal
         }
     };
 
-    const filteredPartners = partners.filter(p =>
+    const filteredPartners = (Array.isArray(partners) ? partners : []).filter(p =>
         p.name?.toLowerCase().includes(searchTerm.toLowerCase()) ||
         p.phone?.includes(searchTerm)
     );
 
-    const filteredHistory = history.filter(h => {
+    const filteredHistory = (Array.isArray(history) ? history : []).filter(h => {
         if (!historySearch) return true;
         const q = historySearch.toLowerCase();
         if (subTab === 'payouts') {
@@ -313,7 +315,7 @@ export default function RoleEarningVerification({ role = 'all', hideHeader = fal
                     <div className="flex items-center justify-between">
                         <h3 className="font-bold text-gray-800 flex items-center gap-2">
                             <FaUsers className="text-blue-500" />
-                            {subTab === 'payouts' ? 'Payout Requests' : `${roleLabels[role]}s`}
+                            {subTab === 'payouts' ? 'Payout Requests' : `${activeRoleLabel}s`}
                         </h3>
                         <span className="text-[10px] bg-blue-50 text-blue-600 px-2 py-0.5 rounded-full font-black">
                             {partners.length} {subTab === 'payouts' ? 'PENDING' : 'CLEARED'}
@@ -325,7 +327,7 @@ export default function RoleEarningVerification({ role = 'all', hideHeader = fal
                         <FaSearch className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-300" size={12} />
                         <input
                             type="text"
-                            placeholder={`Search ${subTab === 'payouts' ? 'Requests' : roleLabels[role]}...`}
+                            placeholder={`Search ${subTab === 'payouts' ? 'Requests' : activeRoleLabel}...`}
                             value={searchTerm}
                             onChange={(e) => setSearchTerm(e.target.value)}
                             className="w-full pl-9 pr-4 py-2 bg-gray-50 border border-gray-100 rounded-xl text-xs focus:ring-2 focus:ring-blue-500 outline-none transition-all"
@@ -342,7 +344,7 @@ export default function RoleEarningVerification({ role = 'all', hideHeader = fal
                     ) : filteredPartners.length === 0 ? (
                         <div className="text-center py-10">
                             <FaRegClock className="mx-auto text-gray-100 mb-2" size={30} />
-                            <p className="text-xs text-gray-400">No {roleLabels[role].toLowerCase()}s awaiting verification.</p>
+                            <p className="text-xs text-gray-400">No {activeRoleLabel.toLowerCase()}s awaiting verification.</p>
                         </div>
                     ) : (
                         filteredPartners.map(p => (
@@ -506,7 +508,7 @@ export default function RoleEarningVerification({ role = 'all', hideHeader = fal
                             </div>
                         </div>
                         <h3 className="text-xl font-black text-gray-900 mb-2">Ready for Verification</h3>
-                        <p className="text-sm text-gray-400 mt-2 max-w-xs font-medium">Select a {roleLabels[role]?.toLowerCase() || 'partner'} from the list on the left to start auditing their cleared transactions.</p>
+                        <p className="text-sm text-gray-400 mt-2 max-w-xs font-medium">Select a {activeRoleLabel.toLowerCase()} from the list on the left to start auditing their cleared transactions.</p>
                         <div className="mt-10 grid grid-cols-2 gap-6 opacity-30">
                             <div className="text-center">
                                 <div className="text-[10px] font-black text-gray-400 uppercase tracking-widest mb-1">Pending Audit</div>
@@ -529,7 +531,7 @@ export default function RoleEarningVerification({ role = 'all', hideHeader = fal
             <div className="p-4 border-b flex flex-col md:flex-row gap-3 items-start md:items-center justify-between bg-gray-50/50">
                 <h2 className="font-bold text-gray-800 flex items-center gap-2">
                     <FaHistory className={subTab === 'payouts' ? 'text-emerald-500' : 'text-blue-500'} />
-                    {subTab === 'payouts' ? 'Global Withdrawal History' : `${roleLabels[role]} Transaction History`}
+                    {subTab === 'payouts' ? 'Global Withdrawal History' : `${activeRoleLabel} Transaction History`}
                     <span className={`text-[10px] px-2 py-0.5 rounded-full font-black ml-1 uppercase ${subTab === 'payouts' ? 'bg-emerald-100 text-emerald-700' : 'bg-blue-100 text-blue-700'}`}>
                         {historyTotal} RECORDS
                     </span>
@@ -746,7 +748,7 @@ export default function RoleEarningVerification({ role = 'all', hideHeader = fal
                                 ) : (
                                     <>
                                         <FaShieldAlt className="text-blue-600" />
-                                        {roleLabels[role]} Earning Verification
+                                        {activeRoleLabel} Earning Verification
                                     </>
                                 )}
                             </h1>
