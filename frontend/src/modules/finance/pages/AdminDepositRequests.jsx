@@ -7,7 +7,7 @@ import {
   CheckCircle, XCircle, RefreshCw, AlertTriangle, User, ExternalLink,
   Clock, Wallet, History, Settings,
   Search, Eye, ToggleLeft, ToggleRight, Plus, Edit2, Trash2,
-  Save, X, ChevronLeft, ChevronRight, TrendingUp, BadgeCheck, Ban,
+  Save, X, ChevronLeft, ChevronRight, ChevronUp, TrendingUp, BadgeCheck, Ban,
   ZoomIn, Edit3, Info, ArrowLeft
 } from 'lucide-react';
 
