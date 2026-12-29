@@ -6,7 +6,25 @@
  * - Packages: Can only be deleted if not used by any plan
  */
 
-const { Plan, Subscription, BenefitPackage, Benefit, sequelize } = require('../../../database/models.registry');
+const { Plan, Subscription, BenefitPackage, Benefit, SubscriptionEvent, sequelize, Op } = require('../../../database/models.registry');
+
+/**
+ * Clean up rows in legacy pre-unification tables (PackageBenefit / PlanBenefit) if
+ * they still exist in production MySQL so deleting a parent row never hits old FKs.
+ */
+async function deleteLegacyBenefitRows(tableName, fkColumn, parentId, transaction) {
+  const dialect = sequelize.getDialect();
+  const q = dialect === 'mysql' ? '`' : '"';
+  const tables = await sequelize.getQueryInterface().showAllTables({ transaction });
+  const normalized = tables.map(t => (typeof t === 'object' && t.tableName ? t.tableName : String(t)));
+  const exactName = normalized.find(t => t.toLowerCase() === tableName.toLowerCase());
+  if (!exactName) return;
+
+  await sequelize.query(
+    `DELETE FROM ${q}${exactName}${q} WHERE ${q}${fkColumn}${q} = :parentId`,
+    { replacements: { parentId }, transaction }
+  );
+}
 
 class DeletionController {
   /**
@@ -58,8 +76,15 @@ class DeletionController {
 
       // Safe to delete
       await sequelize.transaction(async (t) => {
-        // Delete plan benefits (cascade)
+        // Delete plan benefits (unified + legacy table if still present in prod)
         await Benefit.destroy({ where: { planId: id }, transaction: t });
+        await deleteLegacyBenefitRows('PlanBenefit', 'planId', id, t);
+
+        // Detach historical event references before removing the plan
+        if (SubscriptionEvent) {
+          await SubscriptionEvent.update({ oldPlanId: null }, { where: { oldPlanId: id }, transaction: t });
+          await SubscriptionEvent.update({ newPlanId: null }, { where: { newPlanId: id }, transaction: t });
+        }
 
         // Delete the plan
         await plan.destroy({ transaction: t });
@@ -105,58 +130,43 @@ class DeletionController {
         where: { benefitPackageId: id }
       });
 
-      if (plansUsingPackage.length > 0) {
-        const publishedPlans = plansUsingPackage.filter(p => p.status === 'Published');
-
-        if (publishedPlans.length > 0) {
-          return res.status(400).json({
-            error: 'Cannot delete benefit package in use',
-            details: {
-              totalPlans: plansUsingPackage.length,
-              publishedPlans: publishedPlans.length,
-              planNames: publishedPlans.map(p => p.name),
-              message: `This benefit package is used by ${publishedPlans.length} published plan(s).`,
-              suggestion: 'Remove this package from all published plans before deleting.'
-            }
-          });
-        }
-
-        // Has draft plans - we'll set their benefitPackageId to null
-        await sequelize.transaction(async (t) => {
-          // Unlink from draft plans
-          await Plan.update(
-            { benefitPackageId: null },
-            { where: { benefitPackageId: id, status: 'Draft' }, transaction: t }
-          );
-
-          // Delete package benefits (cascade)
-          await Benefit.destroy({ where: { packageId: id }, transaction: t });
-
-          // Delete the package
-          await pkg.destroy({ transaction: t });
-        });
-
-        return res.status(200).json({
-          message: 'Benefit package deleted successfully',
-          packageId: id,
-          packageName: pkg.name,
-          warning: `Unlinked from ${plansUsingPackage.length} draft plan(s)`
+      const publishedPlans = plansUsingPackage.filter(p => p.status === 'Published');
+      if (publishedPlans.length > 0) {
+        return res.status(400).json({
+          error: 'Cannot delete benefit package in use',
+          details: {
+            totalPlans: plansUsingPackage.length,
+            publishedPlans: publishedPlans.length,
+            planNames: publishedPlans.map(p => p.name),
+            message: `This benefit package is used by ${publishedPlans.length} published plan(s).`,
+            suggestion: 'Remove this package from all published plans before deleting.'
+          }
         });
       }
 
-      // No plans using it - safe to delete
+      // Safe to delete: unlink any non-published (Draft/Archived/Disabled) plans,
+      // remove unified + legacy benefits, then destroy the package.
       await sequelize.transaction(async (t) => {
-        // Delete package benefits (cascade)
-        await Benefit.destroy({ where: { packageId: id }, transaction: t });
+        if (plansUsingPackage.length > 0) {
+          await Plan.update(
+            { benefitPackageId: null },
+            { where: { benefitPackageId: id, status: { [Op.ne]: 'Published' } }, transaction: t }
+          );
+        }
 
-        // Delete the package
+        await Benefit.destroy({ where: { packageId: id }, transaction: t });
+        await deleteLegacyBenefitRows('PackageBenefit', 'packageId', id, t);
+
         await pkg.destroy({ transaction: t });
       });
 
       return res.status(200).json({
         message: 'Benefit package deleted successfully',
         packageId: id,
-        packageName: pkg.name
+        packageName: pkg.name,
+        ...(plansUsingPackage.length > 0 && {
+          warning: `Unlinked from ${plansUsingPackage.length} non-published plan(s)`
+        })
       });
 
     } catch (error) {
@@ -238,7 +248,7 @@ class DeletionController {
         reason: !canDelete
           ? `Package is used by ${publishedPlans.length} published plan(s)`
           : plansUsingPackage.length > 0
-            ? `Package is only used by ${plansUsingPackage.length} draft plan(s) - will be unlinked`
+            ? `Package is only used by ${plansUsingPackage.length} non-published plan(s) - will be unlinked`
             : 'No plans using this package - safe to delete',
         suggestion: !canDelete ? 'Remove this package from all published plans first' : null
       });

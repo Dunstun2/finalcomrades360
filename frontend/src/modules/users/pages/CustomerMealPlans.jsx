@@ -259,6 +259,7 @@ export default function CustomerMealPlans() {
   const [subscribedPlanIds, setSubscribedPlanIds] = useState(new Set());
   const [expandedPkgId, setExpandedPkgId] = useState(null);
   const [detailsModalPkg, setDetailsModalPkg] = useState(null);
+  const [scheduleNoticeDialog, setScheduleNoticeDialog] = useState(null);
 
   const { user } = useAuth();
   const navigate = useNavigate();
@@ -332,19 +333,20 @@ export default function CustomerMealPlans() {
       );
       const pastCount = plan.templateSchedule.length - futureMeals.length;
 
-      // All dates have passed — hard block
+      // All dates have passed — hard block with dialog box
       if (futureMeals.length === 0) {
-        toast.error('All scheduled meal dates for this plan have already passed. Please contact support or choose a different plan.', { autoClose: 6000 });
+        setScheduleNoticeDialog({
+          type: 'expired',
+          title: 'Meal Plan Schedule Has Passed',
+          planName: plan.name,
+          message: 'All scheduled meal dates for this plan have already passed. Please contact support or choose a different plan.',
+          pastCount
+        });
         return;
       }
 
-      // Some past dates — strip them and notify customer before checkout
+      // Some past dates — strip them and confirm with customer in a dialog box before checkout
       if (pastCount > 0) {
-        toast.info(
-          `${pastCount} past meal date${pastCount > 1 ? 's have' : ' has'} been removed. You will only be charged for the ${futureMeals.length} upcoming meal${futureMeals.length > 1 ? 's' : ''}.`,
-          { autoClose: 6000 }
-        );
-        // Build effective plan with only future entries so the price is recalculated correctly
         const effectivePlan = {
           ...plan,
           templateSchedule: futureMeals,
@@ -352,8 +354,15 @@ export default function CustomerMealPlans() {
           _strippedFromPlanId: plan.id,
           _originalPlanName: plan.name,
         };
-        setSelectedPlan(effectivePlan);
-        setShowConfirmation(true);
+        setScheduleNoticeDialog({
+          type: 'partial_past',
+          title: 'Past Meal Dates Adjusted',
+          planName: plan.name,
+          message: `${pastCount} past meal date${pastCount > 1 ? 's have' : ' has'} been removed. You will only be charged for the ${futureMeals.length} upcoming meal${futureMeals.length > 1 ? 's' : ''}.`,
+          pastCount,
+          upcomingCount: futureMeals.length,
+          effectivePlan
+        });
         return;
       }
     }
@@ -1285,6 +1294,120 @@ export default function CustomerMealPlans() {
           onCancel={handleCancelConfirmation}
           isLoading={isSubmitting}
         />
+      )}
+
+      {/* Schedule Date Notice / Expired Plan Dialog */}
+      {scheduleNoticeDialog && (
+        <div
+          className="fixed inset-0 bg-black/50 z-[60] flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="schedule-notice-dialog-title"
+          onClick={() => setScheduleNoticeDialog(null)}
+        >
+          <div
+            className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-gray-100 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <div className={`w-10 h-10 rounded-full flex items-center justify-center flex-shrink-0 text-lg font-bold ${
+                  scheduleNoticeDialog.type === 'expired'
+                    ? 'bg-red-100 text-red-600'
+                    : 'bg-amber-100 text-amber-600'
+                }`}>
+                  {scheduleNoticeDialog.type === 'expired' ? '!' : '⚠️'}
+                </div>
+                <div>
+                  <h3 id="schedule-notice-dialog-title" className="text-lg font-bold text-gray-900">
+                    {scheduleNoticeDialog.title}
+                  </h3>
+                  {scheduleNoticeDialog.planName && (
+                    <p className="text-xs font-medium text-gray-500 mt-0.5">
+                      Plan: {scheduleNoticeDialog.planName}
+                    </p>
+                  )}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setScheduleNoticeDialog(null)}
+                className="text-gray-400 hover:text-gray-600 p-1 rounded-lg text-lg font-bold leading-none"
+                aria-label="Close dialog"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className={`rounded-xl p-3.5 text-sm leading-relaxed border ${
+              scheduleNoticeDialog.type === 'expired'
+                ? 'bg-red-50 border-red-200 text-red-800'
+                : 'bg-amber-50 border-amber-200 text-amber-900'
+            }`}>
+              {scheduleNoticeDialog.message}
+            </div>
+
+            <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
+              {scheduleNoticeDialog.type === 'expired' ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setScheduleNoticeDialog(null);
+                      navigate('/contact');
+                    }}
+                    className="flex-1 px-4 py-2.5 bg-gray-100 hover:bg-gray-200 text-gray-800 font-semibold rounded-xl text-sm transition-colors"
+                  >
+                    Contact Support
+                  </button>
+                  {user && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setScheduleNoticeDialog(null);
+                        navigate('/customer/meal-plans/create');
+                      }}
+                      className="flex-1 px-4 py-2.5 bg-orange-50 hover:bg-orange-100 text-orange-700 font-semibold rounded-xl text-sm border border-orange-200 transition-colors"
+                    >
+                      Create Custom Plan
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setScheduleNoticeDialog(null)}
+                    className="flex-1 px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl text-sm transition-colors"
+                  >
+                    Choose Another Plan
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setScheduleNoticeDialog(null)}
+                    className="flex-1 px-4 py-2.5 bg-gray-100 hover:bg-gray-200 text-gray-700 font-semibold rounded-xl text-sm transition-colors"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const planToCheckout = scheduleNoticeDialog.effectivePlan;
+                      setScheduleNoticeDialog(null);
+                      if (planToCheckout) {
+                        setSelectedPlan(planToCheckout);
+                        setShowConfirmation(true);
+                      }
+                    }}
+                    className="flex-1 px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl text-sm transition-colors shadow-sm"
+                  >
+                    Continue to Checkout ({scheduleNoticeDialog.upcomingCount} meal{scheduleNoticeDialog.upcomingCount > 1 ? 's' : ''})
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Package Details Modal */}
