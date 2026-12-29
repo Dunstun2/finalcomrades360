@@ -72,6 +72,7 @@ export default function RoleEarningVerification({ role = 'all', hideHeader = fal
         seller: 'Seller',
         delivery_agent: 'Delivery Agent',
         service_provider: 'Service Provider',
+        station_manager: 'Station Manager',
         all: 'Partner'
     };
     const activeRoleLabel = roleLabels[role] || 'Partner';
@@ -165,7 +166,7 @@ export default function RoleEarningVerification({ role = 'all', hideHeader = fal
                 setTransactions(user.pendingTransactions || []);
                 setSelectedTxIds(new Set(user.pendingTransactions?.map(t => t.id) || []));
             } else {
-                const res = await api.get(`/finance/success-transactions/${user.id}`);
+                const res = await api.get(`/finance/success-transactions/${user.id}`, { params: { role } });
                 setTransactions(res.data || []);
                 setSelectedTxIds(new Set()); // Reset selection
             }
@@ -175,7 +176,7 @@ export default function RoleEarningVerification({ role = 'all', hideHeader = fal
         } finally {
             setLoadingTx(false);
         }
-    }, [subTab]);
+    }, [subTab, role]);
 
     const handleProcessPayout = async () => {
         if (selectedTxIds.size === 0 || !selectedPartner) return;
@@ -202,8 +203,14 @@ export default function RoleEarningVerification({ role = 'all', hideHeader = fal
 
             toast.success(`Verified ${count} transactions for ${selectedPartner.name}`);
             setSelectedTxIds(new Set());
-            await fetchTransactions(selectedPartner);
+            const remaining = transactions.length - count;
             await fetchPartners();
+            if (remaining <= 0) {
+                setSelectedPartner(null);
+                setTransactions([]);
+            } else {
+                await fetchTransactions(selectedPartner);
+            }
         } catch (error) {
             console.error(error);
             toast.error(error.response?.data?.error || 'Verification failed');
@@ -229,9 +236,7 @@ export default function RoleEarningVerification({ role = 'all', hideHeader = fal
             } else if (role === 'seller') {
                 endpoint = '/finance/seller-sales-history';
             } else {
-                setHistory([]);
-                setLoadingHistory(false);
-                return;
+                endpoint = '/finance/verified-earnings-history';
             }
 
             const res = await api.get(endpoint, { params });
@@ -301,8 +306,20 @@ export default function RoleEarningVerification({ role = 'all', hideHeader = fal
                 h.agent?.name?.toLowerCase().includes(q) ||
                 (h.orderNumber || '').toLowerCase().includes(q)
             );
+        } else if (role === 'seller') {
+            return (
+                h.seller?.name?.toLowerCase().includes(q) ||
+                h.customer?.name?.toLowerCase().includes(q) ||
+                (h.orderNumber || '').toLowerCase().includes(q)
+            );
         }
-        return true;
+        return (
+            h.user?.name?.toLowerCase().includes(q) ||
+            h.user?.phone?.includes(q) ||
+            h.walletType?.toLowerCase().includes(q) ||
+            h.description?.toLowerCase().includes(q) ||
+            (h.order?.orderNumber || '').toLowerCase().includes(q)
+        );
     });
 
     // ── Render Helpers ─────────────────────────────────────────────────────
@@ -607,7 +624,15 @@ export default function RoleEarningVerification({ role = 'all', hideHeader = fal
                                         <th className="p-4 text-[10px] font-black text-gray-400 uppercase tracking-widest text-center">Date</th>
                                     </>
                                 ) : (
-                                    <th className="p-4 text-[10px] font-black text-gray-400 uppercase tracking-widest">Details</th>
+                                    <>
+                                        <th className="p-4 text-[10px] font-black text-gray-400 uppercase tracking-widest">Partner</th>
+                                        <th className="p-4 text-[10px] font-black text-gray-400 uppercase tracking-widest">Role</th>
+                                        <th className="p-4 text-[10px] font-black text-gray-400 uppercase tracking-widest">Order #</th>
+                                        <th className="p-4 text-[10px] font-black text-gray-400 uppercase tracking-widest">Description</th>
+                                        <th className="p-4 text-[10px] font-black text-gray-400 uppercase tracking-widest text-right">Amount</th>
+                                        <th className="p-4 text-[10px] font-black text-gray-400 uppercase tracking-widest text-center">Status</th>
+                                        <th className="p-4 text-[10px] font-black text-gray-400 uppercase tracking-widest text-center">Date</th>
+                                    </>
                                 )}
                             </tr>
                         </thead>
@@ -695,7 +720,26 @@ export default function RoleEarningVerification({ role = 'all', hideHeader = fal
                                             <td className="p-4 text-center text-[10px] text-gray-400 font-bold uppercase">{new Date(row.createdAt).toLocaleDateString()}</td>
                                         </>
                                     ) : (
-                                        <td className="p-4 text-gray-400 italic">No details available</td>
+                                        <>
+                                            <td className="p-4">
+                                                <div className="font-bold text-gray-900 text-xs">{row.user?.name || `User #${row.userId}`}</div>
+                                                <div className="text-[9px] text-gray-400">{row.user?.phone || row.user?.email || '—'}</div>
+                                            </td>
+                                            <td className="p-4">
+                                                <span className="text-[9px] bg-indigo-50 text-indigo-700 px-2 py-0.5 rounded-full font-black uppercase">
+                                                    {roleLabels[row.walletType] || row.walletType || 'Partner'}
+                                                </span>
+                                            </td>
+                                            <td className="p-4 font-mono text-xs font-bold text-blue-600">
+                                                {row.order?.orderNumber ? `#${row.order.orderNumber}` : '—'}
+                                            </td>
+                                            <td className="p-4 text-xs text-gray-600 max-w-[240px] truncate" title={row.description}>
+                                                {row.description || 'Verified Earning'}
+                                            </td>
+                                            <td className="p-4 text-right font-black text-emerald-600">{formatPrice(row.amount)}</td>
+                                            <td className="p-4 text-center"><StatusBadge status={row.status} /></td>
+                                            <td className="p-4 text-center text-[10px] text-gray-400 font-bold uppercase">{new Date(row.createdAt).toLocaleDateString()}</td>
+                                        </>
                                     )}
                                 </tr>
                             ))}

@@ -9,7 +9,8 @@ const ROLE_TABS = [
     { id: 'seller', label: 'Sellers' },
     { id: 'marketer', label: 'Marketers' },
     { id: 'delivery_agent', label: 'Delivery Agents' },
-    { id: 'service_provider', label: 'Service Providers' }
+    { id: 'service_provider', label: 'Service Providers' },
+    { id: 'station_manager', label: 'Station Managers' }
 ];
 
 const PendingPayouts = ({ embedded = false, forceTab = null }) => {

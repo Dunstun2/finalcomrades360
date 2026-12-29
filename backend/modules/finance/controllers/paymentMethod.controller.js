@@ -192,13 +192,34 @@ class PaymentMethodController {
    */
   async getAllPaymentMethods(req, res) {
     try {
+      const parseJsonArray = (val, fallback = []) => {
+        if (Array.isArray(val)) return val;
+        if (typeof val === 'string') {
+          try {
+            const parsed = JSON.parse(val);
+            if (Array.isArray(parsed)) return parsed;
+          } catch { }
+        }
+        return fallback;
+      };
+
       const methods = await PaymentMethod.findAll({
         order: [['displayOrder', 'ASC'], ['id', 'ASC']]
       });
 
+      const normalized = methods.map((m) => {
+        const plain = typeof m.toJSON === 'function' ? m.toJSON() : { ...m };
+        return {
+          ...plain,
+          allowedScopes: parseJsonArray(plain.allowedScopes, []),
+          allowedRoles: parseJsonArray(plain.allowedRoles, []),
+          restrictedCategoryIds: parseJsonArray(plain.restrictedCategoryIds, [])
+        };
+      });
+
       return res.json({
         success: true,
-        data: methods
+        data: normalized
       });
     } catch (err) {
       console.error('[PaymentMethodController.getAllPaymentMethods] Error:', err);

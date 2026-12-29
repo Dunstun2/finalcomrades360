@@ -8,6 +8,7 @@ const {
     verifyEarnings,
     getSuccessBalances,
     getSuccessTransactions,
+    getVerifiedEarningsHistory,
     getAutomaticPayoutStatus,
     toggleAutomaticPayout,
     getDeliveryTaskHistory,
@@ -60,6 +61,7 @@ router.post('/process-payout', auth, checkRole('admin', 'superadmin', 'super_adm
 // Earning Verification (Unified Auditing)
 router.get('/success-balances', auth, checkRole('admin', 'superadmin', 'super_admin', 'finance_manager'), getSuccessBalances);
 router.get('/success-transactions/:userId', auth, checkRole('admin', 'superadmin', 'super_admin', 'finance_manager'), getSuccessTransactions);
+router.get('/verified-earnings-history', auth, checkRole('admin', 'superadmin', 'super_admin', 'finance_manager'), getVerifiedEarningsHistory);
 
 // Backward Compatibility for Delivery Auditing
 router.get('/delivery-success-balances', auth, checkRole('admin', 'superadmin', 'super_admin', 'finance_manager'), getSuccessBalances);

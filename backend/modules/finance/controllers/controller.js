@@ -399,38 +399,78 @@ const verifyEarnings = async (req, res) => {
 };
 
 // GET /api/finance/success-balances
-// Only returns users who have successBalance > 0 (cleared funds awaiting payout)
-// Optional ?role= query parameter
+// Returns users with cleared (status='success') transactions awaiting verification,
+// strictly isolated per role (?role=seller|marketer|delivery_agent|service_provider|station_manager|all)
 const getSuccessBalances = async (req, res) => {
     try {
         const { role } = req.query;
-        const where = {};
+        const round2 = (v) => Math.round((Number(v) || 0) * 100) / 100;
+        const txWhere = {
+            type: 'credit',
+            status: 'success'
+        };
         if (role && role !== 'all') {
-            const { Sequelize } = User.sequelize;
-            where[Op.or] = [
-                { role: role },
-                Sequelize.where(
-                    Sequelize.cast(Sequelize.col('User.roles'), 'CHAR'),
-                    { [Op.like]: `%"${role}"%` }
-                )
-            ];
+            txWhere.walletType = role;
+        }
+
+        const successTxs = await Transaction.findAll({
+            where: txWhere,
+            attributes: ['userId', 'walletType', 'amount'],
+            raw: true
+        });
+
+        const totalByUser = new Map();
+        const breakdownByUser = new Map();
+        for (const tx of successTxs) {
+            const uid = tx.userId;
+            if (!uid) continue;
+            const amt = Number(tx.amount || 0);
+            const wt = tx.walletType || 'unassigned';
+            totalByUser.set(uid, (totalByUser.get(uid) || 0) + amt);
+            if (!breakdownByUser.has(uid)) breakdownByUser.set(uid, {});
+            const roleMap = breakdownByUser.get(uid);
+            roleMap[wt] = (roleMap[wt] || 0) + amt;
+        }
+
+        const userIds = Array.from(totalByUser.keys()).filter(uid => round2(totalByUser.get(uid)) > 0);
+        if (userIds.length === 0) {
+            return res.json([]);
         }
 
         const users = await User.findAll({
-            where,
+            where: { id: { [Op.in]: userIds } },
             attributes: ['id', 'name', 'phone', 'email', 'role'],
             include: [{
                 model: Wallet,
                 as: 'wallet',
-                where: { successBalance: { [Op.gt]: 0 } },
-                required: true,
+                required: false,
                 attributes: ['successBalance', 'pendingBalance', 'balance']
-            }],
-            order: [
-                [{ model: Wallet, as: 'wallet' }, 'successBalance', 'DESC']
-            ]
+            }]
         });
-        res.json(users);
+
+        const result = users
+            .map(u => {
+                const plain = typeof u.toJSON === 'function' ? u.toJSON() : { ...u };
+                const scopedSuccess = round2(totalByUser.get(plain.id) || 0);
+                const rawBreakdown = breakdownByUser.get(plain.id) || {};
+                const roleBreakdown = {};
+                for (const [k, v] of Object.entries(rawBreakdown)) {
+                    roleBreakdown[k] = round2(v);
+                }
+                return {
+                    ...plain,
+                    wallet: {
+                        successBalance: scopedSuccess,
+                        pendingBalance: round2(plain.wallet?.pendingBalance || 0),
+                        balance: round2(plain.wallet?.balance || 0),
+                        totalWalletSuccessBalance: round2(plain.wallet?.successBalance || 0)
+                    },
+                    roleBreakdown
+                };
+            })
+            .sort((a, b) => (b.wallet?.successBalance || 0) - (a.wallet?.successBalance || 0));
+
+        res.json(result);
     } catch (error) {
         console.error('Error fetching success balances:', error);
         res.status(500).json({ error: 'Failed to fetch success balances', detail: error.message });
@@ -628,14 +668,21 @@ const toggleAutomaticPayout = async (req, res) => {
 // GET /api/finance/success-transactions/:userId
 const getSuccessTransactions = async (req, res) => {
     try {
-        const { userId } = req.params;
+        const targetUserId = req.params.userId || req.params.agentId;
+        const { role } = req.query;
         const { DeliveryTask, OrderItem, Product, FastFood, Warehouse, PickupStation } = require('../../../database/models.registry');
 
+        const txWhere = {
+            userId: targetUserId,
+            type: 'credit',
+            status: 'success'
+        };
+        if (role && role !== 'all') {
+            txWhere.walletType = role;
+        }
+
         const transactions = await Transaction.findAll({
-            where: {
-                userId,
-                status: 'success'
-            },
+            where: txWhere,
             include: [
                 {
                     model: Order,
@@ -645,7 +692,7 @@ const getSuccessTransactions = async (req, res) => {
                             model: DeliveryTask,
                             as: 'deliveryTasks',
                             // Try to match the task for this user if they are an agent
-                            where: { deliveryAgentId: userId },
+                            where: { deliveryAgentId: targetUserId },
                             required: false
                         },
                         {
@@ -669,6 +716,46 @@ const getSuccessTransactions = async (req, res) => {
     } catch (error) {
         console.error('Error fetching success transactions:', error);
         res.status(500).json({ error: 'Failed to fetch success transactions' });
+    }
+};
+
+// GET /api/finance/verified-earnings-history
+// Unified historical audit ledger for All Roles, Service Providers, and Station Managers
+const getVerifiedEarningsHistory = async (req, res) => {
+    try {
+        const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+        const pageSize = Math.min(100, Math.max(1, parseInt(req.query.limit || req.query.pageSize, 10) || 50));
+        const offset = (page - 1) * pageSize;
+        const { role } = req.query;
+        const EARNER_ROLES = ['seller', 'marketer', 'delivery_agent', 'service_provider', 'station_manager'];
+
+        const where = {
+            type: 'credit',
+            status: { [Op.in]: ['completed', 'success'] },
+            walletType: role && role !== 'all' ? role : { [Op.in]: EARNER_ROLES }
+        };
+
+        const { count, rows } = await Transaction.findAndCountAll({
+            where,
+            include: [
+                { model: User, as: 'user', attributes: ['id', 'name', 'phone', 'email', 'role'] },
+                { model: Order, as: 'order', attributes: ['id', 'orderNumber', 'total', 'status'] }
+            ],
+            order: [['createdAt', 'DESC'], ['id', 'DESC']],
+            limit: pageSize,
+            offset
+        });
+
+        res.json({
+            data: rows,
+            total: count,
+            page,
+            pageSize,
+            totalPages: Math.max(1, Math.ceil(count / pageSize))
+        });
+    } catch (error) {
+        console.error('Error fetching verified earnings history:', error);
+        res.status(500).json({ error: 'Failed to fetch verified earnings history' });
     }
 };
 
@@ -979,6 +1066,7 @@ module.exports = {
     verifyEarnings,
     getSuccessBalances,
     getSuccessTransactions,
+    getVerifiedEarningsHistory,
     getAutomaticPayoutStatus,
     toggleAutomaticPayout,
     getDeliveryTaskHistory,

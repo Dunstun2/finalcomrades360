@@ -666,9 +666,21 @@ function HistoryTab() {
 const DEPOSIT_RELEVANT_TYPES = ['manual_verification', 'automated_gateway'];
 const DEPOSIT_RELEVANT_SCOPES = ['wallet_deposit', 'marketplace', 'fastfood'];
 
+const parseScopes = (raw) => {
+  if (Array.isArray(raw)) return raw;
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed;
+    } catch { }
+    return raw.split(',').map(s => s.trim()).filter(Boolean);
+  }
+  return [];
+};
+
 function MethodRow({ method, onToggle, onEdit, onDelete }) {
+  const scopes = parseScopes(method.allowedScopes);
   const isDepositRelevant = () => {
-    const scopes = Array.isArray(method.allowedScopes) ? method.allowedScopes : [];
     return scopes.some(s => DEPOSIT_RELEVANT_SCOPES.includes(s)) || DEPOSIT_RELEVANT_TYPES.includes(method.type);
   };
 
@@ -697,7 +709,7 @@ function MethodRow({ method, onToggle, onEdit, onDelete }) {
           : <span className="text-gray-300">—</span>}
       </td>
       <td className="px-4 py-3 text-xs text-gray-500">
-        {(Array.isArray(method.allowedScopes) ? method.allowedScopes : []).join(', ') || '—'}
+        {scopes.join(', ') || '—'}
       </td>
       <td className="px-4 py-3 text-xs">
         {method.requireProofUpload
@@ -747,7 +759,11 @@ const EMPTY_METHOD = {
 };
 
 function MethodModal({ method, onClose, onSave }) {
-  const [form, setForm] = useState(() => method ? { ...method, maxOrderAmount: method.maxOrderAmount ?? '' } : EMPTY_METHOD);
+  const [form, setForm] = useState(() => method ? {
+    ...method,
+    allowedScopes: parseScopes(method.allowedScopes),
+    maxOrderAmount: method.maxOrderAmount ?? ''
+  } : EMPTY_METHOD);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
   const isNew = !method?.id;
@@ -962,7 +978,7 @@ function MethodsTab() {
 
   // Filter to only deposit-relevant methods by default
   const depositRelevant = methods.filter(m => {
-    const scopes = Array.isArray(m.allowedScopes) ? m.allowedScopes : [];
+    const scopes = parseScopes(m.allowedScopes);
     return DEPOSIT_RELEVANT_TYPES.includes(m.type) ||
       scopes.some(s => DEPOSIT_RELEVANT_SCOPES.includes(s));
   });

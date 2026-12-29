@@ -1627,6 +1627,8 @@ const getAdminWallets = async (req, res) => {
       }
     }
 
+    const round2 = (v) => Math.round((Number(v) || 0) * 100) / 100;
+
     const items = await Promise.all(users.map(async (u) => {
       let w = walletByUserId.get(u.id);
       if (!w) {
@@ -1637,10 +1639,10 @@ const getAdminWallets = async (req, res) => {
       let roleEarningsTotal = 0;
       const rawMap = roleBalancesByUser.get(u.id) || {};
       for (const rKey of ADMIN_EARNER_ROLES) {
-        const val = Math.max(0, Number(rawMap[rKey] || 0));
+        const val = round2(Math.max(0, Number(rawMap[rKey] || 0)));
         if (val > 0) {
           roleBreakdown[rKey] = val;
-          roleEarningsTotal += val;
+          roleEarningsTotal = round2(roleEarningsTotal + val);
         }
       }
 
@@ -1657,9 +1659,9 @@ const getAdminWallets = async (req, res) => {
         role: u.role,
         roles: parsedRoles,
         walletId: walletCode,
-        mainBalance: Number(w.balance || 0),
-        pendingDeposits: pendingDepositByUser.get(u.id) || 0,
-        roleEarningsTotal,
+        mainBalance: round2(w.balance || 0),
+        pendingDeposits: round2(pendingDepositByUser.get(u.id) || 0),
+        roleEarningsTotal: round2(roleEarningsTotal),
         roleBreakdown,
         updatedAt: w.updatedAt
       };
@@ -1669,10 +1671,10 @@ const getAdminWallets = async (req, res) => {
       success: true,
       summary: {
         totalWallets,
-        totalMainBalance: Number(totalMainBalanceRaw || 0),
-        totalPendingDeposits: Number(totalPendingDepositsRaw || 0),
+        totalMainBalance: round2(totalMainBalanceRaw || 0),
+        totalPendingDeposits: round2(totalPendingDepositsRaw || 0),
         pendingDepositsCount,
-        totalPendingWithdrawals: Number(totalPendingWithdrawalsRaw || 0),
+        totalPendingWithdrawals: round2(totalPendingWithdrawalsRaw || 0),
         pendingWithdrawalsCount
       },
       pagination: {
@@ -1709,7 +1711,9 @@ const getAdminWalletDetails = async (req, res) => {
 
     const roleData = await getUserRoleBalances(targetUserId);
     const walletCode = await Wallet.ensureWalletCode(roleData.walletRecord);
-    const customerSummary = roleData.roles.customer || { withdrawable: 0, pending: 0, success: 0, credited: 0, debited: 0 };
+    const pendingDepositsRaw = await Transaction.sum('amount', {
+      where: { userId: targetUserId, status: 'pending_deposit', walletType: 'customer' }
+    });
 
     const txWhere = { userId: targetUserId };
     if (req.query.walletType && req.query.walletType !== 'all') {
@@ -1730,8 +1734,8 @@ const getAdminWalletDetails = async (req, res) => {
       success: true,
       user,
       walletId: walletCode,
-      mainBalance: Number(roleData.walletRecord.balance || 0),
-      pendingDeposits: Number(customerSummary.pending || 0),
+      mainBalance: Math.round((Number(roleData.walletRecord.balance || 0)) * 100) / 100,
+      pendingDeposits: Math.round((Number(pendingDepositsRaw || 0)) * 100) / 100,
       roleBalances: roleData.roles,
       transactions
     });

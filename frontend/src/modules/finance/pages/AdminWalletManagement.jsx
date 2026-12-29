@@ -84,6 +84,7 @@ export default function AdminWalletManagement() {
   const [page, setPage] = useState(1);
   const [pagination, setPagination] = useState({ total: 0, totalPages: 1 });
   const [loading, setLoading] = useState(true);
+  const [treasuryLoading, setTreasuryLoading] = useState(true);
   const [copiedId, setCopiedId] = useState(null);
 
   // Inspect modal
@@ -155,7 +156,7 @@ export default function AdminWalletManagement() {
       });
       toast.success(res.data?.message || 'Platform Treasury withdrawal completed');
       setTreasuryModalOpen(false);
-      await fetchWallets();
+      await Promise.all([fetchTreasury(), fetchWallets()]);
     } catch (err) {
       toast.error(err.response?.data?.message || err.response?.data?.error || 'Treasury withdrawal failed');
     } finally {
@@ -164,6 +165,7 @@ export default function AdminWalletManagement() {
   };
 
   const fetchTreasury = useCallback(async () => {
+    setTreasuryLoading(true);
     try {
       const platformRes = await api.get('/finance/platform-wallet', {
         params: {
@@ -174,22 +176,27 @@ export default function AdminWalletManagement() {
           startDate: treasuryRange.startDate || undefined,
           endDate: treasuryRange.endDate || undefined
         }
-      }).catch(() => null);
+      });
       if (platformRes?.data?.wallet) setPlatformWallet(platformRes.data.wallet);
       if (Array.isArray(platformRes?.data?.transactions)) setPlatformTransactions(platformRes.data.transactions);
       if (platformRes?.data?.periodTotals) setPlatformPeriodTotals(platformRes.data.periodTotals);
-    } catch (_) { }
+    } catch (err) {
+      toast.error(err.response?.data?.message || 'Failed to load Platform Treasury');
+    } finally {
+      setTreasuryLoading(false);
+    }
   }, [treasuryTypeFilter, treasurySourceFilter, treasurySearch, treasuryRange.startDate, treasuryRange.endDate]);
+
+  useEffect(() => {
+    fetchTreasury();
+  }, [fetchTreasury]);
 
   const fetchWallets = useCallback(async () => {
     setLoading(true);
     try {
-      const [walletsRes] = await Promise.all([
-        api.get('/wallet/admin/wallets', {
-          params: { search: searchQuery, page, limit: 20 }
-        }),
-        fetchTreasury()
-      ]);
+      const walletsRes = await api.get('/wallet/admin/wallets', {
+        params: { search: searchQuery, page, limit: 20 }
+      });
       setWallets(walletsRes.data?.wallets || []);
       if (walletsRes.data?.summary) setSummary(walletsRes.data.summary);
       if (walletsRes.data?.pagination) setPagination(walletsRes.data.pagination);
@@ -198,7 +205,7 @@ export default function AdminWalletManagement() {
     } finally {
       setLoading(false);
     }
-  }, [searchQuery, page, fetchTreasury]);
+  }, [searchQuery, page]);
 
   useEffect(() => {
     fetchWallets();
@@ -310,10 +317,10 @@ export default function AdminWalletManagement() {
           </p>
         </div>
         <button
-          onClick={fetchWallets}
+          onClick={() => Promise.all([fetchWallets(), fetchTreasury()])}
           className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-white border border-gray-200 text-gray-700 hover:bg-gray-50 w-fit"
         >
-          <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
+          <RefreshCw size={14} className={loading || treasuryLoading ? 'animate-spin' : ''} />
           Refresh Summary
         </button>
       </div>
@@ -443,10 +450,10 @@ export default function AdminWalletManagement() {
                 )}
                 <button
                   type="button"
-                  onClick={fetchWallets}
+                  onClick={fetchTreasury}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-gray-100 text-gray-700 hover:bg-gray-200 w-fit"
                 >
-                  <RefreshCw size={13} className={loading ? 'animate-spin' : ''} /> Refresh
+                  <RefreshCw size={13} className={treasuryLoading ? 'animate-spin' : ''} /> Refresh
                 </button>
               </div>
             </div>
@@ -559,7 +566,7 @@ export default function AdminWalletManagement() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-gray-100">
-                  {loading ? (
+                  {treasuryLoading ? (
                     <tr>
                       <td colSpan={7} className="py-12 text-center text-gray-500">
                         <RefreshCw size={18} className="animate-spin inline mr-2" /> Loading treasury history...
@@ -798,12 +805,19 @@ export default function AdminWalletManagement() {
                 </div>
                 {['seller', 'marketer', 'delivery_agent', 'station_manager', 'service_provider'].map((rk) => {
                   const rb = inspectData.roleBalances?.[rk];
-                  if (!rb || (!rb.withdrawable && !rb.pending && !rb.credited)) return null;
+                  if (!rb || (!rb.withdrawable && !rb.pending && !rb.success && !rb.credited)) return null;
                   return (
                     <div key={rk} className="bg-indigo-50 border border-indigo-200 rounded-xl p-3">
                       <p className="text-[11px] font-semibold text-indigo-700 uppercase">{ROLE_LABELS[rk]}</p>
                       <p className="text-lg font-black text-indigo-900">KES {fmt(rb.withdrawable)}</p>
                       <p className="text-[10px] text-indigo-600">Lifetime: KES {fmt(rb.credited)}</p>
+                      {(Number(rb.success || 0) > 0 || Number(rb.pending || 0) > 0) && (
+                        <p className="text-[10px] text-amber-700 mt-0.5">
+                          {Number(rb.success || 0) > 0 ? `Cleared: KES ${fmt(rb.success)}` : ''}
+                          {Number(rb.success || 0) > 0 && Number(rb.pending || 0) > 0 ? ' · ' : ''}
+                          {Number(rb.pending || 0) > 0 ? `Pending: KES ${fmt(rb.pending)}` : ''}
+                        </p>
+                      )}
                     </div>
                   );
                 })}
