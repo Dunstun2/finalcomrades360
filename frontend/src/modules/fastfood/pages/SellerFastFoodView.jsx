@@ -172,18 +172,11 @@ const SellerFastFoodView = () => {
                             </div>
                         </div>
 
-                        {/* Dietary Info & Features */}
+                        {/* Preparation & Features */}
                         <div className="bg-white p-6 rounded-2xl shadow-sm border border-gray-100">
-                            <SectionHeader icon={Utensils} title="Dietary & Features" />
+                            <SectionHeader icon={Utensils} title="Preparation & Features" />
                             <div className="space-y-1">
                                 <InfoRow label="Estimated Servings" value={item.estimatedServings} />
-                                <InfoRow label="Allergens" value={(() => {
-                                    const parsed = recursiveParse(item.allergens);
-                                    if (Array.isArray(parsed)) {
-                                        return parsed.map(a => recursiveParse(a)).join(', ');
-                                    }
-                                    return parsed || 'None';
-                                })()} />
                                 <InfoRow label="Prep Time" value={`${item.preparationTimeMinutes} mins`} />
                                 <InfoRow label="Combo Option" value={item.isComboOption ? 'Yes' : 'No'} />
                                 <InfoRow label="Category" value={item.category} />

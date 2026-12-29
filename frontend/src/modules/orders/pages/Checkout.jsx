@@ -5,7 +5,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import LoadingSpinner from '@/shared/components/LoadingSpinner';
 import userService from '@/modules/users/services/userService';
 import paymentService from '@/modules/services/services/paymentService';
-import { FaMapMarkerAlt, FaStore, FaEdit, FaSearch, FaArrowLeft, FaCheckCircle, FaPhone, FaShieldAlt } from 'react-icons/fa';
+import { FaMapMarkerAlt, FaStore, FaEdit, FaSearch, FaArrowLeft, FaCheckCircle, FaPhone, FaShieldAlt, FaTrash, FaHome, FaShoppingBag } from 'react-icons/fa';
 import api from '@/shared/services/api';
 import { resolveImageUrl } from '@/utils/imageUtils';
 import { formatPrice } from '@/utils/currency';
@@ -1162,6 +1162,37 @@ function Checkout() {
     }
   };
 
+  const handleRemoveItem = async (item) => {
+    try {
+      // Determine the item type
+      const itemType = item.itemType || item.type || 'product';
+
+      // Get the appropriate ID based on type
+      let productId;
+      if (itemType === 'fastfood') {
+        productId = item.fastFoodId || item.id;
+      } else if (itemType === 'service') {
+        productId = item.serviceId || item.id;
+      } else {
+        productId = item.productId || item.id;
+      }
+
+      // Build options object
+      const options = {
+        cartItemId: item.id, // The cart item ID for precise removal
+        variantId: item.variantId || null,
+        comboId: item.comboId || null,
+        batchId: item.batchId || null
+      };
+
+      await removeFromCart(productId, itemType, options);
+      // Item removed silently - no alert shown
+    } catch (error) {
+      console.error('Failed to remove item:', error);
+      showAlert('Failed to remove item. Please try again.', 'error');
+    }
+  };
+
 
   const handleApplyPromo = async () => {
     if (!promoCodeInput) return;
@@ -1676,7 +1707,7 @@ function Checkout() {
                   };
 
                   return (
-                    <div key={item.id} className="flex items-center space-x-3 sm:space-x-4 border-b border-gray-100 pb-4 last:border-b-0 last:pb-0">
+                    <div key={item.id} className="flex items-start space-x-3 sm:space-x-4 border-b border-gray-100 pb-4 last:border-b-0 last:pb-0">
                       <div className="w-16 h-16 sm:w-20 sm:h-20 bg-gray-100 rounded-lg overflow-hidden flex-shrink-0">
                         <img
                           src={resolveImageUrl(getSafeImageUrl(item), fileBase)}
@@ -1685,7 +1716,7 @@ function Checkout() {
                           onError={(e) => { e.currentTarget.src = '/placeholder.jpg'; }}
                         />
                       </div>
-                      <div className="flex-1">
+                      <div className="flex-1 min-w-0">
                         <h3 className="font-bold text-gray-900 text-[11px] sm:text-xs leading-tight mb-0.5">
                           {item.itemName || item.product?.name || item.fastFood?.name || item.service?.title || item.name || 'Unnamed Item'}
                         </h3>
@@ -1708,14 +1739,34 @@ function Checkout() {
                           </div>
                         )}
 
-                        <div className="flex justify-between items-baseline mt-1">
-                          <p className="text-xs text-gray-600">Qty: {item.quantity}</p>
-                          <p className="text-xs font-bold text-gray-900">{formatPrice(item.total)}</p>
-                        </div>
+                        <p className="text-xs text-gray-600 mt-1">Qty: {item.quantity}</p>
+                      </div>
+                      <div className="flex flex-col items-end justify-between flex-shrink-0 self-stretch">
+                        <p className="text-xs font-bold text-gray-900">{formatPrice(item.total)}</p>
+                        {/* Remove Item Button */}
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveItem(item)}
+                          className="p-2 text-red-500 hover:text-red-700 hover:bg-red-50 rounded-lg transition-all mt-auto"
+                          title="Remove item"
+                        >
+                          <FaTrash className="text-sm" />
+                        </button>
                       </div>
                     </div>
                   );
                 })}
+              </div>
+
+              {/* Add More Items Button */}
+              <div className="mb-6">
+                <Link
+                  to={isFastFoodScope ? "/fastfood" : "/"}
+                  className="flex items-center justify-center gap-2 w-full px-4 py-2.5 bg-gradient-to-r from-blue-500 to-blue-600 text-white font-semibold rounded-lg hover:from-blue-600 hover:to-blue-700 transition-all shadow-sm"
+                >
+                  <FaShoppingBag className="text-sm" />
+                  <span className="text-sm">Add More Items</span>
+                </Link>
               </div>
 
 
@@ -2952,53 +3003,53 @@ function Checkout() {
                                     : finalPayableTotal;
 
                                   return (
-                                  <div className="p-3.5 rounded-xl bg-white border border-emerald-300 shadow-xs space-y-1.5">
-                                    <div className="flex justify-between items-center">
-                                      <span className="text-xs font-bold text-emerald-900 flex items-center gap-1.5">
-                                        <span>✅</span>
-                                        <span>Voucher Applied: <strong className="font-mono text-emerald-950">{appliedVoucher.code}</strong></span>
-                                      </span>
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          setAppliedVoucher(null);
-                                          setVoucherCodeInput('');
-                                          setVoucherOtpSent(false);
-                                          setVoucherOtpCode('');
-                                          sessionStorage.removeItem('verifiedAppliedVoucher');
-                                          sessionStorage.removeItem('autoApplyVoucher');
-                                          sessionStorage.removeItem('pendingVoucherCode');
-                                        }}
-                                        className="text-xs text-red-600 hover:text-red-700 font-semibold underline"
-                                      >
-                                        Change / Remove
-                                      </button>
-                                    </div>
-                                    <div className="flex justify-between text-xs font-bold text-gray-900 pt-1">
-                                      <span>Order Amount:</span>
-                                      <strong className="font-mono">{formatPrice(displayOrderAmount)}</strong>
-                                    </div>
-                                    <div className="flex justify-between text-xs text-gray-700">
-                                      <span>Amount Deducted from Voucher:</span>
-                                      <strong className="text-emerald-700 font-mono">-{formatPrice(displayDeducted)}</strong>
-                                    </div>
-                                    {displayVoucherRemaining > 0 && (
-                                      <div className="flex justify-between text-xs text-emerald-700">
-                                        <span>Voucher Balance Remaining:</span>
-                                        <strong className="font-mono">{formatPrice(displayVoucherRemaining)}</strong>
+                                    <div className="p-3.5 rounded-xl bg-white border border-emerald-300 shadow-xs space-y-1.5">
+                                      <div className="flex justify-between items-center">
+                                        <span className="text-xs font-bold text-emerald-900 flex items-center gap-1.5">
+                                          <span>✅</span>
+                                          <span>Voucher Applied: <strong className="font-mono text-emerald-950">{appliedVoucher.code}</strong></span>
+                                        </span>
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setAppliedVoucher(null);
+                                            setVoucherCodeInput('');
+                                            setVoucherOtpSent(false);
+                                            setVoucherOtpCode('');
+                                            sessionStorage.removeItem('verifiedAppliedVoucher');
+                                            sessionStorage.removeItem('autoApplyVoucher');
+                                            sessionStorage.removeItem('pendingVoucherCode');
+                                          }}
+                                          className="text-xs text-red-600 hover:text-red-700 font-semibold underline"
+                                        >
+                                          Change / Remove
+                                        </button>
                                       </div>
-                                    )}
-                                    {displayPayableRemaining === 0 ? (
-                                      <p className="text-xs font-bold text-emerald-800 pt-1 border-t border-emerald-100">
-                                        ✨ This order is 100% covered by your voucher! No extra payment required.
-                                      </p>
-                                    ) : (
-                                      <div className="flex justify-between text-xs font-extrabold text-orange-600 pt-1 border-t border-amber-100">
-                                        <span>{formData.paymentMethod === 'cash_on_delivery' ? 'Balance Due on Delivery:' : 'Remaining Balance to Pay:'}</span>
-                                        <strong className="font-mono">{formatPrice(displayPayableRemaining)}</strong>
+                                      <div className="flex justify-between text-xs font-bold text-gray-900 pt-1">
+                                        <span>Order Amount:</span>
+                                        <strong className="font-mono">{formatPrice(displayOrderAmount)}</strong>
                                       </div>
-                                    )}
-                                  </div>
+                                      <div className="flex justify-between text-xs text-gray-700">
+                                        <span>Amount Deducted from Voucher:</span>
+                                        <strong className="text-emerald-700 font-mono">-{formatPrice(displayDeducted)}</strong>
+                                      </div>
+                                      {displayVoucherRemaining > 0 && (
+                                        <div className="flex justify-between text-xs text-emerald-700">
+                                          <span>Voucher Balance Remaining:</span>
+                                          <strong className="font-mono">{formatPrice(displayVoucherRemaining)}</strong>
+                                        </div>
+                                      )}
+                                      {displayPayableRemaining === 0 ? (
+                                        <p className="text-xs font-bold text-emerald-800 pt-1 border-t border-emerald-100">
+                                          ✨ This order is 100% covered by your voucher! No extra payment required.
+                                        </p>
+                                      ) : (
+                                        <div className="flex justify-between text-xs font-extrabold text-orange-600 pt-1 border-t border-amber-100">
+                                          <span>{formData.paymentMethod === 'cash_on_delivery' ? 'Balance Due on Delivery:' : 'Remaining Balance to Pay:'}</span>
+                                          <strong className="font-mono">{formatPrice(displayPayableRemaining)}</strong>
+                                        </div>
+                                      )}
+                                    </div>
                                   );
                                 })() : applyingVoucher && !voucherOtpSent ? (
                                   <div className="p-4 rounded-xl bg-white border border-emerald-300 shadow-xs flex items-center gap-2.5 text-xs text-emerald-800 font-semibold">

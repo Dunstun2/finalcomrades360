@@ -4,16 +4,15 @@ import { getSocket } from '@/shared/services/socket'
 import { recursiveParse, ensureArray, normalizeIngredient } from '@/utils/parsingUtils'
 import DispatchDetailsModal from '@/shared/components/DispatchDetailsModal'
 import { useAuth } from '@/contexts/AuthContext'
-import { useToast } from '@/shared/components/use-toast'
+import { toast } from 'react-toastify'
 import LogisticsDestination from '@/modules/delivery/components/LogisticsDestination'
 import { resolveImageUrl, FALLBACK_IMAGE } from '@/utils/imageUtils'
 import HandoverCodeWidget from '@/shared/components/HandoverCodeWidget'
-import { FaUtensils, FaClock } from 'react-icons/fa'
+import { FaUtensils, FaClock, FaSearch, FaDownload, FaSync } from 'react-icons/fa'
 
 import { buildOrderLifecycleSteps } from '@/utils/orderLifecycle';
 export default function SellerOrders() {
   const { user } = useAuth()
-  const { toast } = useToast()
   const [rows, setRows] = useState([])
   const [loading, setLoading] = useState(true)
   const [selectedOrder, setSelectedOrder] = useState(null)
@@ -31,8 +30,11 @@ export default function SellerOrders() {
   const [submissionDeadline, setSubmissionDeadline] = useState(null)
   const [showDispatchModal, setShowDispatchModal] = useState(false)
   const [activeTab, setActiveTab] = useState('pending')
-  const [meta, setMeta] = useState({ total: 0, page: 1, totalPages: 1 })
+  const [meta, setMeta] = useState({ total: 0, page: 1, totalPages: 1, tabCounts: {} })
   const [currentPage, setCurrentPage] = useState(1)
+  const [searchQuery, setSearchQuery] = useState('')
+  const [debouncedSearch, setDebouncedSearch] = useState('')
+  const [itemTypeFilter, setItemTypeFilter] = useState('all')
   const [processingOrderId, setProcessingOrderId] = useState(null)
   const [expandedOrderId, setExpandedOrderId] = useState(null)
   const [selectedOrderIds, setSelectedOrderIds] = useState([])
@@ -44,8 +46,18 @@ export default function SellerOrders() {
   });
   const [isSavingSettings, setIsSavingSettings] = useState(false);
 
-  const hasFetchedRef = useRef(false)
+  const selectedOrderRef = useRef(null)
   const pageSize = 15;
+
+  const getItemUnitBasePrice = (item) => Number(
+    item?.sellerUnitBasePrice ??
+    ((item?.basePrice !== null && item?.basePrice !== undefined && Number(item.basePrice) > 0)
+      ? item.basePrice
+      : (item?.Product?.basePrice || item?.FastFood?.basePrice || item?.price || 0))
+  );
+
+  const isConfirmableOrder = (o) =>
+    ['order_placed', 'super_admin_confirmed'].includes(o?.status) && !o?.sellerConfirmed;
 
   const isFastFoodOnlyOrder = (order) => {
     const items = Array.isArray(order?.OrderItems) ? order.OrderItems : [];
@@ -62,19 +74,28 @@ export default function SellerOrders() {
   };
 
   const PENDING_STATUSES = [
-    'order_placed', 'seller_confirmed', 'en_route_to_warehouse',
-    'at_warehouse', 'ready_for_pickup', 'in_transit',
-    'processing', 'super_admin_confirmed'
+    'order_placed', 'paid', 'super_admin_confirmed', 'seller_confirmed',
+    'en_route_to_warehouse', 'at_warehouse', 'en_route_to_pick_station',
+    'at_pick_station', 'awaiting_delivery_assignment', 'ready_for_pickup',
+    'in_transit', 'processing'
   ]
   const DELIVERED_STATUSES = ['delivered']
   const FINALIZED_STATUSES = ['completed', 'failed', 'cancelled']
-  const RETURN_STATUSES = [
-    'return_approved', 'return_at_pick_station', 'return_in_transit', 
-    'return_at_warehouse', 'returned', 'return_rejected'
-  ]
 
   // Filtered rows are now fetched directly from server based on activeTab
   const filteredRows = rows;
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(searchQuery.trim());
+      setCurrentPage(1);
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [searchQuery]);
+
+  useEffect(() => {
+    selectedOrderRef.current = selectedOrder;
+  }, [selectedOrder]);
 
   useEffect(() => {
     let alive = true
@@ -101,10 +122,11 @@ export default function SellerOrders() {
     try {
       const res = await api.get('/auth/me');
       if (res.data) {
+        const rawShip = res.data.defaultProductShippingType;
         setSellerSettings({
           autoConfirmFastFood: res.data.autoConfirmFastFood || false,
           autoConfirmProducts: res.data.autoConfirmProducts || false,
-          defaultProductShippingType: res.data.defaultProductShippingType || 'collected_from_seller'
+          defaultProductShippingType: rawShip === 'seller_to_warehouse' ? 'shipped_from_seller' : (rawShip || 'collected_from_seller')
         });
       }
     } catch (err) {
@@ -119,10 +141,10 @@ export default function SellerOrders() {
       if (res.data.success) {
         setSellerSettings(res.data.settings);
         setShowSettingsModal(false);
-        alert('Settings saved successfully!');
+        toast.success('Logistics settings saved!');
       }
     } catch (err) {
-      alert('Failed to save settings: ' + (err.response?.data?.error || err.message));
+      toast.error('Failed to save settings: ' + (err.response?.data?.error || err.message));
     } finally {
       setIsSavingSettings(false);
     }
@@ -138,32 +160,37 @@ export default function SellerOrders() {
       if (showLoading) setLoading(true)
       const timeout = (ms) => new Promise((_, reject) => setTimeout(() => reject(new Error('Orders Timeout')), ms));
 
-      // Map activeTab to status parameter
-      let statuses = '';
-      if (activeTab === 'pending') statuses = [...new Set(PENDING_STATUSES)].join(',');
-      else if (activeTab === 'delivered') statuses = [...new Set(DELIVERED_STATUSES)].join(',');
-      else if (activeTab === 'finalized') statuses = [...new Set(FINALIZED_STATUSES)].join(',');
-      else if (activeTab === 'returns') statuses = [...new Set(RETURN_STATUSES)].join(',');
+      const params = new URLSearchParams();
+      params.set('page', String(currentPage));
+      params.set('pageSize', String(pageSize));
+      params.set('tab', activeTab);
 
-      const url = `/seller/orders?status=${statuses}&page=${currentPage}&pageSize=${pageSize}`;
+      if (activeTab === 'pending') params.set('status', PENDING_STATUSES.join(','));
+      else if (activeTab === 'delivered') params.set('status', DELIVERED_STATUSES.join(','));
+      else if (activeTab === 'finalized') params.set('status', FINALIZED_STATUSES.join(','));
+
+      if (debouncedSearch) params.set('q', debouncedSearch);
+      if (itemTypeFilter !== 'all') params.set('itemType', itemTypeFilter);
+
+      const url = `/seller/orders?${params.toString()}`;
       const res = await Promise.race([api.get(url), timeout(30000)]);
 
       const dataObj = res.data;
       const list = Array.isArray(dataObj.data) ? dataObj.data : (dataObj.data?.data || []);
-      const metaData = dataObj.meta || { total: list.length, page: 1, totalPages: 1 };
+      const metaData = dataObj.meta || { total: list.length, page: 1, totalPages: 1, tabCounts: {} };
 
       setRows(list);
       setMeta(metaData);
     } catch (e) {
       console.error('Failed to load orders:', e)
       if (showLoading) {
-        toast({ title: 'Load Error', description: 'The server is taking too long to respond.', variant: 'destructive' });
+        toast.error('Failed to load sales. Please try again.');
       }
     } finally {
       setLoading(false)
       isFetchingRef.current = false;
     }
-  }, [activeTab, currentPage, PENDING_STATUSES, DELIVERED_STATUSES, FINALIZED_STATUSES, RETURN_STATUSES]);
+  }, [activeTab, currentPage, debouncedSearch, itemTypeFilter]);
 
   useEffect(() => {
     loadOrders(true)
@@ -215,8 +242,7 @@ export default function SellerOrders() {
     socket.on('orderNotification', handleNewOrder);
 
     const handleOrderMessage = (data) => {
-      console.log('Received real-time order message:', data);
-      if (selectedOrder && selectedOrder.id === data.orderId) {
+      if (selectedOrderRef.current && selectedOrderRef.current.id === data.orderId) {
         loadCommunicationLog(data.orderId);
       }
     }
@@ -229,14 +255,13 @@ export default function SellerOrders() {
       socket.off('orderMessage', handleOrderMessage)
       socket.off('handover:generated', handleHandoverGenerated)
     }
-  }, [selectedOrder, activeTab, loadOrders])
+  }, [activeTab, loadOrders])
 
   const handleHandoverGenerated = (data) => {
-    // data: { orderId, orderNumber, handoverType, label ... }
     setRows(prevRows => prevRows.map(order =>
       order.id === data.orderId ? { ...order, activeHandoverCode: true } : order
     ))
-    toast({ title: 'New Handover Code', description: `A code for ${data.label} has been generated.` })
+    toast.info(`New Handover Code: A code for ${data.label} has been generated.`)
   }
 
   // Sync modal local state with selectedOrder's logistics data (handles group consolidation sync)
@@ -263,12 +288,44 @@ export default function SellerOrders() {
   };
 
   const toggleAllSelection = () => {
-    const confirmableOnPage = rows.filter(o => o.status === 'super_admin_confirmed' && !o.sellerConfirmed).map(o => o.id);
+    const confirmableOnPage = rows.filter(isConfirmableOrder).map(o => o.id);
     if (selectedOrderIds.length === confirmableOnPage.length && confirmableOnPage.length > 0) {
       setSelectedOrderIds([]);
     } else {
       setSelectedOrderIds(confirmableOnPage);
     }
+  };
+
+  const handleExportCsv = () => {
+    if (!filteredRows.length) {
+      toast.info('No sales on this page to export.');
+      return;
+    }
+    const escapeCell = (val) => `"${String(val ?? '').replace(/"/g, '""')}"`;
+    const headers = ['Order Number', 'Status', 'Return Status', 'Seller Earnings (KES)', 'Items', 'Customer', 'Routing', 'Created At'];
+    const csvRows = [
+      headers.join(','),
+      ...filteredRows.map(o => {
+        const itemsSummary = (o.OrderItems || []).map(it => `${it.itemLabel || it.name} x${it.quantity}`).join('; ');
+        return [
+          escapeCell(o.orderNumber),
+          escapeCell(o.status),
+          escapeCell(o.returnStatus || 'none'),
+          Number(o.sellerTotal || 0).toFixed(2),
+          escapeCell(itemsSummary),
+          escapeCell(o.customerName || o.user?.name || 'Customer'),
+          escapeCell(o.adminRoutingStrategy || o.deliveryMethod || ''),
+          escapeCell(new Date(o.createdAt).toISOString())
+        ].join(',');
+      })
+    ].join('\n');
+    const blob = new Blob([csvRows], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `seller-sales-${activeTab}-${new Date().toISOString().slice(0, 10)}.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
   };
 
   const handleUpdateStatus = async (orderId, newStatus, notes = '') => {
@@ -283,10 +340,10 @@ export default function SellerOrders() {
         setRows(rows.map(order =>
           order.id === orderId ? { ...order, status: newStatus } : order
         ))
-        toast({ title: 'Status Updated', description: `Order updated to ${newStatus.replace(/_/g, ' ')}` })
+        toast.success(`Order updated to ${newStatus.replace(/_/g, ' ')}`)
       }
     } catch (error) {
-      toast({ title: 'Update Failed', description: error.response?.data?.error || error.message, variant: 'destructive' })
+      toast.error(error.response?.data?.error || error.message)
     } finally {
       setProcessingOrderId(null)
     }
@@ -321,9 +378,13 @@ export default function SellerOrders() {
       if (res.data.success) {
         const successIds = isBulk ? res.data.results.success : [orderId];
         
+        const nextStatus = fastFoodOnly
+          ? (selectedOrder.adminRoutingStrategy === 'fastfood_pickup_point' ? 'seller_confirmed' : 'awaiting_delivery_assignment')
+          : 'seller_confirmed';
+
         setRows(prevRows => prevRows.map(order =>
           successIds.includes(order.id)
-            ? { ...order, sellerConfirmed: true, status: fastFoodOnly ? 'awaiting_delivery_assignment' : 'seller_confirmed' }
+            ? { ...order, sellerConfirmed: true, shippingType: fastFoodOnly ? order.shippingType : shippingType, status: nextStatus }
             : order
         ));
         
@@ -340,29 +401,28 @@ export default function SellerOrders() {
           ? `Successfully confirmed ${successIds.length} orders!${res.data.results.failed.length > 0 ? ` (${res.data.results.failed.length} failed)` : ''}` 
           : 'Order confirmed successfully!';
         
-        toast({ title: isBulk ? 'Bulk Confirmation' : 'Confirmed', description: msg })
+        toast.success(msg)
+        loadOrders(false)
       }
     } catch (error) {
-      toast({ title: 'Error', description: error.response?.data?.message || error.message, variant: 'destructive' })
+      toast.error(error.response?.data?.error || error.response?.data?.message || error.message)
     } finally {
       setProcessingOrderId(null)
     }
   }
 
   const handleSendMessage = async (orderId) => {
+    if (!message.trim()) return;
     try {
       const res = await api.post(`/orders/${orderId}/message`, {
-        message: message
+        message: message.trim()
       })
       if (res.data.success) {
-        // Ideally append to local log instead of reload if possible, but reload is safer
-        const newMsg = { sender: 'seller', senderName: 'Me', message, timestamp: new Date() }
-        setCommunicationLog([...communicationLog, newMsg])
+        setCommunicationLog(res.data.communicationLog || res.data.log || [...communicationLog, res.data.newMessage].filter(Boolean))
         setMessage('')
-        // setShowMessageModal(false) // Keep open for chat flow?
       }
     } catch (error) {
-      alert('Failed to send message: ' + (error.response?.data?.message || error.message))
+      toast.error('Failed to send message: ' + (error.response?.data?.error || error.response?.data?.message || error.message))
     }
   }
 
@@ -376,10 +436,10 @@ export default function SellerOrders() {
         setRows(rows.map(order =>
           order.id === orderId ? { ...order, sellerHandoverConfirmed: true, sellerHandoverConfirmedAt: res.data.order.sellerHandoverConfirmedAt } : order
         ));
-        toast({ title: 'Handover Confirmed', description: 'Handover confirmed successfully!' });
+        toast.success('Handover confirmed successfully!');
       }
     } catch (error) {
-      toast({ title: 'Handover Failed', description: error.response?.data?.error || error.message, variant: 'destructive' });
+      toast.error(error.response?.data?.error || error.message);
     } finally {
       setProcessingOrderId(null)
     }
@@ -425,9 +485,8 @@ export default function SellerOrders() {
   const loadCommunicationLog = async (orderId) => {
     try {
       const res = await api.get(`/orders/${orderId}/communication`)
-      if (res.data.success) {
-        setCommunicationLog(res.data.communicationLog || [])
-      }
+      const logs = Array.isArray(res.data) ? res.data : (res.data?.communicationLog || res.data?.log || [])
+      setCommunicationLog(logs)
     } catch (error) {
       console.error('Failed to load communication log:', error)
       setCommunicationLog([])
@@ -437,9 +496,13 @@ export default function SellerOrders() {
   const getStatusBadge = (status) => {
     const statusColors = {
       'order_placed': 'bg-amber-100 text-amber-800 border border-amber-200',
+      'paid': 'bg-lime-100 text-lime-800 border border-lime-200',
       'seller_confirmed': 'bg-blue-100 text-blue-800 border border-blue-200',
       'en_route_to_warehouse': 'bg-indigo-100 text-indigo-800 border border-indigo-200',
       'at_warehouse': 'bg-teal-100 text-teal-800 border border-teal-200',
+      'en_route_to_pick_station': 'bg-cyan-100 text-cyan-800 border border-cyan-200',
+      'at_pick_station': 'bg-teal-100 text-teal-800 border border-teal-200',
+      'awaiting_delivery_assignment': 'bg-violet-100 text-violet-800 border border-violet-200',
       'super_admin_confirmed': 'bg-emerald-100 text-emerald-800 border border-emerald-200',
       'processing': 'bg-purple-100 text-purple-800 border border-purple-200',
       'ready_for_pickup': 'bg-sky-100 text-sky-800 border border-sky-200',
@@ -449,6 +512,7 @@ export default function SellerOrders() {
       'failed': 'bg-red-600 text-white shadow-sm',
       'cancelled': 'bg-red-100 text-red-800 border border-red-200',
       'returned': 'bg-pink-600 text-white shadow-sm',
+      'return_in_progress': 'bg-pink-100 text-pink-800 border border-pink-200',
       'return_approved': 'bg-pink-100 text-pink-800 border border-pink-200',
       'return_at_pick_station': 'bg-pink-100 text-pink-800 border border-pink-200',
       'return_in_transit': 'bg-pink-100 text-pink-800 border border-pink-200',
@@ -461,41 +525,120 @@ export default function SellerOrders() {
   return (
     <div className="w-full h-full flex flex-col">
       <div className="p-0 sm:p-6 flex flex-col flex-1">
-      <div className="flex justify-between items-center mb-6 gap-4">
-        <div className="flex-1">
+      <div className="flex flex-wrap justify-between items-center mb-4 gap-3">
+        <div className="flex-1 min-w-[200px]">
           <h1 className="text-[clamp(1.1rem,4vw,1.8rem)] font-black text-gray-800 leading-tight">My Sales Management</h1>
-
+          <p className="text-xs text-gray-500 mt-0.5">Confirm incoming orders, coordinate handovers, and track your seller payouts.</p>
         </div>
-        <button
-          onClick={() => setShowSettingsModal(true)}
-          className="flex items-center gap-2 px-3 py-2 bg-white border border-gray-200 rounded-xl text-[clamp(0.65rem,1.8vw,0.75rem)] font-black text-gray-700 shadow-sm hover:bg-gray-50 transition-all active:scale-95 whitespace-nowrap"
-        >
-          <svg className="w-4 h-4 text-gray-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
-          </svg>
-          <span className="hidden xs:inline">Logistics Settings</span>
-          <span className="xs:hidden">Settings</span>
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={() => loadOrders(true)}
+            className="flex items-center gap-1.5 px-3 py-2 bg-white border border-gray-200 rounded-xl text-xs font-bold text-gray-700 shadow-sm hover:bg-gray-50 transition-all active:scale-95"
+            title="Refresh orders"
+          >
+            <FaSync className={loading ? 'animate-spin text-blue-600' : 'text-gray-500'} />
+            <span className="hidden sm:inline">Refresh</span>
+          </button>
+          <button
+            onClick={handleExportCsv}
+            className="flex items-center gap-1.5 px-3 py-2 bg-white border border-gray-200 rounded-xl text-xs font-bold text-gray-700 shadow-sm hover:bg-gray-50 transition-all active:scale-95"
+            title="Export current view to CSV"
+          >
+            <FaDownload className="text-gray-500" />
+            <span className="hidden sm:inline">Export CSV</span>
+          </button>
+          <button
+            onClick={() => setShowSettingsModal(true)}
+            className="flex items-center gap-2 px-3 py-2 bg-white border border-gray-200 rounded-xl text-[clamp(0.65rem,1.8vw,0.75rem)] font-black text-gray-700 shadow-sm hover:bg-gray-50 transition-all active:scale-95 whitespace-nowrap"
+          >
+            <svg className="w-4 h-4 text-gray-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+            </svg>
+            <span className="hidden xs:inline">Logistics Settings</span>
+            <span className="xs:hidden">Settings</span>
+          </button>
+        </div>
       </div>
 
+      {/* Summary KPI Strip */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-5">
+        <div className="bg-white rounded-2xl border border-gray-100 p-3.5 shadow-sm">
+          <p className="text-[10px] font-black uppercase tracking-wider text-gray-400">Active / Pending</p>
+          <p className="text-xl font-black text-blue-600 mt-0.5">{meta.tabCounts?.pending ?? (activeTab === 'pending' ? meta.total : 0)}</p>
+        </div>
+        <div className="bg-white rounded-2xl border border-amber-100 p-3.5 shadow-sm">
+          <p className="text-[10px] font-black uppercase tracking-wider text-amber-600">Action Needed</p>
+          <p className="text-xl font-black text-amber-600 mt-0.5">{meta.tabCounts?.actionNeeded ?? 0}</p>
+        </div>
+        <div className="bg-white rounded-2xl border border-green-100 p-3.5 shadow-sm">
+          <p className="text-[10px] font-black uppercase tracking-wider text-green-600">Delivered & Finalized</p>
+          <p className="text-xl font-black text-green-600 mt-0.5">{(meta.tabCounts?.delivered ?? 0) + (meta.tabCounts?.finalized ?? 0)}</p>
+        </div>
+        <div className="bg-white rounded-2xl border border-gray-100 p-3.5 shadow-sm">
+          <p className="text-[10px] font-black uppercase tracking-wider text-gray-400">Page Earnings</p>
+          <p className="text-xl font-black text-gray-900 mt-0.5">
+            KES {filteredRows.reduce((s, o) => s + Number(o.sellerTotal || 0), 0).toLocaleString()}
+          </p>
+        </div>
+      </div>
+
+      {/* Search & Filter Toolbar */}
+      <div className="flex flex-col sm:flex-row gap-2.5 mb-5">
+        <div className="relative flex-1">
+          <FaSearch className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400 text-xs" />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Search by Order #, customer, or dish/product name..."
+            className="w-full pl-9 pr-4 py-2.5 bg-white border border-gray-200 rounded-xl text-xs sm:text-sm font-medium focus:outline-none focus:ring-2 focus:ring-blue-500"
+          />
+        </div>
+        <div className="flex gap-2">
+          {[
+            { id: 'all', label: 'All Types' },
+            { id: 'fastfood', label: 'Fast Food' },
+            { id: 'product', label: 'Products' }
+          ].map(opt => (
+            <button
+              key={opt.id}
+              onClick={() => { setItemTypeFilter(opt.id); setCurrentPage(1); }}
+              className={`px-3 py-2 rounded-xl text-xs font-bold border transition-all whitespace-nowrap ${
+                itemTypeFilter === opt.id
+                  ? 'bg-blue-600 border-blue-600 text-white shadow-sm'
+                  : 'bg-white border-gray-200 text-gray-600 hover:bg-gray-50'
+              }`}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+      </div>
 
       {/* Tabs */}
-      <div className="flex space-x-2 sm:space-x-6 mb-8 border-b border-gray-100 overflow-x-auto no-scrollbar">
+      <div className="flex space-x-2 sm:space-x-6 mb-6 border-b border-gray-100 overflow-x-auto no-scrollbar">
         {[
-          { id: 'pending', label: 'Pending Orders' },
-          { id: 'delivered', label: 'Delivered' },
-          { id: 'finalized', label: 'Finalized' },
-          { id: 'returns', label: 'Returns', color: 'pink' }
+          { id: 'pending', label: 'Pending Orders', count: meta.tabCounts?.pending, activeCls: 'border-b-2 border-blue-600 text-blue-600' },
+          { id: 'delivered', label: 'Delivered', count: meta.tabCounts?.delivered, activeCls: 'border-b-2 border-blue-600 text-blue-600' },
+          { id: 'finalized', label: 'Finalized', count: meta.tabCounts?.finalized, activeCls: 'border-b-2 border-blue-600 text-blue-600' },
+          { id: 'returns', label: 'Returns', count: meta.tabCounts?.returns, activeCls: 'border-b-2 border-pink-600 text-pink-600' }
         ].map(tab => (
           <button
             key={tab.id}
             onClick={() => handleTabChange(tab.id)}
-            className={`pb-3 px-1 text-[clamp(0.65rem,2.2vw,0.875rem)] font-black transition-all uppercase tracking-tight whitespace-nowrap ${activeTab === tab.id 
-              ? `border-b-2 border-${tab.color || 'blue'}-600 text-${tab.color || 'blue'}-600` 
-              : 'text-gray-400 hover:text-gray-600'}`}
+            className={`pb-3 px-1 text-[clamp(0.65rem,2.2vw,0.875rem)] font-black transition-all uppercase tracking-tight whitespace-nowrap flex items-center gap-1.5 ${
+              activeTab === tab.id ? tab.activeCls : 'text-gray-400 hover:text-gray-600'
+            }`}
           >
-            {tab.label}
+            <span>{tab.label}</span>
+            {typeof tab.count === 'number' && (
+              <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-black ${
+                activeTab === tab.id ? 'bg-gray-900 text-white' : 'bg-gray-100 text-gray-600'
+              }`}>
+                {tab.count}
+              </span>
+            )}
           </button>
         ))}
       </div>
@@ -510,7 +653,7 @@ export default function SellerOrders() {
                   <input 
                     type="checkbox" 
                     className="w-4 h-4 rounded-md border-gray-300 text-blue-600 focus:ring-blue-500 cursor-pointer transition-all"
-                    checked={selectedOrderIds.length > 0 && selectedOrderIds.length === rows.filter(o => o.status === 'super_admin_confirmed' && !o.sellerConfirmed).length}
+                    checked={selectedOrderIds.length > 0 && selectedOrderIds.length === rows.filter(isConfirmableOrder).length}
                     onChange={toggleAllSelection}
                   />
                 )}
@@ -550,7 +693,7 @@ export default function SellerOrders() {
                       onClick={() => setExpandedOrderId(isExpanded ? null : o.id)}
                     >
                       <td className="p-4" onClick={(e) => e.stopPropagation()}>
-                        {o.status === 'super_admin_confirmed' && !o.sellerConfirmed ? (
+                        {isConfirmableOrder(o) ? (
                           <input 
                             type="checkbox" 
                             className="w-4 h-4 rounded-md border-gray-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
@@ -563,27 +706,39 @@ export default function SellerOrders() {
                       </td>
                       <td className="p-4 min-w-0">
                         <div className="flex flex-col gap-1 min-w-0">
-                          <div className="flex items-center gap-1.5 min-w-0">
+                          <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
                             <span className={`flex-shrink-0 transition-transform duration-200 ${isExpanded ? 'rotate-90' : ''}`}>
                               <svg className="w-3.5 h-3.5 text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9 5l7 7-7 7" />
                               </svg>
                             </span>
                             <span className="font-black text-gray-900 text-[11px] truncate">{o.orderNumber}</span>
+                            {isConfirmableOrder(o) && (
+                              <span className="px-1.5 py-0.5 bg-green-100 text-green-700 rounded text-[9px] font-black uppercase">Confirm Needed</span>
+                            )}
+                            {o.status === 'seller_confirmed' && o.shippingType === 'shipped_from_seller' && !directDeliveryOrder && (
+                              <span className="px-1.5 py-0.5 bg-indigo-100 text-indigo-700 rounded text-[9px] font-black uppercase">Dispatch Needed</span>
+                            )}
+                            {o.returnStatus && o.returnStatus !== 'none' && (
+                              <span className="px-1.5 py-0.5 bg-pink-100 text-pink-700 rounded text-[9px] font-black uppercase">Return: {o.returnStatus.replace(/_/g, ' ')}</span>
+                            )}
                           </div>
                           
                           {/* Fulfillment Visibility At-A-Glance */}
-                          {(o.batch || o.deliveryTimePreference) && (
-                            <div className="flex items-center gap-1.5 ml-5">
+                          <div className="flex items-center gap-1.5 ml-5 flex-wrap">
+                            <span className="text-[10px] text-gray-500 font-semibold">
+                              {itemCount} item{itemCount !== 1 ? 's' : ''}
+                            </span>
+                            {(o.batch || o.deliveryTimePreference) && (
                               <div className="px-2 py-0.5 bg-blue-50 border border-blue-100 rounded text-[9px] font-black text-blue-600 uppercase flex items-center gap-1">
                                 <FaClock className="h-2 w-2" />
                                 {o.batch ? o.batch.name : o.deliveryTimePreference}
                               </div>
-                              {o.batch?.expectedDeliveryTime && (
-                                <span className="text-[9px] font-bold text-gray-400">@{o.batch.expectedDeliveryTime}</span>
-                              )}
-                            </div>
-                          )}
+                            )}
+                            {(o.batch?.expectedDelivery || o.batch?.expectedDeliveryTime) && (
+                              <span className="text-[9px] font-bold text-gray-400">@{o.batch.expectedDelivery || o.batch.expectedDeliveryTime}</span>
+                            )}
+                          </div>
                         </div>
                       </td>
                       <td className="p-4 whitespace-nowrap">
@@ -629,8 +784,8 @@ export default function SellerOrders() {
                                     </div>
                                     <div className="min-w-0 flex-1">
                                       <p className="text-sm font-black text-gray-900 leading-tight mb-1">{item.itemLabel || item.name || item.Product?.name || item.FastFood?.name}</p>
-                                      <p className="text-[10px] text-gray-500 font-bold uppercase tracking-wide">Qty: {item.quantity} × KES {Number(item.Product?.basePrice || item.FastFood?.basePrice || 0).toLocaleString()}</p>
-                                      <p className="text-sm font-black text-blue-600 mt-1">KES {Number((item.Product?.basePrice || item.FastFood?.basePrice || 0) * item.quantity).toLocaleString()}</p>
+                                      <p className="text-[10px] text-gray-500 font-bold uppercase tracking-wide">Qty: {item.quantity} × KES {getItemUnitBasePrice(item).toLocaleString()}</p>
+                                      <p className="text-sm font-black text-blue-600 mt-1">KES {(getItemUnitBasePrice(item) * (item.quantity || 0)).toLocaleString()}</p>
                                     </div>
                                   </div>
                                 ))}
@@ -687,7 +842,7 @@ export default function SellerOrders() {
                                       <span className="truncate">Awaiting Admin</span>
                                     </div>
                                   )}
-                                  {o.status === 'super_admin_confirmed' && !o.sellerConfirmed && (
+                                  {isConfirmableOrder(o) && (
                                     <button
                                       onClick={(e) => {
                                         e.stopPropagation();
@@ -697,6 +852,8 @@ export default function SellerOrders() {
                                         } else if (o.adminRoutingStrategy === 'pick_station' && o.destinationPickStationId) {
                                           setShippingType('shipped_from_seller'); setDestinationType('pickup_station'); setSelectedPickupStationId(o.destinationPickStationId);
                                         } else if (directDeliveryOrder) {
+                                          setShippingType('collected_from_seller');
+                                        } else if (sellerSettings.defaultProductShippingType === 'collected_from_seller') {
                                           setShippingType('collected_from_seller');
                                         }
                                         const dl = new Date(); dl.setHours(dl.getHours() + 24); setSubmissionDeadline(dl.toISOString());
@@ -1117,7 +1274,9 @@ export default function SellerOrders() {
                   Financial Summary
                 </h4>
                 {(() => {
-                  const actualTotalEarning = (selectedOrder.OrderItems || []).reduce((sum, item) => sum + ((item.Product?.basePrice || item.FastFood?.basePrice || 0) * item.quantity), 0);
+                  const actualTotalEarning = Number(selectedOrder.sellerTotal) > 0
+                    ? Number(selectedOrder.sellerTotal)
+                    : (selectedOrder.OrderItems || []).reduce((sum, item) => sum + (getItemUnitBasePrice(item) * (item.quantity || 0)), 0);
                   return (
                     <div className="space-y-1">
                       <p className="text-sm text-gray-900 flex justify-between"><strong>Date:</strong> <span>{new Date(selectedOrder.createdAt).toLocaleString()}</span></p>
@@ -1360,11 +1519,6 @@ export default function SellerOrders() {
                               }).filter(Boolean).join(', ')}
                             </p>
                           )}
-                          {ensureArray(item.FastFood.allergens).length > 0 && (
-                            <p className="text-[10px] text-red-500">
-                              <strong>Allergens:</strong> {ensureArray(item.FastFood.allergens).join(', ')}
-                            </p>
-                          )}
                         </div>
                       )}
                     </div>
@@ -1372,10 +1526,10 @@ export default function SellerOrders() {
                   <div className="text-right">
                     {/* Display SELLER EARNINGS (Base Price), not Customer Price */}
                     <p className="font-bold text-blue-600 text-lg">
-                      KES {((item.Product?.basePrice || item.FastFood?.basePrice || 0) * item.quantity).toLocaleString()}
+                      KES {(getItemUnitBasePrice(item) * (item.quantity || 0)).toLocaleString()}
                     </p>
                     <p className="text-xs text-gray-500">
-                      KES {(item.Product?.basePrice || item.FastFood?.basePrice || 0).toLocaleString()} per unit
+                      KES {getItemUnitBasePrice(item).toLocaleString()} per unit
                     </p>
                   </div>
                 </div>
@@ -1456,8 +1610,8 @@ export default function SellerOrders() {
                         Request Collection
                       </button>
                       <button
-                        onClick={() => setSellerSettings({...sellerSettings, defaultProductShippingType: 'seller_to_warehouse'})}
-                        className={`p-3 rounded-xl border text-[10px] font-black uppercase transition-all ${sellerSettings.defaultProductShippingType === 'seller_to_warehouse' ? 'bg-blue-600 border-blue-600 text-white shadow-md' : 'bg-white border-gray-200 text-gray-600 hover:border-blue-200'}`}
+                        onClick={() => setSellerSettings({...sellerSettings, defaultProductShippingType: 'shipped_from_seller'})}
+                        className={`p-3 rounded-xl border text-[10px] font-black uppercase transition-all ${['shipped_from_seller', 'seller_to_warehouse'].includes(sellerSettings.defaultProductShippingType) ? 'bg-blue-600 border-blue-600 text-white shadow-md' : 'bg-white border-gray-200 text-gray-600 hover:border-blue-200'}`}
                       >
                         Drop at Warehouse
                       </button>
@@ -1491,11 +1645,11 @@ export default function SellerOrders() {
             });
             if (res.data.success) {
               setRows(rows.map(order => order.id === selectedOrder.id ? { ...order, status: 'en_route_to_warehouse' } : order));
-              alert('Order dispatched with internal details!');
+              toast.success('Order dispatched with internal details!');
               setShowDispatchModal(false);
             }
           } catch (err) {
-            alert('Failed: ' + (err.response?.data?.error || err.message));
+            toast.error('Failed: ' + (err.response?.data?.error || err.message));
           }
         }}
       />

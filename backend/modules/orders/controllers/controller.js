@@ -1086,6 +1086,7 @@ const createOrderFromCart = async (req, res) => {
         serviceId: cartItem.type === 'service' ? (cartItem.serviceId || product.id) : null,
         quantity: cartItem.quantity,
         price,
+        basePrice: Number(basePrice.toFixed(2)),
         total: itemQtyTotal,
         sellerId,
         deliveryFee: itemDeliveryFee,
@@ -2288,11 +2289,11 @@ const myOrders = async (req, res) => {
   }
 };
 
-// Get orders for products added by super admin
+// Get orders for products/meals owned or added by the logged-in admin/seller
 const getSuperAdminProductOrders = async (req, res) => {
   try {
     const superAdminId = req.user.id;
-    const { status, page: pageStr = '1', pageSize: pageSizeStr = '50' } = req.query;
+    const { status, tab, q, from, to, itemType, page: pageStr = '1', pageSize: pageSizeStr = '15' } = req.query;
     const page = Math.max(1, parseInt(pageStr, 10));
     const pageSize = Math.min(200, Math.max(1, parseInt(pageSizeStr, 10)));
     const offset = (page - 1) * pageSize;
@@ -2322,60 +2323,187 @@ const getSuperAdminProductOrders = async (req, res) => {
     const productIds = products.map(p => p.id);
     const fastFoodIds = fastFoods.map(f => f.id);
 
+    const ownershipItemFilter = {
+      [Op.or]: [
+        { sellerId: superAdminId },
+        ...(productIds.length > 0 ? [{ productId: { [Op.in]: productIds } }] : []),
+        ...(fastFoodIds.length > 0 ? [{ fastFoodId: { [Op.in]: fastFoodIds } }] : [])
+      ]
+    };
 
-    const where = {};
-    if (status) {
-      if (status.includes(',')) {
-        where.status = { [Op.in]: status.split(',') };
-      } else {
-        where.status = status;
+    const andConditions = [];
+    if (tab === 'returns') {
+      andConditions.push({
+        [Op.or]: [
+          { status: { [Op.in]: ['returned', 'return_in_progress'] } },
+          { returnStatus: { [Op.in]: ['requested', 'approved', 'rejected', 'partially_returned', 'returned', 'returning_to_seller'] } }
+        ]
+      });
+    } else if (status) {
+      const statusList = status.includes(',') ? status.split(',').map(s => s.trim()).filter(Boolean) : [status];
+      if (statusList.length > 0) {
+        andConditions.push({ status: { [Op.in]: statusList } });
       }
     }
 
-    // Find orders that contain these products or fast foods
-    const { count, rows: orders } = await Order.findAndCountAll({
-      where,
-      include: [
-        {
-          model: OrderItem,
-          as: 'OrderItems',
-          where: {
-            [Op.or]: [
-              { sellerId: superAdminId },
-              { productId: { [Op.in]: productIds.length > 0 ? productIds : [-1] } },
-              { fastFoodId: { [Op.in]: fastFoodIds.length > 0 ? fastFoodIds : [-1] } }
-            ]
-          },
-          required: true,
-          include: [
-            { model: Product, required: false, attributes: ['id', 'name', 'coverImage', 'basePrice'] },
-            { model: FastFood, required: false, attributes: ['id', 'name', 'mainImage', 'basePrice'] }
+    if (from || to) {
+      const dateFilter = {};
+      if (from) dateFilter[Op.gte] = new Date(from);
+      if (to) {
+        const end = new Date(to);
+        if (/^\d{4}-\d{2}-\d{2}$/.test(String(to))) end.setHours(23, 59, 59, 999);
+        dateFilter[Op.lte] = end;
+      }
+      andConditions.push({ createdAt: dateFilter });
+    }
+
+    if (itemType && ['product', 'fastfood', 'service'].includes(String(itemType).toLowerCase())) {
+      const safeType = String(itemType).toLowerCase();
+      const typedItems = await OrderItem.findAll({
+        where: { ...ownershipItemFilter, itemType: safeType },
+        attributes: [[sequelize.fn('DISTINCT', sequelize.col('orderId')), 'orderId']],
+        raw: true
+      });
+      const typedOrderIds = typedItems.map(i => i.orderId);
+      andConditions.push({ id: { [Op.in]: typedOrderIds.length > 0 ? typedOrderIds : [-1] } });
+    }
+
+    if (q && String(q).trim()) {
+      const search = String(q).trim().replace(/^#/, '');
+      const matchingItems = await OrderItem.findAll({
+        where: {
+          ...ownershipItemFilter,
+          [Op.or]: [
+            { name: { [Op.like]: `%${search}%` } },
+            { itemLabel: { [Op.like]: `%${search}%` } }
           ]
         },
-        { model: PickupStation, as: 'PickupStation', attributes: ['id', 'name', 'price'] },
-        { model: Warehouse, as: 'Warehouse', attributes: ['id', 'name', 'address', 'contactPhone'] },
-        { model: User, as: 'user', attributes: ['id', 'name', 'email', 'phone', 'businessName'] },
-        { model: User, as: 'seller', attributes: ['id', 'name', 'email', 'phone', 'businessName'] },
-        { model: User, as: 'deliveryAgent', attributes: ['id', 'name', 'email', 'role', 'businessName'] },
-        { model: Batch, as: 'batch', attributes: ['id', 'name', 'expectedDelivery'], required: false }
-      ],
-      order: [['createdAt', 'DESC']],
-      limit: pageSize,
-      offset,
-      distinct: true
-    });
+        attributes: [[sequelize.fn('DISTINCT', sequelize.col('orderId')), 'orderId']],
+        raw: true
+      });
+      const matchingOrderIds = matchingItems.map(i => i.orderId);
+      andConditions.push({
+        [Op.or]: [
+          { orderNumber: { [Op.like]: `%${search}%` } },
+          { checkoutOrderNumber: { [Op.like]: `%${search}%` } },
+          { customerName: { [Op.like]: `%${search}%` } },
+          { '$user.name$': { [Op.like]: `%${search}%` } },
+          ...(matchingOrderIds.length > 0 ? [{ id: { [Op.in]: matchingOrderIds } }] : [])
+        ]
+      });
+    }
 
-    // Map to include sellerTotal (sum of filtered items)
+    const where = andConditions.length > 0 ? { [Op.and]: andConditions } : {};
+
+    const PENDING_TAB_STATUSES = [
+      'order_placed', 'paid', 'super_admin_confirmed', 'seller_confirmed',
+      'en_route_to_warehouse', 'at_warehouse', 'en_route_to_pick_station',
+      'at_pick_station', 'awaiting_delivery_assignment', 'processing',
+      'ready_for_pickup', 'in_transit'
+    ];
+
+    const itemIncludeBase = {
+      model: OrderItem,
+      as: 'OrderItems',
+      where: ownershipItemFilter,
+      required: true,
+      attributes: []
+    };
+
+    const [result, pendingCount, deliveredCount, finalizedCount, returnsCount, actionNeededCount] = await Promise.all([
+      Order.findAndCountAll({
+        where,
+        include: [
+          {
+            model: OrderItem,
+            as: 'OrderItems',
+            where: ownershipItemFilter,
+            required: true,
+            include: [
+              { model: Product, required: false, attributes: ['id', 'name', 'coverImage', 'basePrice', 'sellerId', 'addedBy'] },
+              { model: FastFood, required: false, attributes: ['id', 'name', 'mainImage', 'basePrice', 'vendor', 'addedBy'] }
+            ]
+          },
+          { model: PickupStation, as: 'PickupStation', attributes: ['id', 'name', 'location', 'price', 'contactPhone'] },
+          { model: Warehouse, as: 'Warehouse', attributes: ['id', 'name', 'address', 'contactPhone'] },
+          { model: Warehouse, as: 'DestinationWarehouse', attributes: ['id', 'name', 'address', 'landmark', 'contactPhone'], required: false },
+          { model: PickupStation, as: 'DestinationPickStation', attributes: ['id', 'name', 'location', 'contactPhone'], required: false },
+          { model: FastFoodPickupPoint, as: 'DestinationFastFoodPickupPoint', attributes: ['id', 'name', 'address', 'contactPhone'], required: false },
+          { model: User, as: 'user', attributes: ['id', 'name', 'email', 'phone', 'businessName'] },
+          { model: User, as: 'seller', attributes: ['id', 'name', 'email', 'phone', 'businessName'] },
+          { model: User, as: 'deliveryAgent', attributes: ['id', 'name', 'phone', 'role', 'businessName'] },
+          {
+            model: DeliveryTask,
+            as: 'deliveryTasks',
+            required: false,
+            attributes: ['id', 'status', 'deliveryType', 'orderId', 'deliveryAgentId'],
+            include: [{ model: User, as: 'deliveryAgent', attributes: ['id', 'name', 'phone', 'businessName'] }]
+          },
+          { model: Batch, as: 'batch', attributes: ['id', 'name', 'startTime', 'endTime', 'expectedDelivery'], required: false }
+        ],
+        order: [['createdAt', 'DESC']],
+        limit: pageSize,
+        offset,
+        distinct: true,
+        subQuery: false
+      }),
+      Order.count({ where: { status: { [Op.in]: PENDING_TAB_STATUSES } }, include: [itemIncludeBase], distinct: true }),
+      Order.count({ where: { status: 'delivered' }, include: [itemIncludeBase], distinct: true }),
+      Order.count({ where: { status: { [Op.in]: ['completed', 'failed', 'cancelled'] } }, include: [itemIncludeBase], distinct: true }),
+      Order.count({
+        where: {
+          [Op.or]: [
+            { status: { [Op.in]: ['returned', 'return_in_progress'] } },
+            { returnStatus: { [Op.in]: ['requested', 'approved', 'rejected', 'partially_returned', 'returned', 'returning_to_seller'] } }
+          ]
+        },
+        include: [itemIncludeBase],
+        distinct: true
+      }),
+      Order.count({
+        where: {
+          [Op.or]: [
+            { status: 'order_placed' },
+            { status: 'super_admin_confirmed', sellerConfirmed: false },
+            { status: 'seller_confirmed', shippingType: 'shipped_from_seller' }
+          ]
+        },
+        include: [itemIncludeBase],
+        distinct: true
+      })
+    ]);
+
+    const { count, rows: orders } = result;
+
+    // Map to include sellerTotal (sum of basePrice * quantity) and customerTotal (retail total)
     const processedOrders = orders.map(order => {
       const plainOrder = order.get({ plain: true });
       const myItems = (plainOrder.OrderItems || []).filter(item => {
         const isMyByItemSeller = String(item.sellerId || '') === String(superAdminId);
-        const isMyProduct = item.Product && String(item.Product.addedBy || item.Product.sellerId) === String(superAdminId);
-        const isMyMeal = item.FastFood && String(item.FastFood.addedBy || item.FastFood.vendor) === String(superAdminId);
+        const isMyProduct = item.Product && (String(item.Product.addedBy || '') === String(superAdminId) || String(item.Product.sellerId || '') === String(superAdminId));
+        const isMyMeal = item.FastFood && (String(item.FastFood.addedBy || '') === String(superAdminId) || String(item.FastFood.vendor || '') === String(superAdminId));
         return isMyByItemSeller || isMyProduct || isMyMeal;
       });
-      const sellerTotal = myItems.reduce((sum, item) => sum + (item.total || 0), 0);
-      return { ...plainOrder, OrderItems: myItems, sellerTotal };
+      let sellerTotal = 0;
+      let customerTotal = 0;
+      myItems.forEach(item => {
+        const unitBase = Number(
+          (item.basePrice !== null && item.basePrice !== undefined && Number(item.basePrice) > 0)
+            ? item.basePrice
+            : (item.Product?.basePrice || item.FastFood?.basePrice || item.price || 0)
+        );
+        const lineBase = unitBase * Number(item.quantity || 0);
+        item.sellerUnitBasePrice = unitBase;
+        item.sellerLineTotal = Number(lineBase.toFixed(2));
+        sellerTotal += lineBase;
+        customerTotal += Number(item.total || 0);
+      });
+      return {
+        ...plainOrder,
+        OrderItems: myItems,
+        sellerTotal: Number(sellerTotal.toFixed(2)),
+        customerTotal: Number(customerTotal.toFixed(2))
+      };
     });
 
     res.json({
@@ -2383,7 +2511,15 @@ const getSuperAdminProductOrders = async (req, res) => {
       meta: {
         total: count,
         page,
-        totalPages: Math.ceil(count / pageSize)
+        pageSize,
+        totalPages: Math.ceil(count / pageSize),
+        tabCounts: {
+          pending: pendingCount,
+          delivered: deliveredCount,
+          finalized: finalizedCount,
+          returns: returnsCount,
+          actionNeeded: actionNeededCount
+        }
       }
     });
   } catch (error) {
@@ -4361,9 +4497,11 @@ const sellerConfirmOrder = async (req, res) => {
     updates.sellerConfirmedBy = req.user.id;
 
     if (routePolicy.isFastFoodOnlyOrder) {
-      // Fast-food seller confirmation is direct seller -> customer.
-      // Do not require or persist warehouse/pickup destination on seller confirm.
-      updates.status = 'awaiting_delivery_assignment';
+      // Fast-food pickup point routing expects seller_confirmed before delivery dispatch,
+      // while direct fast-food goes straight to awaiting_delivery_assignment.
+      updates.status = order.adminRoutingStrategy === 'fastfood_pickup_point'
+        ? 'seller_confirmed'
+        : 'awaiting_delivery_assignment';
       updates.warehouseId = null;
       updates.pickupStationId = null;
     } else {
@@ -4717,13 +4855,28 @@ const sendOrderMessage = async (req, res) => {
   try {
     const { orderId } = req.params;
     let { message, recipientId } = req.body;
-    const order = await Order.findByPk(orderId);
+    if (!message || !String(message).trim()) {
+      return res.status(400).json({ error: 'Message text is required' });
+    }
+
+    const order = await Order.findByPk(orderId, {
+      include: [{ model: OrderItem, as: 'OrderItems', attributes: ['sellerId'] }]
+    });
     if (!order) return res.status(404).json({ error: 'Order not found' });
 
+    const userRole = String(req.user.role || '').toLowerCase();
+    const isAdminUser = ['admin', 'super_admin', 'superadmin'].includes(userRole);
+    const isOwnerSeller = String(order.sellerId || '') === String(req.user.id) ||
+      (order.OrderItems || []).some(it => String(it.sellerId || '') === String(req.user.id));
+    const isBuyer = String(order.userId || '') === String(req.user.id);
+
+    if (!isAdminUser && !isOwnerSeller && !isBuyer) {
+      return res.status(403).json({ error: 'Not authorized to message on this order' });
+    }
+
     // Auto-detect recipient if admin is sending and no recipientId is provided
-    if (!recipientId && (req.user.role === 'admin' || req.user.role === 'super_admin' || req.user.role === 'superadmin')) {
-      recipientId = order.sellerId;
-      console.log(`[Messaging] Admin message detected, auto-routing to seller: ${recipientId}`);
+    if (!recipientId && isAdminUser) {
+      recipientId = order.sellerId || order.OrderItems?.[0]?.sellerId || null;
     }
 
     let communicationLog = [];
@@ -4738,28 +4891,39 @@ const sendOrderMessage = async (req, res) => {
       senderId: req.user.id,
       senderName: req.user.name,
       senderRole: req.user.role,
-      message,
+      message: String(message).trim(),
       timestamp: new Date().toISOString(),
-      sender: (req.user.role === 'admin' || req.user.role === 'super_admin' || req.user.role === 'superadmin') ? 'admin' : (req.user.id === order.sellerId ? 'seller' : 'other')
+      sender: isAdminUser ? 'admin' : (isOwnerSeller ? 'seller' : 'customer')
     };
 
     communicationLog.push(newMessage);
     await order.update({ communicationLog });
 
-    // Real-time notification
+    // Real-time notification to recipient + admins
     const { getIO } = require('../../../realtime/socket');
     const io = getIO();
-    if (io && recipientId) {
-      console.log(`[io] Emitting orderMessage to user_${recipientId}`);
-      io.to(`user_${recipientId}`).emit('orderMessage', {
+    if (io) {
+      const socketPayload = {
         orderId: order.id,
         message: newMessage.message,
         sender: newMessage.senderRole,
         timestamp: newMessage.timestamp
-      });
+      };
+      if (recipientId) {
+        io.to(`user_${recipientId}`).emit('orderMessage', socketPayload);
+        io.to(`user:${recipientId}`).emit('orderMessage', socketPayload);
+      }
+      if (!isAdminUser) {
+        io.to('admin').emit('orderMessage', socketPayload);
+        io.to('admin_room').emit('orderMessage', socketPayload);
+      }
+      if (order.sellerId && String(order.sellerId) !== String(req.user.id)) {
+        io.to(`user_${order.sellerId}`).emit('orderMessage', socketPayload);
+        io.to(`user:${order.sellerId}`).emit('orderMessage', socketPayload);
+      }
     }
 
-    res.json({ success: true, message: 'Message sent successfully', newMessage, log: communicationLog });
+    res.json({ success: true, message: 'Message sent successfully', newMessage, log: communicationLog, communicationLog });
   } catch (error) {
     console.error('Error sending order message:', error);
     res.status(500).json({ error: 'Failed to send message' });
@@ -4769,8 +4933,20 @@ const sendOrderMessage = async (req, res) => {
 const getOrderCommunication = async (req, res) => {
   try {
     const { orderId } = req.params;
-    const order = await Order.findByPk(orderId);
+    const order = await Order.findByPk(orderId, {
+      include: [{ model: OrderItem, as: 'OrderItems', attributes: ['sellerId'] }]
+    });
     if (!order) return res.status(404).json({ error: 'Order not found' });
+
+    const userRole = String(req.user.role || '').toLowerCase();
+    const isAdminUser = ['admin', 'super_admin', 'superadmin'].includes(userRole);
+    const isOwnerSeller = String(order.sellerId || '') === String(req.user.id) ||
+      (order.OrderItems || []).some(it => String(it.sellerId || '') === String(req.user.id));
+    const isBuyer = String(order.userId || '') === String(req.user.id);
+
+    if (!isAdminUser && !isOwnerSeller && !isBuyer) {
+      return res.status(403).json({ error: 'Not authorized to view communication for this order' });
+    }
 
     let communicationLog = [];
     try {
@@ -4780,7 +4956,7 @@ const getOrderCommunication = async (req, res) => {
       communicationLog = [];
     }
 
-    res.json(communicationLog);
+    res.json({ success: true, communicationLog, log: communicationLog });
   } catch (error) {
     console.error('Error fetching order communication:', error);
     res.status(500).json({ error: 'Failed to fetch communication' });
@@ -5626,7 +5802,7 @@ const getOrderDetails = async (req, res) => {
           {
             model: FastFood,
             required: false,
-            attributes: ['id', 'name', 'mainImage', 'vendor', 'ingredients', 'allergens', 'basePrice', 'deliveryFee'],
+            attributes: ['id', 'name', 'mainImage', 'vendor', 'ingredients', 'basePrice', 'deliveryFee'],
             include: [{ model: User, as: 'vendorDetail', attributes: ['id', 'name', 'businessName'] }]
           },
           {
@@ -5976,7 +6152,9 @@ const triggerAutoConfirmation = async (orderId) => {
     if (hasProducts && seller.autoConfirmProducts) {
       shouldConfirm = true;
       if (seller.defaultProductShippingType) {
-        shippingType = seller.defaultProductShippingType;
+        shippingType = seller.defaultProductShippingType === 'seller_to_warehouse'
+          ? 'shipped_from_seller'
+          : seller.defaultProductShippingType;
       }
     }
 

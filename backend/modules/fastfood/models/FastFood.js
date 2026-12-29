@@ -209,23 +209,9 @@ module.exports = (sequelize) => {
             type: DataTypes.BOOLEAN,
             defaultValue: true
         },
-        allergens: {
-            type: DataTypes.JSON,
-            defaultValue: []
-        },
         customizations: {
             type: DataTypes.JSON,
             defaultValue: []
-        },
-        // NEW FIELD: Nutritional facts
-        nutritionalInfo: {
-            type: DataTypes.JSON,
-            defaultValue: {
-                calories: '',
-                protein: '',
-                carbs: '',
-                fat: ''
-            }
         },
         // NEW FIELD: Spice level (mild, medium, hot, extra hot)
         spiceLevel: {
@@ -241,11 +227,6 @@ module.exports = (sequelize) => {
         estimatedServings: {
             type: DataTypes.STRING,
             defaultValue: '1 person'
-        },
-        // NEW FIELD: Dietary tags
-        dietaryTags: {
-            type: DataTypes.JSON,
-            defaultValue: []
         },
         isFeatured: {
             type: DataTypes.BOOLEAN,

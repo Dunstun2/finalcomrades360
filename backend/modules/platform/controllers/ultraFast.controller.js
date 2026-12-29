@@ -392,7 +392,7 @@ const getHomepageBatchData = async (req, res) => {
           'id', 'name', 'category', 'basePrice', 'displayPrice', 'mainImage', 'ratings',
           'vendor', 'isFeatured', 'isBoosted', 'isActive', 'isAvailable',
           'availabilityMode', 'availabilityDays', 'availableFrom', 'availableTo',
-          'dietaryTags', 'kitchenVendor', 'vendorLocation', 'updatedAt',
+          'kitchenVendor', 'vendorLocation', 'updatedAt',
           'discountPercentage', 'discountPrice', 'prepareOnOrderDeliveryFee', 'readyToOrderDeliveryFee',
           'marketingCommission', 'marketingCommissionType', 'marketingEnabled',
           'categoryId', 'subcategoryId', 'status',

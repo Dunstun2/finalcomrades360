@@ -3,7 +3,7 @@ import { useCart } from '@/contexts/CartContext';
 import { useAuth } from '@/contexts/AuthContext';
 import { useWishlist } from '@/contexts/WishlistContext';
 import { useToast } from '@/shared/components/use-toast';
-import { FaLeaf, FaFire, FaClock, FaLocationArrow, FaHeart } from 'react-icons/fa';
+import { FaClock, FaLocationArrow, FaHeart } from 'react-icons/fa';
 import { resolveImageUrl, getResizedImageUrl } from '@/utils/imageUtils';
 import { fastFoodService } from '@/modules/fastfood/services/fastFoodService';
 import { formatPrice } from '@/utils/currency';
@@ -144,10 +144,6 @@ export default function FastFoodCard({
     }
   };
 
-  const dietaryTags = ensureArray(item.dietaryTags);
-  const isSpicy = dietaryTags.includes('Spicy');
-  const isVeg = dietaryTags.includes('Vegetarian') || dietaryTags.includes('Vegan');
-
   const variants = ensureArray(item.sizeVariants);
   const firstVariant = variants.length > 0 ? (variants.find(v => Number(v.stock ?? 1) > 0) || variants[0]) : null;
 
@@ -266,21 +262,6 @@ export default function FastFoodCard({
                 </span>
               );
             })()}
-          </div>
-        )}
-
-        {!hideImageBadges && (
-          <div className="absolute bottom-3 right-3 flex gap-1">
-            {isVeg && (
-              <span className="bg-green-100 text-green-700 p-1.5 rounded-full shadow-sm" title="Vegetarian/Vegan">
-                <FaLeaf size={12} />
-              </span>
-            )}
-            {isSpicy && (
-              <span className="bg-red-100 text-red-700 p-1.5 rounded-full shadow-sm" title="Spicy">
-                <FaFire size={12} />
-              </span>
-            )}
           </div>
         )}
       </div>

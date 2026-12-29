@@ -3125,11 +3125,6 @@ export default function AdminOrders() {
                                         )}
                                       </div>
                                     )}
-                                    {item.FastFood && ensureArray(item.FastFood.allergens).length > 0 && (
-                                      <div className="mt-1 text-[9px] text-red-500 font-bold uppercase tracking-tight">
-                                        Allergens: {ensureArray(item.FastFood.allergens).join(', ')}
-                                      </div>
-                                    )}
                                   </div>
                                 </div>
                               </td>

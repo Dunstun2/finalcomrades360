@@ -16,7 +16,6 @@ import {
   Utensils,
   Flame,
   Users,
-  Activity,
   CheckCircle2,
   Zap
 } from 'lucide-react';
@@ -412,9 +411,6 @@ const FastFoodDetails = () => {
 
 
   const deliveryZones = useMemo(() => toStringArray(item?.deliveryCoverageZones), [item?.deliveryCoverageZones]);
-  const allergens = useMemo(() => toStringArray(item?.allergens), [item?.allergens]);
-  const dietaryTags = useMemo(() => toStringArray(item?.dietaryTags), [item?.dietaryTags]);
-  const nutritionalInfo = useMemo(() => recursiveParse(item?.nutritionalInfo), [item?.nutritionalInfo]);
   const customizations = useMemo(() => ensureArray(item?.customizations), [item?.customizations]);
 
   const ingredients = useMemo(() => {
@@ -1582,39 +1578,21 @@ const FastFoodDetails = () => {
                       )}
                     </div>
 
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                      {nutritionalInfo && Object.values(nutritionalInfo).some(v => v) && (
-                        <div>
-                          <h3 className="text-[10px] font-black text-gray-900 flex items-center gap-2 mb-3 uppercase tracking-wider">
-                            <Activity className="h-3.5 w-3.5 text-orange-600" /> Nutrition
-                          </h3>
-                          <div className="grid grid-cols-2 gap-2">
-                            {['calories', 'protein', 'carbs', 'fat'].map(fact => nutritionalInfo[fact] && (
-                              <div key={fact} className="p-2 rounded-xl bg-gray-50 border border-gray-100 flex items-center justify-between">
-                                <span className="text-[8px] uppercase font-black text-gray-400">{fact}</span>
-                                <span className="text-[10px] font-black text-gray-900">{nutritionalInfo[fact]}</span>
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-                      )}
-
-                      {customizations && customizations.length > 0 && (
-                        <div>
-                          <h3 className="text-[10px] font-black text-gray-900 flex items-center gap-2 mb-3 uppercase tracking-wider">
-                            <CheckCircle2 className="h-3.5 w-3.5 text-orange-600" /> Notes
-                          </h3>
-                          <ul className="space-y-1">
-                            {customizations.slice(0, 3).map((note, idx) => (
-                              <li key={idx} className="text-[10px] text-gray-600 italic flex items-start gap-1">
-                                <div className="mt-1 h-1 w-1 rounded-full bg-orange-300 shrink-0" />
-                                {typeof note === 'object' ? (note.name || note.label) : note}
-                              </li>
-                            ))}
-                          </ul>
-                        </div>
-                      )}
-                    </div>
+                    {customizations && customizations.length > 0 && (
+                      <div>
+                        <h3 className="text-[10px] font-black text-gray-900 flex items-center gap-2 mb-3 uppercase tracking-wider">
+                          <CheckCircle2 className="h-3.5 w-3.5 text-orange-600" /> Notes
+                        </h3>
+                        <ul className="space-y-1">
+                          {customizations.slice(0, 3).map((note, idx) => (
+                            <li key={idx} className="text-[10px] text-gray-600 italic flex items-start gap-1">
+                              <div className="mt-1 h-1 w-1 rounded-full bg-orange-300 shrink-0" />
+                              {typeof note === 'object' ? (note.name || note.label) : note}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
                   </div>
                 </section>
               </div>

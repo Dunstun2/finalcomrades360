@@ -262,13 +262,6 @@ class FastFoodService {
       vendor: 1, // Default vendor ID
       tags: ['popular', 'beef', 'burger'],
       isAvailable: true,
-      nutritionalInfo: {
-        calories: '450',
-        protein: '25g',
-        carbs: '35g',
-        fat: '20g'
-      },
-      allergens: ['gluten'],
       spiceLevel: 'medium',
       customizations: []
     };

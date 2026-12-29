@@ -33,9 +33,14 @@ const { normalizeItemName } = require('../../../utils/itemNamePolicy');
 const { deleteFiles } = require('../../../utils/fileCleanup');
 const { isFastFoodOpen } = require('../../../utils/fastFoodUtils');
 const {
+    DEFAULT_FASTFOOD_SCHEDULE,
     getVendorFastFoodFeesMap,
     applyVendorFastFoodFeesToItem,
-    normalizeOptionalFee
+    normalizeOptionalFee,
+    normalizeDeliveryTimeMinutes,
+    normalizeZonesList,
+    normalizeAvailabilityMode,
+    normalizeAvailabilityDays
 } = require('../../../utils/fastfoodWorkerNotifier');
 
 // Helper function to calculate distance using Haversine formula
@@ -534,9 +539,13 @@ exports.createFastFood = async (req, res, next) => {
             if (createData[field] !== undefined && createData[field] !== '' && createData[field] !== null) {
                 createData[field] = (field === 'discountPrice' || field === 'displayPrice') ? Math.round(parseFloat(createData[field])) : parseFloat(createData[field]);
             } else if (createData[field] === '' || createData[field] === undefined) {
-                createData[field] = null;
+                delete createData[field];
             }
         });
+
+        if (createData.marketingCommission === undefined || createData.marketingCommission === null) createData.marketingCommission = 0;
+        if (createData.marketingDuration === undefined || createData.marketingDuration === null || Number(createData.marketingDuration) < 1) createData.marketingDuration = 30;
+        if (createData.minOrderQty === undefined || createData.minOrderQty === null || Number(createData.minOrderQty) < 1) createData.minOrderQty = 1;
 
         const normalizedCreatePrep = String(createData.preparationType || '').toLowerCase().trim();
         if (normalizedCreatePrep === 'ready' || normalizedCreatePrep === 'ready_to_order' || normalizedCreatePrep === 'ready_food') {
@@ -567,7 +576,7 @@ exports.createFastFood = async (req, res, next) => {
         }
 
         // Parse JSON fields
-        ['sizeVariants', 'comboOptions', 'availabilityDays', 'ingredients', 'deliveryAreaLimits', 'tags', 'dietaryTags', 'galleryImages', 'deliveryCoverageZones', 'nutritionalInfo'].forEach(field => {
+        ['sizeVariants', 'comboOptions', 'availabilityDays', 'ingredients', 'deliveryAreaLimits', 'tags', 'galleryImages', 'deliveryCoverageZones'].forEach(field => {
             if (createData[field]) {
                 if (typeof createData[field] === 'string') {
                     try {
@@ -578,7 +587,7 @@ exports.createFastFood = async (req, res, next) => {
                         }
                         createData[field] = parsed;
                     } catch (e) {
-                        if (['ingredients', 'deliveryAreaLimits', 'tags', 'dietaryTags', 'deliveryCoverageZones'].includes(field) && typeof createData[field] === 'string') {
+                        if (['ingredients', 'deliveryAreaLimits', 'tags', 'deliveryCoverageZones'].includes(field) && typeof createData[field] === 'string') {
                             createData[field] = createData[field].split(',').map(s => s.trim()).filter(Boolean);
                         } else {
                             createData[field] = [];
@@ -763,13 +772,50 @@ exports.createFastFood = async (req, res, next) => {
         // Audit Trail: explicit creator ID
         createData.addedBy = req.user.id;
 
-        // Auto-populate kitchenVendor from seller's businessNames.kitchen if not provided
-        if (!createData.kitchenVendor) {
-            const vendorForName = await User.findByPk(createData.vendor || req.user.id, { attributes: ['businessNames', 'businessName'] });
-            if (vendorForName) {
-                const names = vendorForName.businessNames;
-                createData.kitchenVendor = names?.kitchen || vendorForName.businessName || null;
+        // Inherit per-seller FastFood store settings (delivery time, pickup, coverage zones, schedule) & vendor location/name when omitted
+        const storeVendorId = createData.vendor || req.user.id;
+        const [storeVendorUser, storeVendorMap] = await Promise.all([
+            User.findByPk(storeVendorId, { attributes: ['id', 'businessNames', 'businessName', 'businessAddress', 'businessLat', 'businessLng'] }),
+            getVendorFastFoodFeesMap()
+        ]);
+        const sellerStoreCfg = storeVendorMap?.[String(storeVendorId)] || null;
+
+        if (storeVendorUser) {
+            if (!createData.kitchenVendor) {
+                createData.kitchenVendor = storeVendorUser.businessNames?.kitchen || storeVendorUser.businessName || null;
             }
+            if (!createData.vendorLocation && storeVendorUser.businessAddress) {
+                createData.vendorLocation = storeVendorUser.businessAddress;
+            }
+            if ((createData.vendorLat == null || createData.vendorLat === '') && storeVendorUser.businessLat != null) {
+                createData.vendorLat = storeVendorUser.businessLat;
+            }
+            if ((createData.vendorLng == null || createData.vendorLng === '') && storeVendorUser.businessLng != null) {
+                createData.vendorLng = storeVendorUser.businessLng;
+            }
+        }
+
+        if (createData.deliveryTimeEstimateMinutes == null || Number(createData.deliveryTimeEstimateMinutes) <= 0) {
+            createData.deliveryTimeEstimateMinutes = normalizeDeliveryTimeMinutes(sellerStoreCfg?.deliveryTimeEstimateMinutes) ?? 30;
+        }
+        if (createData.pickupAvailable === undefined) {
+            createData.pickupAvailable = sellerStoreCfg?.pickupAvailable !== undefined ? Boolean(sellerStoreCfg.pickupAvailable) : false;
+        }
+        if (!createData.pickupLocation && createData.pickupAvailable && sellerStoreCfg?.pickupLocation) {
+            createData.pickupLocation = sellerStoreCfg.pickupLocation;
+        }
+        if (!createData.deliveryCoverageZones || (Array.isArray(createData.deliveryCoverageZones) && createData.deliveryCoverageZones.length === 0)) {
+            const inheritedZones = normalizeZonesList(sellerStoreCfg?.deliveryCoverageZones) || [];
+            createData.deliveryCoverageZones = inheritedZones;
+            if (!createData.deliveryAreaLimits || (Array.isArray(createData.deliveryAreaLimits) && createData.deliveryAreaLimits.length === 0)) {
+                createData.deliveryAreaLimits = inheritedZones;
+            }
+        }
+        if (!createData.availabilityMode) {
+            createData.availabilityMode = normalizeAvailabilityMode(sellerStoreCfg?.availabilityMode) || 'AUTO';
+        }
+        if (!createData.availabilityDays || !Array.isArray(createData.availabilityDays) || createData.availabilityDays.length === 0) {
+            createData.availabilityDays = normalizeAvailabilityDays(sellerStoreCfg?.availabilityDays) || DEFAULT_FASTFOOD_SCHEDULE.map((d) => ({ ...d }));
         }
 
         // --- Subscription Limit Check: max_products & max_categories (via shared service incl. BenefitPackage) ---
@@ -963,7 +1009,7 @@ exports.updateFastFood = async (req, res, next) => {
         }
 
         // Parse JSON fields if they are strings (Multipart/form-data sends them as strings)
-        ['sizeVariants', 'comboOptions', 'availabilityDays', 'ingredients', 'deliveryAreaLimits', 'tags', 'dietaryTags', 'existingGalleryImages', 'deliveryCoverageZones', 'nutritionalInfo'].forEach(field => {
+        ['sizeVariants', 'comboOptions', 'availabilityDays', 'ingredients', 'deliveryAreaLimits', 'tags', 'existingGalleryImages', 'deliveryCoverageZones'].forEach(field => {
             if (updateData[field] && typeof updateData[field] === 'string') {
                 try {
                     let parsed = JSON.parse(updateData[field]);
@@ -973,7 +1019,7 @@ exports.updateFastFood = async (req, res, next) => {
                     }
                     updateData[field] = parsed;
                 } catch (e) {
-                    if (['ingredients', 'deliveryAreaLimits', 'tags', 'dietaryTags', 'deliveryCoverageZones'].includes(field) && typeof updateData[field] === 'string') {
+                    if (['ingredients', 'deliveryAreaLimits', 'tags', 'deliveryCoverageZones'].includes(field) && typeof updateData[field] === 'string') {
                         updateData[field] = updateData[field].split(',').map(s => s.trim()).filter(Boolean);
                     } else if (['sizeVariants', 'comboOptions', 'availabilityDays', 'existingGalleryImages'].includes(field)) {
                         updateData[field] = [];
@@ -1317,7 +1363,7 @@ exports.updateFastFood = async (req, res, next) => {
                 'deliveryTimeEstimateMinutes', 'deliveryFee', 'deliveryFeeType', 'deliveryAreaLimits', 'deliveryCoverageZones',
                 'vendorLocation', 'vendorLat', 'vendorLng', 'kitchenVendor',
                 'isActive', 'isAvailable', 'availabilityMode', 'availabilityDays',
-                'sizeVariants', 'comboOptions', 'dietaryTags', 'allergens', 'nutritionalInfo',
+                'sizeVariants', 'comboOptions',
                 'spiceLevel', 'minOrderQty', 'maxOrderQty', 'estimatedServings', 'customizations',
                 'marketingEnabled', 'marketingCommission', 'marketingCommissionType',
                 'marketingStartDate', 'marketingEndDate', 'marketingDuration',
@@ -1475,7 +1521,6 @@ exports.deleteFastFood = async (req, res) => {
                     comboOptions: fastFood.comboOptions,
                     ingredients: fastFood.ingredients,
                     tags: fastFood.tags,
-                    dietaryTags: fastFood.dietaryTags,
                     deliveryCoverageZones: fastFood.deliveryCoverageZones,
                     marketingEnabled: fastFood.marketingEnabled,
                     status: fastFood.status,
@@ -1705,7 +1750,6 @@ exports.restoreFastFood = async (req, res) => {
                 comboOptions: deletedItem.comboOptions,
                 ingredients: deletedItem.ingredients,
                 tags: deletedItem.tags,
-                dietaryTags: deletedItem.dietaryTags,
                 deliveryCoverageZones: deletedItem.deliveryCoverageZones,
                 marketingEnabled: deletedItem.marketingEnabled,
                 vendor: deletedItem.vendor,
@@ -1738,7 +1782,6 @@ exports.restoreFastFood = async (req, res) => {
                 comboOptions: deletedItem.comboOptions,
                 ingredients: deletedItem.ingredients,
                 tags: deletedItem.tags,
-                dietaryTags: deletedItem.dietaryTags,
                 deliveryCoverageZones: deletedItem.deliveryCoverageZones,
                 marketingEnabled: deletedItem.marketingEnabled,
                 vendor: deletedItem.vendor,

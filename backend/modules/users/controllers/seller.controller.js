@@ -390,6 +390,111 @@ const getSellersItemOrderIds = async (userId) => {
   }
 };
 
+// Build balanced seller ownership + optional search/return filters without raw SQL keyword collisions
+const buildSellerOrderWhere = async (userId, myItemOrderIds, { status, tab, q, from, to, itemType } = {}) => {
+  const andConditions = [
+    {
+      [Op.or]: myItemOrderIds.length > 0
+        ? [{ sellerId: userId }, { id: { [Op.in]: myItemOrderIds } }]
+        : [{ sellerId: userId }]
+    }
+  ];
+
+  if (tab === 'returns') {
+    andConditions.push({
+      [Op.or]: [
+        { status: { [Op.in]: ['returned', 'return_in_progress'] } },
+        { returnStatus: { [Op.in]: ['requested', 'approved', 'rejected', 'partially_returned', 'returned', 'returning_to_seller'] } }
+      ]
+    });
+  } else if (status) {
+    const statusArray = Array.isArray(status)
+      ? status
+      : String(status).split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
+    if (statusArray.length > 0) {
+      andConditions.push({ status: { [Op.in]: statusArray } });
+    }
+  }
+
+  if (from || to) {
+    const dateFilter = {};
+    if (from) dateFilter[Op.gte] = new Date(from);
+    if (to) {
+      const end = new Date(to);
+      if (/^\d{4}-\d{2}-\d{2}$/.test(String(to))) end.setHours(23, 59, 59, 999);
+      dateFilter[Op.lte] = end;
+    }
+    andConditions.push({ createdAt: dateFilter });
+  }
+
+  if (itemType && ['product', 'fastfood', 'service'].includes(String(itemType).toLowerCase())) {
+    const safeType = String(itemType).toLowerCase();
+    const typedItems = await OrderItem.findAll({
+      where: {
+        itemType: safeType,
+        ...(myItemOrderIds.length > 0 ? { orderId: { [Op.in]: myItemOrderIds } } : { sellerId: userId })
+      },
+      attributes: [[sequelize.fn('DISTINCT', sequelize.col('orderId')), 'orderId']],
+      raw: true
+    });
+    const typedOrderIds = typedItems.map(i => i.orderId);
+    andConditions.push({ id: { [Op.in]: typedOrderIds.length > 0 ? typedOrderIds : [-1] } });
+  }
+
+  if (q && String(q).trim()) {
+    const search = String(q).trim().replace(/^#/, '');
+    const matchingItems = await OrderItem.findAll({
+      where: {
+        [Op.or]: [
+          { name: { [Op.like]: `%${search}%` } },
+          { itemLabel: { [Op.like]: `%${search}%` } }
+        ],
+        ...(myItemOrderIds.length > 0 ? { orderId: { [Op.in]: myItemOrderIds } } : { sellerId: userId })
+      },
+      attributes: [[sequelize.fn('DISTINCT', sequelize.col('orderId')), 'orderId']],
+      raw: true
+    });
+    const matchingOrderIds = matchingItems.map(i => i.orderId);
+    andConditions.push({
+      [Op.or]: [
+        { orderNumber: { [Op.like]: `%${search}%` } },
+        { checkoutOrderNumber: { [Op.like]: `%${search}%` } },
+        { customerName: { [Op.like]: `%${search}%` } },
+        ...(matchingOrderIds.length > 0 ? [{ id: { [Op.in]: matchingOrderIds } }] : [])
+      ]
+    });
+  }
+
+  return { [Op.and]: andConditions };
+};
+
+// Helper: compute seller base earning per item accurately (frozen OrderItem.basePrice -> Product/FastFood basePrice -> price)
+const computeSellerOrderMetrics = (plainOrder, ownerId) => {
+  const items = plainOrder.OrderItems || [];
+  let sellerTotal = 0;
+
+  const myItems = items.filter(it => {
+    const isMyByItemSeller = String(it.sellerId || '') === String(ownerId);
+    const isMyProduct = it.Product && (String(it.Product.sellerId || '') === String(ownerId) || String(it.Product.addedBy || '') === String(ownerId));
+    const isMyMeal = it.FastFood && (String(it.FastFood.vendor || '') === String(ownerId) || String(it.FastFood.addedBy || '') === String(ownerId));
+    if (isMyByItemSeller || isMyProduct || isMyMeal) {
+      const unitBase = Number(
+        (it.basePrice !== null && it.basePrice !== undefined && Number(it.basePrice) > 0)
+          ? it.basePrice
+          : (it.Product?.basePrice || it.FastFood?.basePrice || it.price || 0)
+      );
+      const lineTotal = unitBase * Number(it.quantity || 0);
+      it.sellerUnitBasePrice = unitBase;
+      it.sellerLineTotal = Number(lineTotal.toFixed(2));
+      sellerTotal += lineTotal;
+      return true;
+    }
+    return false;
+  });
+
+  return { myItems, sellerTotal: Number(sellerTotal.toFixed(2)) };
+};
+
 // GET /api/seller/orders
 const getMyOrders = async (req, res, next) => {
   console.log(`[getMyOrders] User: ${req?.user?.id} Query: ${JSON.stringify(req.query)}`);
@@ -397,30 +502,67 @@ const getMyOrders = async (req, res, next) => {
   try {
     const userId = req.user.id;
     const page = Math.max(1, parseInt(req.query.page || '1', 10));
-    const pageSize = Math.min(100, Math.max(1, parseInt(req.query.pageSize || '1000', 10)));
-    const { status } = req.query;
+    const pageSize = Math.min(100, Math.max(1, parseInt(req.query.pageSize || '15', 10)));
+    const { status, tab, q, from, to, itemType } = req.query;
 
     const myItemOrderIds = await getSellersItemOrderIds(userId);
-
-    const orderOr = [{ sellerId: userId }];
-    if (myItemOrderIds.length > 0) {
-      orderOr.push({ id: { [Op.in]: myItemOrderIds } });
-    }
-
-    const orderWhere = { [Op.or]: orderOr };
-
-    if (status) {
-      const statusArray = Array.isArray(status) ? status : status.split(',').map(s => s.trim().toLowerCase());
-      orderWhere.status = { [Op.in]: statusArray };
-    }
+    const baseOwnerWhere = await buildSellerOrderWhere(userId, myItemOrderIds, {});
+    const orderWhere = await buildSellerOrderWhere(userId, myItemOrderIds, { status, tab, q, from, to, itemType });
 
     const startIdFetch = Date.now();
-    const totalCount = await Order.count({ where: orderWhere });
+    const PENDING_TAB_STATUSES = [
+      'order_placed', 'paid', 'super_admin_confirmed', 'seller_confirmed',
+      'en_route_to_warehouse', 'at_warehouse', 'en_route_to_pick_station',
+      'at_pick_station', 'awaiting_delivery_assignment', 'processing',
+      'ready_for_pickup', 'in_transit'
+    ];
+    const FINALIZED_TAB_STATUSES = ['completed', 'failed', 'cancelled'];
+
+    const [totalCount, pendingCount, deliveredCount, finalizedCount, returnsCount, actionNeededCount] = await Promise.all([
+      Order.count({ where: orderWhere }),
+      Order.count({ where: { [Op.and]: [baseOwnerWhere, { status: { [Op.in]: PENDING_TAB_STATUSES } }] } }),
+      Order.count({ where: { [Op.and]: [baseOwnerWhere, { status: 'delivered' }] } }),
+      Order.count({ where: { [Op.and]: [baseOwnerWhere, { status: { [Op.in]: FINALIZED_TAB_STATUSES } }] } }),
+      Order.count({
+        where: {
+          [Op.and]: [
+            baseOwnerWhere,
+            {
+              [Op.or]: [
+                { status: { [Op.in]: ['returned', 'return_in_progress'] } },
+                { returnStatus: { [Op.in]: ['requested', 'approved', 'rejected', 'partially_returned', 'returned', 'returning_to_seller'] } }
+              ]
+            }
+          ]
+        }
+      }),
+      Order.count({
+        where: {
+          [Op.and]: [
+            baseOwnerWhere,
+            {
+              [Op.or]: [
+                { status: 'super_admin_confirmed', sellerConfirmed: false },
+                { status: 'seller_confirmed', shippingType: 'shipped_from_seller' }
+              ]
+            }
+          ]
+        }
+      })
+    ]);
+
+    const tabCounts = {
+      pending: pendingCount,
+      delivered: deliveredCount,
+      finalized: finalizedCount,
+      returns: returnsCount,
+      actionNeeded: actionNeededCount
+    };
 
     console.log(`[getMyOrders] Found ${totalCount} orders in ${Date.now() - startIdFetch}ms`);
 
     if (totalCount === 0) {
-      return res.json({ data: [], meta: { total: 0, page, pageSize, totalPages: 0 } });
+      return res.json({ data: [], meta: { total: 0, page, pageSize, totalPages: 0, tabCounts } });
     }
 
     const rows = await Order.findAll({
@@ -436,13 +578,13 @@ const getMyOrders = async (req, res, next) => {
             {
               model: Product,
               required: false,
-              attributes: ['id', 'name', 'coverImage', 'basePrice', 'sellerId'],
+              attributes: ['id', 'name', 'coverImage', 'basePrice', 'sellerId', 'addedBy'],
               include: [{ model: User, as: 'seller', attributes: ['id', 'name', 'businessName'] }]
             },
             {
               model: FastFood,
               required: false,
-              attributes: ['id', 'name', 'mainImage', 'basePrice', 'vendor'],
+              attributes: ['id', 'name', 'mainImage', 'basePrice', 'vendor', 'addedBy'],
               include: [{ model: User, as: 'vendorDetail', attributes: ['id', 'name', 'businessName'] }]
             }
           ]
@@ -457,10 +599,11 @@ const getMyOrders = async (req, res, next) => {
           include: [{ model: User, as: 'deliveryAgent', attributes: ['id', 'name', 'phone', 'businessName'] }]
         },
         { model: Warehouse, as: 'Warehouse', attributes: ['id', 'name', 'address', 'contactPhone'] },
-        { model: PickupStation, as: 'PickupStation', attributes: ['id', 'name'] },
+        { model: PickupStation, as: 'PickupStation', attributes: ['id', 'name', 'location', 'contactPhone'] },
         // Admin routing destinations
         { model: Warehouse, as: 'DestinationWarehouse', attributes: ['id', 'name', 'address', 'landmark', 'contactPhone'] },
         { model: PickupStation, as: 'DestinationPickStation', attributes: ['id', 'name', 'location', 'contactPhone'] },
+        { model: require('../../../database/models.registry').FastFoodPickupPoint, as: 'DestinationFastFoodPickupPoint', attributes: ['id', 'name', 'address', 'contactPhone'], required: false },
         { model: Batch, as: 'batch' }
       ]
     });
@@ -469,20 +612,7 @@ const getMyOrders = async (req, res, next) => {
 
     const result = rows.map(o => {
       const json = o.toJSON();
-      const items = json.OrderItems || [];
-
-      let sellerTotal = 0;
-      const myItems = items.filter(it => {
-        const isMyByItemSeller = String(it.sellerId || '') === String(userId);
-        const isMyProduct = it.Product && String(it.Product.sellerId) === String(userId);
-        const isMyMeal = it.FastFood && String(it.FastFood.vendor) === String(userId);
-        if (isMyByItemSeller || isMyProduct || isMyMeal) {
-          const bp = Number(it.Product?.basePrice || it.FastFood?.basePrice || 0);
-          sellerTotal += (bp * (it.quantity || 0));
-          return true;
-        }
-        return false;
-      });
+      const { myItems, sellerTotal } = computeSellerOrderMetrics(json, userId);
 
       json.OrderItems = myItems;
       json.sellerTotal = sellerTotal;
@@ -490,7 +620,7 @@ const getMyOrders = async (req, res, next) => {
       // Privacy scrubbing
       if (json.deliveryTasks) {
         json.deliveryTasks = json.deliveryTasks.map(task => {
-          const isSellerLeg = ['seller_to_warehouse', 'seller_to_customer', 'warehouse_to_seller', 'customer_to_seller'].includes(task.deliveryType);
+          const isSellerLeg = ['seller_to_warehouse', 'seller_to_customer', 'seller_to_pickup_station', 'warehouse_to_seller', 'customer_to_seller'].includes(task.deliveryType);
           if (!isSellerLeg && task.deliveryAgent) {
             return { ...task, deliveryAgent: { id: task.deliveryAgent.id, name: 'System Agent', role: 'delivery_agent' } };
           }
@@ -498,7 +628,7 @@ const getMyOrders = async (req, res, next) => {
         });
       }
 
-      if (json.user && json.deliveryType !== 'seller_to_customer') {
+      if (json.user && json.deliveryType !== 'seller_to_customer' && json.adminRoutingStrategy !== 'direct_delivery') {
         const scrubbed = { ...json.user };
         delete scrubbed.email;
         delete scrubbed.phone;
@@ -508,23 +638,14 @@ const getMyOrders = async (req, res, next) => {
       return json;
     });
 
-    // Debug ORD-1772532569056-835
-    const debugTarget = result.find(r => r.orderNumber === 'ORD-1772532569056-835');
-    if (debugTarget) {
-      console.log('--- DEBUG ORD-1772532569056-835 metadata ---');
-      console.log('SellerTotal:', debugTarget.sellerTotal);
-      console.log('OrderItems count:', debugTarget.OrderItems?.length);
-      console.log('Has Seller Object:', !!debugTarget.seller);
-      console.log('Has User (Customer) Object:', !!debugTarget.user);
-    }
-
     res.json({
       data: result,
       meta: {
         total: totalCount,
         page,
         pageSize,
-        totalPages: Math.ceil(totalCount / pageSize)
+        totalPages: Math.ceil(totalCount / pageSize),
+        tabCounts
       }
     });
   } catch (e) {
@@ -781,7 +902,11 @@ const updateSellerSettings = async (req, res, next) => {
     const updates = {};
     if (autoConfirmFastFood !== undefined) updates.autoConfirmFastFood = !!autoConfirmFastFood;
     if (autoConfirmProducts !== undefined) updates.autoConfirmProducts = !!autoConfirmProducts;
-    if (defaultProductShippingType !== undefined) updates.defaultProductShippingType = defaultProductShippingType;
+    if (defaultProductShippingType !== undefined) {
+      updates.defaultProductShippingType = defaultProductShippingType === 'seller_to_warehouse'
+        ? 'shipped_from_seller'
+        : defaultProductShippingType;
+    }
 
     await user.update(updates);
 

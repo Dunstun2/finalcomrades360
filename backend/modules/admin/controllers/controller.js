@@ -31,11 +31,16 @@ const { normalizeKenyanPhone, validateKenyanPhone } = require('../../../middlewa
 const { moveToSuccess, moveToPaid } = require('../../../utils/walletHelpers');
 const cacheService = require('../../../scripts/services/cacheService');
 const {
+  DEFAULT_FASTFOOD_SCHEDULE,
   getVendorFastFoodFeesMap,
   saveVendorFastFoodFeesEntry,
   getSystemFastFoodRouteFee,
   calculateFastFoodDeliveryFee,
-  normalizeOptionalFee
+  normalizeOptionalFee,
+  normalizeDeliveryTimeMinutes,
+  normalizeZonesList,
+  normalizeAvailabilityMode,
+  normalizeAvailabilityDays
 } = require('../../../utils/fastfoodWorkerNotifier');
 
 const parseDateOnlyUtc = (dateString, endOfDay = false) => {
@@ -1388,25 +1393,59 @@ const getAllUsers = async (req, res) => {
     const users = await Promise.all(userRows.map(async (userRow) => {
       const user = userRow.get({ plain: true });
 
-      // Attach per-seller fast food delivery fees (from PlatformConfig map or existing FastFood items)
+      // Attach per-seller fast food delivery fees & store settings (from PlatformConfig map or existing FastFood items)
       const feeEntry = vendorFeesMap?.[String(user.id)];
-      if (feeEntry) {
-        user.prepareOnOrderDeliveryFee = normalizeOptionalFee(feeEntry.prepareOnOrderDeliveryFee);
-        user.readyToOrderDeliveryFee = normalizeOptionalFee(feeEntry.readyToOrderDeliveryFee);
-      } else if (user.sellsFastFood) {
+      let sampleFood = null;
+      if (user.sellsFastFood && !feeEntry) {
         try {
-          const sampleFood = await FastFood.findOne({
+          sampleFood = await FastFood.findOne({
             where: { vendor: user.id, deletedAt: null },
-            attributes: ['prepareOnOrderDeliveryFee', 'readyToOrderDeliveryFee'],
+            attributes: [
+              'prepareOnOrderDeliveryFee',
+              'readyToOrderDeliveryFee',
+              'deliveryTimeEstimateMinutes',
+              'pickupAvailable',
+              'pickupLocation',
+              'deliveryCoverageZones',
+              'deliveryAreaLimits',
+              'availabilityMode',
+              'availabilityDays'
+            ],
             order: [['updatedAt', 'DESC']],
             raw: true
           });
-          user.prepareOnOrderDeliveryFee = normalizeOptionalFee(sampleFood?.prepareOnOrderDeliveryFee);
-          user.readyToOrderDeliveryFee = normalizeOptionalFee(sampleFood?.readyToOrderDeliveryFee);
         } catch (_) {
-          user.prepareOnOrderDeliveryFee = null;
-          user.readyToOrderDeliveryFee = null;
+          sampleFood = null;
         }
+      }
+
+      if (feeEntry) {
+        user.prepareOnOrderDeliveryFee = normalizeOptionalFee(feeEntry.prepareOnOrderDeliveryFee);
+        user.readyToOrderDeliveryFee = normalizeOptionalFee(feeEntry.readyToOrderDeliveryFee);
+        user.deliveryTimeEstimateMinutes = normalizeDeliveryTimeMinutes(feeEntry.deliveryTimeEstimateMinutes) ?? 30;
+        user.pickupAvailable = Boolean(feeEntry.pickupAvailable);
+        user.pickupLocation = feeEntry.pickupLocation || '';
+        user.deliveryCoverageZones = normalizeZonesList(feeEntry.deliveryCoverageZones) || [];
+        user.availabilityMode = normalizeAvailabilityMode(feeEntry.availabilityMode) || 'AUTO';
+        user.availabilityDays = normalizeAvailabilityDays(feeEntry.availabilityDays) || DEFAULT_FASTFOOD_SCHEDULE.map((d) => ({ ...d }));
+      } else if (user.sellsFastFood) {
+        const parseRawJson = (raw, fallback) => {
+          if (!raw) return fallback;
+          if (typeof raw === 'string') {
+            try { return JSON.parse(raw); } catch (_) { return fallback; }
+          }
+          return raw;
+        };
+        user.prepareOnOrderDeliveryFee = normalizeOptionalFee(sampleFood?.prepareOnOrderDeliveryFee);
+        user.readyToOrderDeliveryFee = normalizeOptionalFee(sampleFood?.readyToOrderDeliveryFee);
+        user.deliveryTimeEstimateMinutes = normalizeDeliveryTimeMinutes(sampleFood?.deliveryTimeEstimateMinutes) ?? 30;
+        user.pickupAvailable = Boolean(sampleFood?.pickupAvailable);
+        user.pickupLocation = sampleFood?.pickupLocation || '';
+        const rawZones = parseRawJson(sampleFood?.deliveryCoverageZones, null) || parseRawJson(sampleFood?.deliveryAreaLimits, []);
+        user.deliveryCoverageZones = normalizeZonesList(rawZones) || [];
+        user.availabilityMode = normalizeAvailabilityMode(sampleFood?.availabilityMode) || 'AUTO';
+        const rawDays = parseRawJson(sampleFood?.availabilityDays, null);
+        user.availabilityDays = normalizeAvailabilityDays(rawDays) || DEFAULT_FASTFOOD_SCHEDULE.map((d) => ({ ...d }));
       }
 
       // Initialize stats
@@ -2506,15 +2545,25 @@ const editAndApproveProduct = async (req, res) => {
   }
 };
 
-// Update a user's role
-// PATCH /api/admin/users/:userId/fastfood-fees
-// Sets prepareOnOrderDeliveryFee and readyToOrderDeliveryFee on ALL FastFood items for this vendor.
+// PATCH /api/admin/sellers/:userId/fastfood-fees
+// Sets dual FastFood delivery fees & vendor-level store settings (delivery time, pickup, coverage zones, schedule)
+// and propagates them to ALL FastFood items owned by this vendor.
 const updateVendorFastFoodFees = async (req, res) => {
   const { userId } = req.params;
-  const { prepareOnOrderDeliveryFee, readyToOrderDeliveryFee } = req.body;
+  const {
+    prepareOnOrderDeliveryFee,
+    readyToOrderDeliveryFee,
+    deliveryTimeEstimateMinutes,
+    pickupAvailable,
+    pickupLocation,
+    deliveryCoverageZones,
+    availabilityMode,
+    availabilityDays
+  } = req.body;
 
   const parseOptionalFee = (val) => {
-    if (val === undefined || val === null || val === '') return undefined; // not provided — skip
+    if (val === undefined) return undefined;
+    if (val === null || val === '') return null;
     const n = parseFloat(val);
     if (Number.isNaN(n) || n < 0) return 'invalid';
     return Number(n.toFixed(2));
@@ -2522,10 +2571,41 @@ const updateVendorFastFoodFees = async (req, res) => {
 
   const mto = parseOptionalFee(prepareOnOrderDeliveryFee);
   const rto = parseOptionalFee(readyToOrderDeliveryFee);
+  const normalizedMinutes = deliveryTimeEstimateMinutes !== undefined
+    ? normalizeDeliveryTimeMinutes(deliveryTimeEstimateMinutes)
+    : undefined;
+  const normalizedZones = deliveryCoverageZones !== undefined
+    ? normalizeZonesList(deliveryCoverageZones)
+    : undefined;
+  const normalizedMode = availabilityMode !== undefined
+    ? normalizeAvailabilityMode(availabilityMode)
+    : undefined;
+  const normalizedDays = availabilityDays !== undefined
+    ? normalizeAvailabilityDays(availabilityDays)
+    : undefined;
 
   if (mto === 'invalid') return res.status(400).json({ message: 'prepareOnOrderDeliveryFee must be a non-negative number or null.' });
   if (rto === 'invalid') return res.status(400).json({ message: 'readyToOrderDeliveryFee must be a non-negative number or null.' });
-  if (mto === undefined && rto === undefined) return res.status(400).json({ message: 'Provide at least one fee field.' });
+  if (deliveryTimeEstimateMinutes !== undefined && normalizedMinutes === null) {
+    return res.status(400).json({ message: 'deliveryTimeEstimateMinutes must be a positive integer.' });
+  }
+  if (availabilityMode !== undefined && !normalizedMode) {
+    return res.status(400).json({ message: 'availabilityMode must be AUTO, OPEN, or CLOSED.' });
+  }
+
+  const hasAnyUpdate = (
+    mto !== undefined ||
+    rto !== undefined ||
+    normalizedMinutes !== undefined ||
+    pickupAvailable !== undefined ||
+    pickupLocation !== undefined ||
+    normalizedZones !== undefined ||
+    normalizedMode !== undefined ||
+    normalizedDays !== undefined
+  );
+  if (!hasAnyUpdate) {
+    return res.status(400).json({ message: 'Provide at least one Fast Food store setting or fee field.' });
+  }
 
   try {
     const user = await User.findByPk(userId);
@@ -2534,17 +2614,43 @@ const updateVendorFastFoodFees = async (req, res) => {
 
     const savedEntry = await saveVendorFastFoodFeesEntry(userId, {
       prepareOnOrderDeliveryFee: mto,
-      readyToOrderDeliveryFee: rto
+      readyToOrderDeliveryFee: rto,
+      deliveryTimeEstimateMinutes: normalizedMinutes,
+      pickupAvailable,
+      pickupLocation,
+      deliveryCoverageZones: normalizedZones,
+      availabilityMode: normalizedMode,
+      availabilityDays: normalizedDays
     });
 
     const updateFields = {};
     if (mto !== undefined) updateFields.prepareOnOrderDeliveryFee = mto;
     if (rto !== undefined) updateFields.readyToOrderDeliveryFee = rto;
+    if (normalizedMinutes !== undefined) updateFields.deliveryTimeEstimateMinutes = savedEntry.deliveryTimeEstimateMinutes;
+    if (pickupAvailable !== undefined) {
+      updateFields.pickupAvailable = savedEntry.pickupAvailable;
+      if (!savedEntry.pickupAvailable) {
+        updateFields.pickupLocation = null;
+      }
+    }
+    if (pickupLocation !== undefined && savedEntry.pickupAvailable) {
+      updateFields.pickupLocation = savedEntry.pickupLocation;
+    }
+    if (normalizedZones !== undefined) {
+      updateFields.deliveryCoverageZones = savedEntry.deliveryCoverageZones;
+      updateFields.deliveryAreaLimits = savedEntry.deliveryCoverageZones;
+    }
+    if (normalizedMode !== undefined) {
+      updateFields.availabilityMode = savedEntry.availabilityMode;
+    }
+    if (normalizedDays !== undefined) {
+      updateFields.availabilityDays = savedEntry.availabilityDays;
+    }
 
     const [affectedCount] = await FastFood.update(updateFields, { where: { vendor: userId } });
 
-    // Sync cart items for affected fastfood items so live carts reflect the new per-mode fees
-    if (Cart && affectedCount > 0) {
+    // Sync cart items for affected fastfood items when fees change
+    if (Cart && affectedCount > 0 && (mto !== undefined || rto !== undefined)) {
       const systemDeliveryFee = await getSystemFastFoodRouteFee();
       const vendorItems = await FastFood.findAll({
         where: { vendor: userId },
@@ -2576,17 +2682,16 @@ const updateVendorFastFoodFees = async (req, res) => {
         cacheService.delPattern('fastfood:*')
       ]);
     } catch (_) { }
-    emitRealtimeUpdate('fastfood', { action: 'vendor_delivery_fee_updated', vendorId: userId });
+    emitRealtimeUpdate('fastfood', { action: 'vendor_store_settings_updated', vendorId: userId });
 
     res.json({
-      message: `Fast Food delivery fees updated for ${affectedCount} item(s).`,
+      message: `Fast Food store settings updated across ${affectedCount} item(s).`,
       affectedCount,
-      prepareOnOrderDeliveryFee: savedEntry.prepareOnOrderDeliveryFee,
-      readyToOrderDeliveryFee: savedEntry.readyToOrderDeliveryFee,
+      ...savedEntry
     });
   } catch (err) {
     console.error('[updateVendorFastFoodFees]', err);
-    res.status(500).json({ message: 'Server error updating vendor fast food fees.', error: err.message });
+    res.status(500).json({ message: 'Server error updating vendor fast food settings.', error: err.message });
   }
 };
 

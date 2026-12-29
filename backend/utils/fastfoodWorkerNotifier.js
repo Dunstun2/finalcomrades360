@@ -203,11 +203,86 @@ async function notifyOrderPacked(orderItem, worker) {
 const VENDOR_FASTFOOD_FEES_CONFIG_KEY = 'vendor_fastfood_fees';
 const FASTFOOD_DELIVERY_INCREMENT_RATE = 0.55;
 
+const DEFAULT_FASTFOOD_SCHEDULE = [
+    { day: 'Monday', available: true, from: '08:00', to: '22:00' },
+    { day: 'Tuesday', available: true, from: '08:00', to: '22:00' },
+    { day: 'Wednesday', available: true, from: '08:00', to: '22:00' },
+    { day: 'Thursday', available: true, from: '08:00', to: '22:00' },
+    { day: 'Friday', available: true, from: '08:00', to: '22:00' },
+    { day: 'Saturday', available: true, from: '08:00', to: '22:00' },
+    { day: 'Sunday', available: true, from: '08:00', to: '22:00' },
+    { day: 'All Days', available: true, from: '08:00', to: '22:00' }
+];
+
 const normalizeOptionalFee = (rawValue) => {
     if (rawValue === undefined || rawValue === null || rawValue === '') return null;
     const parsed = Number(rawValue);
     if (!Number.isFinite(parsed) || parsed < 0) return null;
     return Number(parsed.toFixed(2));
+};
+
+const normalizeDeliveryTimeMinutes = (rawValue) => {
+    if (rawValue === undefined || rawValue === null || rawValue === '') return null;
+    const parsed = parseInt(rawValue, 10);
+    if (!Number.isFinite(parsed) || parsed < 1) return null;
+    return parsed;
+};
+
+const normalizeZonesList = (rawValue) => {
+    if (rawValue === undefined) return undefined;
+    if (rawValue === null || rawValue === '') return [];
+    let list = rawValue;
+    if (typeof rawValue === 'string') {
+        try {
+            const parsed = JSON.parse(rawValue);
+            list = Array.isArray(parsed) ? parsed : rawValue.split(/[,\n]/);
+        } catch (_) {
+            list = rawValue.split(/[,\n]/);
+        }
+    }
+    if (!Array.isArray(list)) return [];
+    const seen = new Set();
+    const out = [];
+    for (const item of list) {
+        const clean = String(item || '').trim();
+        if (!clean || seen.has(clean.toLowerCase())) continue;
+        seen.add(clean.toLowerCase());
+        out.push(clean);
+    }
+    return out;
+};
+
+const normalizeAvailabilityMode = (rawValue) => {
+    if (rawValue === undefined || rawValue === null || rawValue === '') return undefined;
+    const upper = String(rawValue).toUpperCase().trim();
+    if (['AUTO', 'OPEN', 'CLOSED'].includes(upper)) return upper;
+    return undefined;
+};
+
+const normalizeAvailabilityDays = (rawValue) => {
+    if (rawValue === undefined) return undefined;
+    if (!rawValue) return DEFAULT_FASTFOOD_SCHEDULE.map((d) => ({ ...d }));
+    let list = rawValue;
+    if (typeof rawValue === 'string') {
+        try {
+            list = JSON.parse(rawValue);
+        } catch (_) {
+            return undefined;
+        }
+    }
+    if (!Array.isArray(list) || list.length === 0) return undefined;
+    const validDays = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday', 'All Days'];
+    const byDay = new Map();
+    for (const entry of list) {
+        if (!entry || !entry.day) continue;
+        byDay.set(String(entry.day), {
+            day: String(entry.day),
+            available: entry.available !== false,
+            from: String(entry.from || '08:00').slice(0, 5),
+            to: String(entry.to || '22:00').slice(0, 5)
+        });
+    }
+    return validDays.map((day) => byDay.get(day) || { day, available: true, from: '08:00', to: '22:00' });
 };
 
 const parseVendorFastFoodFeesMap = (rawValue) => {
@@ -237,7 +312,17 @@ async function getVendorFastFoodFeesMap(transaction = null) {
     }
 }
 
-async function saveVendorFastFoodFeesEntry(vendorId, { prepareOnOrderDeliveryFee, readyToOrderDeliveryFee }, transaction = null) {
+async function saveVendorFastFoodFeesEntry(vendorId, payload = {}, transaction = null) {
+    const {
+        prepareOnOrderDeliveryFee,
+        readyToOrderDeliveryFee,
+        deliveryTimeEstimateMinutes,
+        pickupAvailable,
+        pickupLocation,
+        deliveryCoverageZones,
+        availabilityMode,
+        availabilityDays
+    } = payload || {};
     const { PlatformConfig } = require('../database/models.registry');
     const key = String(vendorId);
     const existingCfg = await PlatformConfig.findOne({
@@ -246,9 +331,35 @@ async function saveVendorFastFoodFeesEntry(vendorId, { prepareOnOrderDeliveryFee
     });
     const map = parseVendorFastFoodFeesMap(existingCfg?.value);
     const current = map[key] || {};
+
+    const normalizedZones = deliveryCoverageZones !== undefined
+        ? normalizeZonesList(deliveryCoverageZones)
+        : normalizeZonesList(current.deliveryCoverageZones);
+    const normalizedMode = availabilityMode !== undefined
+        ? (normalizeAvailabilityMode(availabilityMode) || current.availabilityMode || 'AUTO')
+        : (current.availabilityMode || 'AUTO');
+    const normalizedDays = availabilityDays !== undefined
+        ? (normalizeAvailabilityDays(availabilityDays) || DEFAULT_FASTFOOD_SCHEDULE.map((d) => ({ ...d })))
+        : (Array.isArray(current.availabilityDays) && current.availabilityDays.length > 0 ? current.availabilityDays : DEFAULT_FASTFOOD_SCHEDULE.map((d) => ({ ...d })));
+    const normalizedMinutes = deliveryTimeEstimateMinutes !== undefined
+        ? (normalizeDeliveryTimeMinutes(deliveryTimeEstimateMinutes) ?? 30)
+        : (normalizeDeliveryTimeMinutes(current.deliveryTimeEstimateMinutes) ?? 30);
+    const normalizedPickup = pickupAvailable !== undefined
+        ? Boolean(pickupAvailable)
+        : Boolean(current.pickupAvailable);
+    const normalizedPickupLocation = pickupLocation !== undefined
+        ? (pickupLocation ? String(pickupLocation).trim() : null)
+        : (current.pickupLocation || null);
+
     const nextEntry = {
         prepareOnOrderDeliveryFee: prepareOnOrderDeliveryFee !== undefined ? normalizeOptionalFee(prepareOnOrderDeliveryFee) : normalizeOptionalFee(current.prepareOnOrderDeliveryFee),
         readyToOrderDeliveryFee: readyToOrderDeliveryFee !== undefined ? normalizeOptionalFee(readyToOrderDeliveryFee) : normalizeOptionalFee(current.readyToOrderDeliveryFee),
+        deliveryTimeEstimateMinutes: normalizedMinutes,
+        pickupAvailable: normalizedPickup,
+        pickupLocation: normalizedPickup ? normalizedPickupLocation : null,
+        deliveryCoverageZones: normalizedZones || [],
+        availabilityMode: normalizedMode,
+        availabilityDays: normalizedDays,
         updatedAt: new Date().toISOString()
     };
     map[key] = nextEntry;
@@ -259,7 +370,7 @@ async function saveVendorFastFoodFeesEntry(vendorId, { prepareOnOrderDeliveryFee
         await PlatformConfig.create({
             key: VENDOR_FASTFOOD_FEES_CONFIG_KEY,
             value: serialized,
-            description: 'Per-seller fast food delivery fees (prepareOnOrderDeliveryFee & readyToOrderDeliveryFee)'
+            description: 'Per-seller fast food delivery fees & store settings'
         }, transaction ? { transaction } : {});
     }
     return nextEntry;
@@ -301,6 +412,29 @@ function applyVendorFastFoodFeesToItem(plainItem, vendorFeesMap = {}) {
         }
         if (rtoFee !== null && plainItem.vendorDetail.readyToOrderDeliveryFee == null) {
             plainItem.vendorDetail.readyToOrderDeliveryFee = rtoFee;
+        }
+    }
+    if (entry) {
+        if ((plainItem.deliveryTimeEstimateMinutes == null || Number(plainItem.deliveryTimeEstimateMinutes) <= 0) && entry.deliveryTimeEstimateMinutes) {
+            plainItem.deliveryTimeEstimateMinutes = entry.deliveryTimeEstimateMinutes;
+        }
+        if (plainItem.pickupAvailable === undefined && entry.pickupAvailable !== undefined) {
+            plainItem.pickupAvailable = Boolean(entry.pickupAvailable);
+        }
+        if (!plainItem.pickupLocation && entry.pickupLocation) {
+            plainItem.pickupLocation = entry.pickupLocation;
+        }
+        if ((!Array.isArray(plainItem.deliveryCoverageZones) || plainItem.deliveryCoverageZones.length === 0) && Array.isArray(entry.deliveryCoverageZones) && entry.deliveryCoverageZones.length > 0) {
+            plainItem.deliveryCoverageZones = entry.deliveryCoverageZones;
+        }
+        if ((!Array.isArray(plainItem.deliveryAreaLimits) || plainItem.deliveryAreaLimits.length === 0) && Array.isArray(entry.deliveryCoverageZones) && entry.deliveryCoverageZones.length > 0) {
+            plainItem.deliveryAreaLimits = entry.deliveryCoverageZones;
+        }
+        if (!plainItem.availabilityMode && entry.availabilityMode) {
+            plainItem.availabilityMode = entry.availabilityMode;
+        }
+        if ((!Array.isArray(plainItem.availabilityDays) || plainItem.availabilityDays.length === 0) && Array.isArray(entry.availabilityDays) && entry.availabilityDays.length > 0) {
+            plainItem.availabilityDays = entry.availabilityDays;
         }
     }
     return plainItem;
@@ -397,7 +531,12 @@ module.exports = {
     notifyOrderPacked,
     VENDOR_FASTFOOD_FEES_CONFIG_KEY,
     FASTFOOD_DELIVERY_INCREMENT_RATE,
+    DEFAULT_FASTFOOD_SCHEDULE,
     normalizeOptionalFee,
+    normalizeDeliveryTimeMinutes,
+    normalizeZonesList,
+    normalizeAvailabilityMode,
+    normalizeAvailabilityDays,
     getVendorFastFoodFeesMap,
     saveVendorFastFoodFeesEntry,
     getSystemFastFoodRouteFee,

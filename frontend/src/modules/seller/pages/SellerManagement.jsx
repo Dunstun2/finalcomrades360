@@ -307,6 +307,19 @@ export default function SellerManagement() {
 
 // ─── Seller Profile Modal ────────────────────────────────────────────────────
 
+const DEFAULT_FASTFOOD_SCHEDULE = [
+    { day: 'Monday', available: true, from: '08:00', to: '22:00' },
+    { day: 'Tuesday', available: true, from: '08:00', to: '22:00' },
+    { day: 'Wednesday', available: true, from: '08:00', to: '22:00' },
+    { day: 'Thursday', available: true, from: '08:00', to: '22:00' },
+    { day: 'Friday', available: true, from: '08:00', to: '22:00' },
+    { day: 'Saturday', available: true, from: '08:00', to: '22:00' },
+    { day: 'Sunday', available: true, from: '08:00', to: '22:00' },
+    { day: 'All Days', available: true, from: '08:00', to: '22:00' },
+];
+
+const SCHEDULE_DAY_NAMES = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+
 function SellerProfileModal({ seller, onClose, onUpdated }) {
     const [activeTab, setActiveTab] = useState('info');
     const [saving, setSaving] = useState(false);
@@ -336,10 +349,20 @@ function SellerProfileModal({ seller, onClose, onUpdated }) {
         offersServices: seller.offersServices || false,
     });
 
-    // Delivery fees — per preparation mode for fast food
+    // Delivery fees & FastFood store settings — managed per seller for Fast Food
     const [feeForm, setFeeForm] = useState({
         madeToOrder: seller.prepareOnOrderDeliveryFee != null ? String(seller.prepareOnOrderDeliveryFee) : '',
         readyToOrder: seller.readyToOrderDeliveryFee != null ? String(seller.readyToOrderDeliveryFee) : '',
+        deliveryTimeEstimateMinutes: seller.deliveryTimeEstimateMinutes != null ? String(seller.deliveryTimeEstimateMinutes) : '30',
+        pickupAvailable: Boolean(seller.pickupAvailable),
+        pickupLocation: seller.pickupLocation || '',
+        deliveryCoverageZonesText: Array.isArray(seller.deliveryCoverageZones)
+            ? seller.deliveryCoverageZones.join('\n')
+            : (typeof seller.deliveryCoverageZones === 'string' ? seller.deliveryCoverageZones : ''),
+        availabilityMode: seller.availabilityMode || 'AUTO',
+        availabilityDays: Array.isArray(seller.availabilityDays) && seller.availabilityDays.length > 0
+            ? seller.availabilityDays
+            : DEFAULT_FASTFOOD_SCHEDULE.map(d => ({ ...d })),
     });
     const [savingFee, setSavingFee] = useState(false);
 
@@ -392,6 +415,7 @@ function SellerProfileModal({ seller, onClose, onUpdated }) {
     const handleSavePrefs = async () => {
         try {
             setSaving(true);
+            const wasFastFoodEnabled = Boolean(seller.sellsFastFood);
             const payload = {
                 sellsFastFood: prefsForm.sellsFastFood,
                 sellsProducts: prefsForm.sellsProducts,
@@ -400,8 +424,36 @@ function SellerProfileModal({ seller, onClose, onUpdated }) {
             await adminApi.updateUser(seller.id, payload);
             toast.success('Selling preferences updated.');
             onUpdated(payload);
+            if (!wasFastFoodEnabled && payload.sellsFastFood) {
+                setActiveTab('fee');
+            }
         } catch (err) {
             toast.error(err.response?.data?.message || 'Failed to update preferences.');
+        } finally {
+            setSaving(false);
+        }
+    };
+
+    const handleToggleFastFood = async (enabled) => {
+        setPrefsForm(p => ({ ...p, sellsFastFood: enabled }));
+        if (!enabled) {
+            if (activeTab === 'fee') setActiveTab('prefs');
+            return;
+        }
+        try {
+            setSaving(true);
+            const payload = {
+                sellsFastFood: true,
+                sellsProducts: prefsForm.sellsProducts,
+                offersServices: prefsForm.offersServices,
+            };
+            await adminApi.updateUser(seller.id, payload);
+            onUpdated(payload);
+            setActiveTab('fee');
+            toast.success('Fast Food enabled — configure Fast Food settings below.');
+        } catch (err) {
+            setPrefsForm(p => ({ ...p, sellsFastFood: false }));
+            toast.error(err.response?.data?.message || 'Failed to enable Fast Food.');
         } finally {
             setSaving(false);
         }
@@ -419,16 +471,45 @@ function SellerProfileModal({ seller, onClose, onUpdated }) {
         const rto = parseFee(feeForm.readyToOrder);
         if (mto === 'invalid') { toast.error('Made to Order fee must be a valid non-negative number or blank.'); return; }
         if (rto === 'invalid') { toast.error('Ready to Order fee must be a valid non-negative number or blank.'); return; }
+
+        const deliveryMinutes = parseInt(feeForm.deliveryTimeEstimateMinutes, 10);
+        if (Number.isNaN(deliveryMinutes) || deliveryMinutes < 1) {
+            toast.error('Delivery time estimate must be at least 1 minute.');
+            return;
+        }
+
+        if (feeForm.availabilityMode === 'AUTO') {
+            const hasOpenDay = (feeForm.availabilityDays || []).some(d => d.day !== 'All Days' && d.available);
+            if (!hasOpenDay) {
+                toast.error('Enable at least one operating day in the schedule (or switch to Force Open / Force Closed).');
+                return;
+            }
+        }
+
+        const coverageZones = String(feeForm.deliveryCoverageZonesText || '')
+            .split(/[,\n]/)
+            .map(z => z.trim())
+            .filter(Boolean);
+
+        const payload = {
+            prepareOnOrderDeliveryFee: mto,
+            readyToOrderDeliveryFee: rto,
+            deliveryTimeEstimateMinutes: deliveryMinutes,
+            pickupAvailable: Boolean(feeForm.pickupAvailable),
+            pickupLocation: feeForm.pickupAvailable ? (feeForm.pickupLocation || '').trim() || null : null,
+            deliveryCoverageZones: coverageZones,
+            availabilityMode: feeForm.availabilityMode || 'AUTO',
+            availabilityDays: feeForm.availabilityDays || DEFAULT_FASTFOOD_SCHEDULE,
+        };
+
         try {
             setSavingFee(true);
-            await adminApi.updateVendorFastFoodFees(seller.id, {
-                prepareOnOrderDeliveryFee: mto,
-                readyToOrderDeliveryFee: rto,
-            });
-            toast.success('Fast Food delivery fees updated.');
-            onUpdated({ prepareOnOrderDeliveryFee: mto, readyToOrderDeliveryFee: rto });
+            const res = await adminApi.updateVendorFastFoodFees(seller.id, payload);
+            const affected = res.data?.affectedCount ?? 0;
+            toast.success(`Fast Food settings saved & synced to ${affected} item(s).`);
+            onUpdated(payload);
         } catch (err) {
-            toast.error(err.response?.data?.message || 'Failed to update delivery fees.');
+            toast.error(err.response?.data?.message || 'Failed to update Fast Food settings.');
         } finally {
             setSavingFee(false);
         }
@@ -439,8 +520,14 @@ function SellerProfileModal({ seller, onClose, onUpdated }) {
         { id: 'location', label: 'Business Location' },
         { id: 'names', label: 'Business Names' },
         { id: 'prefs', label: 'What They Sell' },
-        { id: 'fee', label: 'Delivery Fee' },
+        ...(prefsForm.sellsFastFood ? [{ id: 'fee', label: 'Fast Food Settings' }] : []),
     ];
+
+    useEffect(() => {
+        if (activeTab === 'fee' && !prefsForm.sellsFastFood) {
+            setActiveTab('prefs');
+        }
+    }, [activeTab, prefsForm.sellsFastFood]);
 
     // Derive a display name from businessNames
     const displayBizName = [
@@ -540,30 +627,45 @@ function SellerProfileModal({ seller, onClose, onUpdated }) {
                                 </Grid>
                             </Section>
 
-                            {/* Fast food delivery fee summary */}
-                            <Section title="Fast Food Delivery Fees">
-                                <Grid>
-                                    <InfoRow
-                                        label="Made to Order"
-                                        value={
-                                            seller.prepareOnOrderDeliveryFee != null
-                                                ? Number(seller.prepareOnOrderDeliveryFee) === 0 ? 'Free' : `KES ${Number(seller.prepareOnOrderDeliveryFee).toLocaleString()}`
-                                                : 'Not set (platform default)'
-                                        }
-                                    />
-                                    <InfoRow
-                                        label="Ready to Order"
-                                        value={
-                                            seller.readyToOrderDeliveryFee != null
-                                                ? Number(seller.readyToOrderDeliveryFee) === 0 ? 'Free' : `KES ${Number(seller.readyToOrderDeliveryFee).toLocaleString()}`
-                                                : 'Not set (platform default)'
-                                        }
-                                    />
-                                </Grid>
-                                {!seller.sellsFastFood && (
-                                    <p className="text-xs text-gray-400 italic mt-1">Fast Food not enabled for this seller.</p>
-                                )}
-                            </Section>
+                            {/* Fast food store settings summary — only shown for Fast Food sellers */}
+                            {seller.sellsFastFood && (
+                                <Section title="Fast Food Settings">
+                                    <Grid>
+                                        <InfoRow
+                                            label="Made to Order Fee"
+                                            value={
+                                                seller.prepareOnOrderDeliveryFee != null
+                                                    ? Number(seller.prepareOnOrderDeliveryFee) === 0 ? 'Free' : `KES ${Number(seller.prepareOnOrderDeliveryFee).toLocaleString()}`
+                                                    : 'Not set (platform default)'
+                                            }
+                                        />
+                                        <InfoRow
+                                            label="Ready to Order Fee"
+                                            value={
+                                                seller.readyToOrderDeliveryFee != null
+                                                    ? Number(seller.readyToOrderDeliveryFee) === 0 ? 'Free' : `KES ${Number(seller.readyToOrderDeliveryFee).toLocaleString()}`
+                                                    : 'Not set (platform default)'
+                                            }
+                                        />
+                                        <InfoRow
+                                            label="Est. Delivery Time"
+                                            value={`${seller.deliveryTimeEstimateMinutes ?? 30} mins`}
+                                        />
+                                        <InfoRow
+                                            label="Self-Pickup"
+                                            value={seller.pickupAvailable ? (seller.pickupLocation ? `Yes (${seller.pickupLocation})` : 'Available') : 'Delivery Only'}
+                                        />
+                                        <InfoRow
+                                            label="Coverage Zones"
+                                            value={Array.isArray(seller.deliveryCoverageZones) && seller.deliveryCoverageZones.length > 0 ? seller.deliveryCoverageZones.join(', ') : 'All Zones'}
+                                        />
+                                        <InfoRow
+                                            label="Kitchen Schedule"
+                                            value={seller.availabilityMode === 'OPEN' ? 'Force Open' : seller.availabilityMode === 'CLOSED' ? 'Force Closed' : 'Scheduled Hours'}
+                                        />
+                                    </Grid>
+                                </Section>
+                            )}
                         </div>
                     )}
 
@@ -692,11 +794,11 @@ function SellerProfileModal({ seller, onClose, onUpdated }) {
 
                             <PreferenceToggle
                                 checked={prefsForm.sellsFastFood}
-                                onChange={v => setPrefsForm(p => ({ ...p, sellsFastFood: v }))}
+                                onChange={handleToggleFastFood}
                                 color="orange"
                                 icon="🍔"
                                 title="Fast Food & Meals"
-                                description="Enables My Meals, Add Meals, FastFood Orders, and FastFood Promotions."
+                                description="Enables My Meals, Add Meals, FastFood Orders, and FastFood Settings."
                                 businessName={namesForm.kitchen}
                                 businessNameLabel="Kitchen Name"
                             />
@@ -739,74 +841,203 @@ function SellerProfileModal({ seller, onClose, onUpdated }) {
 
                             {/* Fast Food — only if enabled */}
                             {prefsForm.sellsFastFood ? (
-                                <div className="space-y-4">
+                                <div className="space-y-5">
+                                    {/* 1. Delivery Fees */}
                                     <div>
                                         <h3 className="text-sm font-black text-gray-700 uppercase tracking-wide mb-1">🍔 Fast Food Delivery Fees</h3>
                                         <p className="text-xs text-gray-500">
-                                            Fast food items are served in two modes. Set a separate delivery fee for each. Leave blank to use the platform default.
+                                            Set per-mode delivery fees for this kitchen. Leave blank to use the platform default.
                                         </p>
                                     </div>
 
                                     <div className="bg-orange-50 border border-orange-200 rounded-xl p-4 space-y-4">
-                                        <div>
-                                            <label className="block text-sm font-bold text-gray-800 mb-1">
-                                                Made to Order <span className="text-xs font-normal text-gray-500 ml-1">— customer places order, kitchen prepares fresh</span>
-                                            </label>
-                                            <div className="flex items-center gap-2">
-                                                <span className="text-sm text-gray-500 font-semibold w-12">KES</span>
-                                                <input
-                                                    type="number"
-                                                    min="0"
-                                                    step="1"
-                                                    value={feeForm.madeToOrder}
-                                                    onChange={e => setFeeForm(p => ({ ...p, madeToOrder: e.target.value }))}
-                                                    placeholder="e.g. 50 — blank = default, 0 = free"
-                                                    className="flex-1 px-3 py-2 border border-orange-300 rounded-lg bg-white text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-orange-500"
-                                                />
+                                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                            <div>
+                                                <label className="block text-sm font-bold text-gray-800 mb-1">
+                                                    Made to Order <span className="text-xs font-normal text-gray-500">— cooked fresh</span>
+                                                </label>
+                                                <div className="flex items-center gap-2">
+                                                    <span className="text-xs text-gray-500 font-semibold w-10">KES</span>
+                                                    <input
+                                                        type="number"
+                                                        min="0"
+                                                        step="1"
+                                                        value={feeForm.madeToOrder}
+                                                        onChange={e => setFeeForm(p => ({ ...p, madeToOrder: e.target.value }))}
+                                                        placeholder="blank = default, 0 = free"
+                                                        className="flex-1 px-3 py-2 border border-orange-300 rounded-lg bg-white text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-orange-500"
+                                                    />
+                                                </div>
                                             </div>
-                                            {seller.prepareOnOrderDeliveryFee != null && (
-                                                <p className="text-xs text-gray-500 mt-1">
-                                                    Current: <span className="font-bold text-orange-700">{Number(seller.prepareOnOrderDeliveryFee) === 0 ? 'Free' : `KES ${Number(seller.prepareOnOrderDeliveryFee).toLocaleString()}`}</span>
-                                                </p>
-                                            )}
-                                        </div>
 
-                                        <div>
-                                            <label className="block text-sm font-bold text-gray-800 mb-1">
-                                                Ready to Order <span className="text-xs font-normal text-gray-500 ml-1">— item already prepared, available immediately</span>
-                                            </label>
-                                            <div className="flex items-center gap-2">
-                                                <span className="text-sm text-gray-500 font-semibold w-12">KES</span>
-                                                <input
-                                                    type="number"
-                                                    min="0"
-                                                    step="1"
-                                                    value={feeForm.readyToOrder}
-                                                    onChange={e => setFeeForm(p => ({ ...p, readyToOrder: e.target.value }))}
-                                                    placeholder="e.g. 30 — blank = default, 0 = free"
-                                                    className="flex-1 px-3 py-2 border border-orange-300 rounded-lg bg-white text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-orange-500"
-                                                />
+                                            <div>
+                                                <label className="block text-sm font-bold text-gray-800 mb-1">
+                                                    Ready to Order <span className="text-xs font-normal text-gray-500">— instant dispatch</span>
+                                                </label>
+                                                <div className="flex items-center gap-2">
+                                                    <span className="text-xs text-gray-500 font-semibold w-10">KES</span>
+                                                    <input
+                                                        type="number"
+                                                        min="0"
+                                                        step="1"
+                                                        value={feeForm.readyToOrder}
+                                                        onChange={e => setFeeForm(p => ({ ...p, readyToOrder: e.target.value }))}
+                                                        placeholder="blank = default, 0 = free"
+                                                        className="flex-1 px-3 py-2 border border-orange-300 rounded-lg bg-white text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-orange-500"
+                                                    />
+                                                </div>
                                             </div>
-                                            {seller.readyToOrderDeliveryFee != null && (
-                                                <p className="text-xs text-gray-500 mt-1">
-                                                    Current: <span className="font-bold text-orange-700">{Number(seller.readyToOrderDeliveryFee) === 0 ? 'Free' : `KES ${Number(seller.readyToOrderDeliveryFee).toLocaleString()}`}</span>
-                                                </p>
-                                            )}
                                         </div>
-
-                                        <p className="text-xs text-gray-500 border-t border-orange-200 pt-3">
-                                            Sellers cannot change these fees. Leave a field blank to fall back to the platform default for that mode.
-                                        </p>
                                     </div>
 
-                                    <div className="pt-1">
+                                    {/* 2. Delivery & Fulfillment Config */}
+                                    <div className="bg-blue-50/70 border border-blue-200 rounded-xl p-4 space-y-4">
+                                        <div>
+                                            <h3 className="text-sm font-black text-blue-900 uppercase tracking-wide">🚚 Delivery & Fulfillment Configuration</h3>
+                                            <p className="text-xs text-blue-700 mt-0.5">Applies automatically to all Fast Food items under this seller.</p>
+                                        </div>
+
+                                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                            <div>
+                                                <label className="block text-xs font-bold text-gray-800 uppercase mb-1">
+                                                    Delivery Time Estimate (mins) *
+                                                </label>
+                                                <input
+                                                    type="number"
+                                                    min="1"
+                                                    value={feeForm.deliveryTimeEstimateMinutes}
+                                                    onChange={e => setFeeForm(p => ({ ...p, deliveryTimeEstimateMinutes: e.target.value }))}
+                                                    placeholder="30"
+                                                    className="w-full px-3 py-2 border border-blue-300 rounded-lg bg-white text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-blue-500"
+                                                />
+                                                <p className="text-[11px] text-gray-500 mt-1">Time to deliver after preparation</p>
+                                            </div>
+
+                                            <div className="space-y-2">
+                                                <label className="flex items-center gap-2 text-sm font-bold text-gray-800 cursor-pointer pt-1">
+                                                    <input
+                                                        type="checkbox"
+                                                        checked={feeForm.pickupAvailable}
+                                                        onChange={e => setFeeForm(p => ({ ...p, pickupAvailable: e.target.checked }))}
+                                                        className="h-4 w-4 text-orange-600 rounded border-gray-300"
+                                                    />
+                                                    Pickup Option Available
+                                                </label>
+                                                {feeForm.pickupAvailable && (
+                                                    <input
+                                                        type="text"
+                                                        value={feeForm.pickupLocation}
+                                                        onChange={e => setFeeForm(p => ({ ...p, pickupLocation: e.target.value }))}
+                                                        placeholder="Pickup point (e.g. Main Kitchen Counter)"
+                                                        className="w-full px-3 py-2 border border-blue-300 rounded-lg bg-white text-xs focus:outline-none focus:ring-2 focus:ring-blue-500"
+                                                    />
+                                                )}
+                                            </div>
+                                        </div>
+
+                                        <div>
+                                            <label className="block text-xs font-bold text-gray-800 uppercase mb-1">
+                                                Delivery Boundary / Coverage Zones
+                                            </label>
+                                            <textarea
+                                                rows={3}
+                                                value={feeForm.deliveryCoverageZonesText}
+                                                onChange={e => setFeeForm(p => ({ ...p, deliveryCoverageZonesText: e.target.value }))}
+                                                placeholder="Enter zones separated by commas or new lines (e.g. KU, KM, Campus Gate)"
+                                                className="w-full px-3 py-2 border border-blue-300 rounded-lg bg-white text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                                            />
+                                            <p className="text-[11px] text-gray-500 mt-1">Separated by commas or new lines. Leave blank for no zone restriction.</p>
+                                        </div>
+                                    </div>
+
+                                    {/* 3. Operational Schedule */}
+                                    <div className="bg-amber-50/70 border border-amber-200 rounded-xl p-4 space-y-4">
+                                        <div className="flex flex-wrap items-center justify-between gap-2">
+                                            <div>
+                                                <h3 className="text-sm font-black text-amber-950 uppercase tracking-wide">🍴 Operational Schedule</h3>
+                                                <p className="text-xs text-amber-800">Shop's daily operating hours & live availability override</p>
+                                            </div>
+
+                                            <div className="flex bg-white p-1 rounded-lg border border-amber-200">
+                                                {[
+                                                    { value: 'AUTO', label: 'Schedule', color: 'bg-blue-50 text-blue-700 border-blue-200' },
+                                                    { value: 'OPEN', label: 'Force Open', color: 'bg-green-50 text-green-700 border-green-200' },
+                                                    { value: 'CLOSED', label: 'Force Closed', color: 'bg-red-50 text-red-700 border-red-200' },
+                                                ].map(opt => (
+                                                    <button
+                                                        key={opt.value}
+                                                        type="button"
+                                                        onClick={() => setFeeForm(p => ({ ...p, availabilityMode: opt.value }))}
+                                                        className={`px-3 py-1 rounded-md text-[10px] font-black uppercase tracking-wider transition-all ${feeForm.availabilityMode === opt.value ? `${opt.color} shadow-sm border` : 'text-gray-400 hover:text-gray-600'}`}
+                                                    >
+                                                        {opt.label}
+                                                    </button>
+                                                ))}
+                                            </div>
+                                        </div>
+
+                                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                            {[...SCHEDULE_DAY_NAMES, 'All Days'].map((day) => {
+                                                const daysList = feeForm.availabilityDays || DEFAULT_FASTFOOD_SCHEDULE;
+                                                const dayData = daysList.find(d => d.day === day) || { day, available: true, from: '08:00', to: '22:00' };
+                                                const updateSchedule = (updates) => {
+                                                    const next = DEFAULT_FASTFOOD_SCHEDULE.map(base => {
+                                                        const found = daysList.find(d => d.day === base.day) || base;
+                                                        if (day === 'All Days') {
+                                                            return { ...found, ...updates };
+                                                        }
+                                                        return base.day === day ? { ...found, ...updates } : { ...found };
+                                                    });
+                                                    setFeeForm(p => ({ ...p, availabilityDays: next }));
+                                                };
+                                                return (
+                                                    <div key={day} className={`flex items-center justify-between p-2.5 rounded-lg border ${day === 'All Days' ? 'bg-amber-100/60 border-amber-300' : dayData.available ? 'bg-white border-amber-200' : 'bg-gray-50 opacity-70 border-gray-200'}`}>
+                                                        <div className="flex items-center gap-2">
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => updateSchedule({ available: !dayData.available })}
+                                                                className={`relative inline-flex h-4 w-7 items-center rounded-full transition-colors ${dayData.available ? 'bg-green-500' : 'bg-gray-300'}`}
+                                                            >
+                                                                <span className={`inline-block h-2.5 w-2.5 transform rounded-full bg-white transition-transform ${dayData.available ? 'translate-x-4' : 'translate-x-0.5'}`} />
+                                                            </button>
+                                                            <span className="text-xs font-bold text-gray-800">{day}</span>
+                                                        </div>
+                                                        {dayData.available ? (
+                                                            <div className="flex items-center gap-1">
+                                                                <input
+                                                                    type="time"
+                                                                    value={dayData.from || '08:00'}
+                                                                    onChange={e => updateSchedule({ from: e.target.value })}
+                                                                    className="text-xs px-1.5 py-1 border rounded bg-white"
+                                                                />
+                                                                <span className="text-[10px] text-gray-400">to</span>
+                                                                <input
+                                                                    type="time"
+                                                                    value={dayData.to || '22:00'}
+                                                                    onChange={e => updateSchedule({ to: e.target.value })}
+                                                                    className="text-xs px-1.5 py-1 border rounded bg-white"
+                                                                />
+                                                            </div>
+                                                        ) : (
+                                                            <span className="text-[10px] text-gray-400 italic">Closed</span>
+                                                        )}
+                                                    </div>
+                                                );
+                                            })}
+                                        </div>
+                                    </div>
+
+                                    <div className="pt-1 flex items-center justify-between gap-3">
+                                        <p className="text-xs text-gray-500">
+                                            Changes immediately update all Fast Food items owned by this seller.
+                                        </p>
                                         <button
                                             type="button"
                                             onClick={handleSaveFee}
                                             disabled={savingFee}
-                                            className="px-6 py-2.5 bg-orange-600 text-white font-bold rounded-xl hover:bg-orange-700 disabled:opacity-50 transition-colors text-sm"
+                                            className="px-6 py-2.5 bg-orange-600 text-white font-bold rounded-xl hover:bg-orange-700 disabled:opacity-50 transition-colors text-sm shrink-0"
                                         >
-                                            {savingFee ? 'Saving…' : 'Save Fast Food Fees'}
+                                            {savingFee ? 'Saving…' : 'Save Fast Food Settings'}
                                         </button>
                                     </div>
                                 </div>

@@ -868,6 +868,7 @@ exports.placeDirectOrder = async (req, res) => {
                 name: pi.name,
                 quantity: pi.quantity,
                 price: pi.unitPrice,
+                basePrice: Number(pi.basePrice || pi.unitPrice || 0),
                 total: pi.subtotal,
                 commissionAmount: pi.commissionAmount,
                 sellerId: pi.sellerId,

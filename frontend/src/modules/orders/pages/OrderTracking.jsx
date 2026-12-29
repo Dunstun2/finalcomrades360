@@ -436,11 +436,6 @@ export default function OrderTracking() {
                                   }).filter(Boolean).join(', ')}
                                 </p>
                               )}
-                              {ensureArray(item.FastFood.allergens).length > 0 && (
-                                <p className="text-[10px] text-red-500 font-medium">
-                                  Allergens: {ensureArray(item.FastFood.allergens).join(', ')}
-                                </p>
-                              )}
                             </div>
                           )}
                         </div>
