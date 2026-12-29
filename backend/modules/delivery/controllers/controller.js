@@ -12,8 +12,8 @@ const {
   notifyCustomerOutForDelivery,
   notifyCustomerOrderCollected
 } = require('../../../utils/notificationHelpers');
-const { creditPending, moveToSuccess, revertPending } = require('../../../utils/walletHelpers');
-const { SELLER_PAID_ROUTE_TYPES, calculateSellerMerchandisePayout, settleDeliveryChargeForTask, upsertDeliveryChargeForTask } = require('../../../utils/deliveryChargeHelpers');
+const { creditPending, revertPending, clearOrderRoleEarnings } = require('../../../utils/walletHelpers');
+const { SELLER_PAID_ROUTE_TYPES } = require('../../../utils/deliveryChargeHelpers');
 const { creditAgentForTask } = require('../../../services/earningsService');
 const { appendOrderTrackingUpdate } = require('../../../utils/trackingUpdates');
 const autoDispatchService = require('../../../services/autoDispatchService');
@@ -1548,27 +1548,10 @@ const updateTaskStatus = async (req, res) => {
         } else {
           orderStatus = 'delivered';
 
-          // MOVES SELLER & MARKETER TO SUCCESS
+          // MOVES SELLER, SERVICE PROVIDER & MARKETER TO SUCCESS
           const t = await sequelize.transaction();
           try {
-            const { Commission } = require('../../../database/models.registry');
-
-            // 1. Seller move to success
-            const sellerId = task.order.sellerId;
-            if (sellerId) {
-              // Get item total (order.total - deliveryFee)
-              const sellerAmount = calculateSellerMerchandisePayout(task.order, task.order.OrderItems);
-              await moveToSuccess(sellerId, sellerAmount, task.order.orderNumber, 'Sale Earning', task.orderId, t, 'seller');
-            }
-
-            // 2. Marketers move to success
-            let totalCommission = 0;
-            const commissions = await Commission.findAll({ where: { orderId: task.orderId }, transaction: t });
-            for (const comm of commissions) {
-              totalCommission += parseFloat(comm.commissionAmount);
-              await moveToSuccess(comm.marketerId, comm.commissionAmount, task.order.orderNumber, 'Commission Earning', task.orderId, t, 'marketer');
-              await comm.update({ status: 'success' }, { transaction: t });
-            }
+            const { totalCommission = 0 } = await clearOrderRoleEarnings(task.order, t);
 
             // 3. Platform Item Sales Profit (Markup)
             const { PlatformWallet, PlatformTransaction, OrderItem, Product, FastFood, Service } = require('../../../database/models.registry');
@@ -1595,18 +1578,21 @@ const updateTaskStatus = async (req, res) => {
             if (platformProfit > 0) {
               const [wallet] = await PlatformWallet.findOrCreate({ 
                 where: { id: 1 }, 
-                defaults: { balance: 0 }, 
+                defaults: { balance: 0, totalEarned: 0, totalWithdrawn: 0 }, 
                 transaction: t 
               });
               
-              await wallet.update({
-                balance: sequelize.literal(`balance + ${platformProfit}`)
-              }, { transaction: t });
+              await wallet.increment(
+                { balance: platformProfit, totalEarned: platformProfit },
+                { transaction: t }
+              );
 
               await PlatformTransaction.create({
+                walletId: wallet.id,
                 amount: platformProfit,
                 type: 'credit',
-                status: 'completed',
+                sourceType: 'item_sale',
+                referenceId: String(task.orderId),
                 description: `Markup Profit from Order #${task.order.orderNumber}`,
                 metadata: JSON.stringify({ orderId: task.orderId, markup: orderMarkup, commission: totalCommission })
               }, { transaction: t });

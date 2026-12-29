@@ -47,6 +47,7 @@ router.delete('/permanent/:id', protect, permanentlyDeleteFastFood);
 const {
     createReview,
     getPublicReviews,
+    getVendorReviews,
     getAllReviews,
     updateReviewStatus,
     deleteReview
@@ -55,13 +56,16 @@ const {
 // Public: Get reviews for item
 router.get('/reviews/item/:fastFoodId', getPublicReviews);
 
+// Vendor: Get reviews for vendor's fastfood items
+router.get('/reviews/vendor/:vendorId', protect, getVendorReviews);
+
 // Protected: Submit review
 router.post('/reviews', protect, createReview);
 
 // Admin: Manage Reviews
-router.get('/reviews/admin/all', protect, authorize('admin', 'superadmin'), getAllReviews);
-router.put('/reviews/admin/:id', protect, authorize('admin', 'superadmin'), updateReviewStatus);
-router.delete('/reviews/admin/:id', protect, authorize('admin', 'superadmin'), deleteReview);
+router.get('/reviews/admin/all', protect, authorize('admin', 'superadmin', 'super_admin'), getAllReviews);
+router.put('/reviews/admin/:id', protect, authorize('admin', 'superadmin', 'super_admin'), updateReviewStatus);
+router.delete('/reviews/admin/:id', protect, authorize('admin', 'superadmin', 'super_admin'), deleteReview);
 
 
 // --- PLATFORM CONFIG (HERO SETTINGS) ---

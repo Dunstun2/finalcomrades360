@@ -124,8 +124,15 @@ const FastFoodDetails = () => {
   const { toggleWishlist, isInWishlist } = useWishlist();
   const { toast } = useToast();
 
-  // Extract preparationChoice from navigation state (passed from section click)
-  const preparationChoice = location.state?.preparationChoice || null;
+  // Interactive prep choice: initializes from navigation state when present, otherwise resolves on item load
+  const initialPrepChoice = location.state?.preparationChoice || null;
+  const [selectedPrepChoice, setSelectedPrepChoice] = useState(initialPrepChoice);
+  const preparationChoice = selectedPrepChoice;
+
+  // Customer review submission state
+  const [reviewRating, setReviewRating] = useState(5);
+  const [reviewComment, setReviewComment] = useState('');
+  const [submittingReview, setSubmittingReview] = useState(false);
 
   const [item, setItem] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -293,6 +300,20 @@ const FastFoodDetails = () => {
       if (fetchResponse.success) {
         const payload = fetchResponse.data;
         setItem(payload);
+        const rawPrep = String(payload?.preparationType || '').toLowerCase().trim();
+        const isBothCapable =
+          rawPrep === 'both' ||
+          rawPrep === 'flexible' ||
+          (rawPrep !== 'ready' && rawPrep !== 'ready_to_order' && rawPrep !== 'ready_food' && Number(payload?.readyQuantity || 0) > 0);
+        if (!initialPrepChoice) {
+          if (rawPrep === 'ready' || rawPrep === 'ready_to_order' || rawPrep === 'ready_food') {
+            setSelectedPrepChoice('ready');
+          } else if (isBothCapable) {
+            setSelectedPrepChoice(Number(payload?.readyQuantity || 0) > 0 ? 'ready' : 'made_to_order');
+          } else {
+            setSelectedPrepChoice('made_to_order');
+          }
+        }
         // Important: Update active image for the new item
         setActiveImage(payload.mainImage || (Array.isArray(payload.galleryImages) ? payload.galleryImages[0] : null));
       } else {
@@ -656,6 +677,32 @@ const FastFoodDetails = () => {
         relatedItemName: relatedItem.name
       });
 
+      const relAvail = fastFoodService.getAvailabilityStatus(relatedItem);
+      if (!relAvail?.isAvailable) {
+        toast({
+          title: 'Kitchen Closed',
+          description: relAvail?.reason || 'This kitchen is currently closed.',
+          variant: 'destructive'
+        });
+        return;
+      }
+
+      if (batchSystemEnabled && !selectedBatchId) {
+        toast({
+          title: 'Select Dish Options',
+          description: 'Please open this dish to pick a delivery batch first.',
+          variant: 'destructive'
+        });
+        navigate(`/fastfood/${relatedItem.id}`, { state: { from: `/fastfood/${item?.id || ''}` } });
+        return;
+      }
+
+      const relVariants = Array.isArray(recursiveParse(relatedItem.sizeVariants)) ? recursiveParse(relatedItem.sizeVariants) : [];
+      if (relVariants.length > 0) {
+        navigate(`/fastfood/${relatedItem.id}`, { state: { from: `/fastfood/${item?.id || ''}` } });
+        return;
+      }
+
       // Log conversion attempt for related item
       api.post('/analytics/log-action', {
         itemId: relatedItem.id,
@@ -665,9 +712,16 @@ const FastFoodDetails = () => {
         userId: user?.id
       }).catch(err => console.warn('Related item conversion tracking failed:', err.message));
 
+      const relRawPrep = String(relatedItem.preparationType || '').toLowerCase().trim();
+      const relPrepChoice = ['ready', 'ready_to_order', 'ready_food'].includes(relRawPrep)
+        ? 'ready'
+        : (['both', 'flexible'].includes(relRawPrep) && Number(relatedItem.readyQuantity || 0) > 0 ? 'ready' : 'made_to_order');
+
       await addToCart(relatedItem.id, 1, {
         type: 'fastfood',
-        product: relatedItem
+        product: relatedItem,
+        batchId: batchSystemEnabled ? selectedBatchId : null,
+        preparationChoice: relPrepChoice
       });
 
       pushDebugEvent('related-add-success', {
@@ -979,8 +1033,44 @@ const FastFoodDetails = () => {
     name: item.name || item.title,
     description: item.description,
     image: itemImage,
-    offers: item.price ? { '@type': 'Offer', price: String(item.price), priceCurrency: item.currency || 'KES' } : undefined,
-    provider: { '@type': 'Organization', name: item.vendorName || item.vendor || 'Comrades360' }
+    offers: pricing.finalPrice > 0 ? { '@type': 'Offer', price: String(pricing.finalPrice), priceCurrency: item.currency || 'KES' } : undefined,
+    provider: {
+      '@type': 'Organization',
+      name: item.vendorDetail?.businessNames?.kitchen || item.kitchenVendor || item.vendorDetail?.businessName || item.vendorDetail?.name || 'Comrades360'
+    }
+  };
+
+  const isDualPrepCapable = (() => {
+    const rawPrep = String(item?.preparationType || '').toLowerCase().trim();
+    if (rawPrep === 'both' || rawPrep === 'flexible') return true;
+    return rawPrep !== 'ready' && rawPrep !== 'ready_to_order' && rawPrep !== 'ready_food' && Number(item?.readyQuantity || 0) > 0;
+  })();
+
+  const handleReviewSubmit = async (e) => {
+    e.preventDefault();
+    if (!user) {
+      toast({ title: 'Login Required', description: 'Please log in to submit a review.', variant: 'destructive' });
+      return;
+    }
+    if (!reviewComment.trim()) {
+      toast({ title: 'Comment Required', description: 'Please write a brief review comment.', variant: 'destructive' });
+      return;
+    }
+    try {
+      setSubmittingReview(true);
+      await fastFoodService.addReview(item.id, { rating: reviewRating, comment: reviewComment.trim() });
+      setReviewComment('');
+      setReviewRating(5);
+      toast({ title: 'Review Submitted', description: 'Thank you! Your review will appear once approved.' });
+    } catch (err) {
+      toast({
+        title: 'Failed to Submit Review',
+        description: err.response?.data?.message || err.message || 'Could not submit review.',
+        variant: 'destructive'
+      });
+    } finally {
+      setSubmittingReview(false);
+    }
   };
 
   return (
@@ -1287,6 +1377,61 @@ const FastFoodDetails = () => {
 
               <p className="text-gray-700 leading-relaxed">{item.description || 'No description available.'}</p>
 
+              {/* Preparation Mode Switcher for 'Both' / Flexible Items */}
+              {isDualPrepCapable && (
+                <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-black uppercase tracking-wider text-gray-800">
+                      Choose Preparation Option
+                    </span>
+                    <span className="text-[11px] font-semibold text-gray-500">
+                      Sets fulfillment speed &amp; delivery fee
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedPrepChoice('ready')}
+                      className={`p-3 rounded-xl border-2 text-left transition-all ${preparationChoice === 'ready'
+                        ? 'bg-emerald-50 border-emerald-600 shadow-sm'
+                        : 'bg-white border-gray-200 hover:border-emerald-300'
+                        }`}
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="font-black text-xs text-emerald-800">⚡ Ready Now</span>
+                        {item.readyQuantity > 0 && (
+                          <span className="text-[10px] font-bold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full">
+                            {item.readyQuantity} left
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-gray-600 mt-1">
+                        Instant dispatch{item.readyToOrderDeliveryFee != null ? ` · Delivery KES ${Number(item.readyToOrderDeliveryFee).toLocaleString()}` : ''}
+                      </p>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setSelectedPrepChoice('made_to_order')}
+                      className={`p-3 rounded-xl border-2 text-left transition-all ${preparationChoice === 'made_to_order'
+                        ? 'bg-orange-50 border-orange-600 shadow-sm'
+                        : 'bg-white border-gray-200 hover:border-orange-300'
+                        }`}
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="font-black text-xs text-orange-800">👨‍🍳 Prepared on Order</span>
+                        <span className="text-[10px] font-bold text-orange-700 bg-orange-100 px-2 py-0.5 rounded-full">
+                          ~{toNumber(item.preparationTimeMinutes, 20)}m
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-gray-600 mt-1">
+                        Cooked fresh{item.prepareOnOrderDeliveryFee != null ? ` · Delivery KES ${Number(item.prepareOnOrderDeliveryFee).toLocaleString()}` : ''}
+                      </p>
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                 <div className="rounded-xl border border-gray-100 p-2.5 bg-gray-50/50">
                   <p className="text-[10px] uppercase font-bold text-gray-500">
@@ -1478,12 +1623,50 @@ const FastFoodDetails = () => {
         </div>
 
 
-        {/* Reviews section stays more centered and controlled */}
-        <div className="max-w-6xl mx-auto w-full">
+        {/* Reviews & Submit Review Section */}
+        <div className="max-w-6xl mx-auto w-full px-3 md:px-0 mt-8 space-y-6">
+          <h2 className="text-2xl md:text-3xl font-black text-center uppercase tracking-tight">Reviews &amp; Ratings</h2>
+
+          {user && (
+            <form onSubmit={handleReviewSubmit} className="bg-white rounded-3xl border border-orange-100 p-5 md:p-6 shadow-sm space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <h3 className="text-sm font-black uppercase tracking-wider text-gray-800">Leave a Review</h3>
+                <div className="flex items-center gap-1.5">
+                  {[1, 2, 3, 4, 5].map((star) => (
+                    <button
+                      key={star}
+                      type="button"
+                      onClick={() => setReviewRating(star)}
+                      className="p-1 transition-transform hover:scale-110"
+                      aria-label={`Rate ${star} stars`}
+                    >
+                      <Star className={`h-5 w-5 ${star <= reviewRating ? 'fill-amber-400 text-amber-400' : 'text-gray-300'}`} />
+                    </button>
+                  ))}
+                  <span className="ml-2 text-xs font-bold text-gray-600">{reviewRating}/5</span>
+                </div>
+              </div>
+              <textarea
+                rows={2}
+                value={reviewComment}
+                onChange={(e) => setReviewComment(e.target.value)}
+                placeholder="Share how the meal tasted and how fast delivery was..."
+                className="w-full px-4 py-2.5 text-sm border border-gray-200 rounded-2xl focus:outline-none focus:ring-2 focus:ring-orange-500"
+              />
+              <div className="flex justify-end">
+                <button
+                  type="submit"
+                  disabled={submittingReview}
+                  className="px-5 py-2 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-xs font-black uppercase tracking-wider disabled:opacity-50"
+                >
+                  {submittingReview ? 'Submitting...' : 'Submit Review'}
+                </button>
+              </div>
+            </form>
+          )}
 
           {reviews.length > 0 && (
-            <section className="px-3 md:px-0 mt-8">
-              <h2 className="text-2xl md:text-3xl font-black mb-8 text-center uppercase tracking-tight">Review and Rating</h2>
+            <section>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 {visibleReviews.map((review, index) => (
                   <div key={`${review.id || index}`} className="p-6 bg-white rounded-3xl border border-gray-100 shadow-sm hover:shadow-md transition-shadow">

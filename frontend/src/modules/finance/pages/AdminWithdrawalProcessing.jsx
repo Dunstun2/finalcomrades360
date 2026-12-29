@@ -3,11 +3,13 @@ import { Link, useSearchParams } from 'react-router-dom';
 import api from '@/shared/services/api';
 import { getSocket } from '@/shared/services/socket';
 import { resolveImageUrl } from '@/utils/imageUtils';
+import PeriodStatsAndRangeBar from '../components/PeriodStatsAndRangeBar';
 import { toast } from 'react-toastify';
 import {
   Banknote, Search, RefreshCw, CheckCircle, XCircle,
   Clock, Zap, X, ShieldAlert, Upload, ExternalLink, Image as ImageIcon,
-  ArrowLeft, Sliders, Plus, Trash2, Save
+  ArrowLeft, Sliders, Plus, Trash2, Save, History, Eye, ChevronUp,
+  ChevronLeft, ChevronRight
 } from 'lucide-react';
 
 function fmt(n) {
@@ -43,20 +45,36 @@ const DEFAULT_TIERS = [
 ];
 
 const STATUS_TABS = [
-  { id: 'pending', label: 'Pending' },
-  { id: 'completed', label: 'Approved / Paid' },
-  { id: 'cancelled', label: 'Rejected' },
-  { id: 'fees', label: 'Fee Ranges' }
+  { id: 'pending', label: 'Pending Requests', icon: Clock },
+  { id: 'history', label: 'History', icon: History },
+  { id: 'fees', label: 'Fee Ranges', icon: Sliders }
 ];
+
+const HISTORY_LIMIT = 20;
 
 export default function AdminWithdrawalProcessing({ hideHeader = false }) {
   const [searchParams] = useSearchParams();
   const initialTab = searchParams.get('tab');
   const [statusTab, setStatusTab] = useState(
-    ['pending', 'completed', 'cancelled', 'fees'].includes(initialTab) ? initialTab : 'pending'
+    initialTab === 'fees'
+      ? 'fees'
+      : (['history', 'completed', 'cancelled'].includes(initialTab) ? 'history' : 'pending')
   );
+  const [historyFilter, setHistoryFilter] = useState(
+    initialTab === 'completed' || initialTab === 'cancelled' ? initialTab : 'history'
+  );
+  const [historyPage, setHistoryPage] = useState(0);
+  const [historyTotal, setHistoryTotal] = useState(0);
+  const [expandedRowId, setExpandedRowId] = useState(null);
   const [searchInput, setSearchInput] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
+  const [dateRange, setDateRange] = useState({ startDate: '', endDate: '', preset: 'all' });
+  const [periodTotals, setPeriodTotals] = useState({
+    today: 0, todayFees: 0, todayNet: 0,
+    month: 0, monthFees: 0, monthNet: 0,
+    year: 0, yearFees: 0, yearNet: 0,
+    filteredTotal: 0, filteredFees: 0, filteredNet: 0, filteredCount: 0
+  });
 
   // Withdrawal Fee Ranges config state
   const [feeTiers, setFeeTiers] = useState(DEFAULT_TIERS);
@@ -85,20 +103,33 @@ export default function AdminWithdrawalProcessing({ hideHeader = false }) {
     if (statusTab === 'fees') return;
     setLoading(true);
     try {
+      const targetStatus = statusTab === 'history' ? historyFilter : 'pending';
+      const limitVal = statusTab === 'history' ? HISTORY_LIMIT : 100;
+      const offsetVal = statusTab === 'history' ? historyPage * HISTORY_LIMIT : 0;
+
       const [listRes, statsRes] = await Promise.all([
         api.get('/finance/admin-withdrawals', {
-          params: { status: statusTab, search: searchQuery || undefined, limit: 100 }
+          params: {
+            status: targetStatus,
+            search: searchQuery || undefined,
+            startDate: dateRange.startDate || undefined,
+            endDate: dateRange.endDate || undefined,
+            limit: limitVal,
+            offset: offsetVal
+          }
         }),
         api.get('/finance/admin-withdrawals/stats').catch(() => null)
       ]);
       setWithdrawals(listRes.data?.data || []);
+      setHistoryTotal(Number(listRes.data?.total || 0));
+      if (listRes.data?.periodTotals) setPeriodTotals(listRes.data.periodTotals);
       if (statsRes?.data?.data) setStats(statsRes.data.data);
     } catch (err) {
       toast.error(err.response?.data?.error || 'Failed to load withdrawal requests');
     } finally {
       setLoading(false);
     }
-  }, [statusTab, searchQuery]);
+  }, [statusTab, historyFilter, historyPage, searchQuery, dateRange.startDate, dateRange.endDate]);
 
   const fetchFeeTiers = useCallback(async () => {
     setFeeLoading(true);
@@ -123,8 +154,15 @@ export default function AdminWithdrawalProcessing({ hideHeader = false }) {
   }, []);
 
   useEffect(() => {
-    if (['pending', 'completed', 'cancelled', 'fees'].includes(initialTab)) {
-      setStatusTab(initialTab);
+    if (initialTab === 'fees') {
+      setStatusTab('fees');
+    } else if (['history', 'completed', 'cancelled'].includes(initialTab)) {
+      setStatusTab('history');
+      if (initialTab === 'completed' || initialTab === 'cancelled') {
+        setHistoryFilter(initialTab);
+      }
+    } else if (initialTab === 'pending') {
+      setStatusTab('pending');
     }
   }, [initialTab]);
 
@@ -198,6 +236,7 @@ export default function AdminWithdrawalProcessing({ hideHeader = false }) {
 
   const handleSearch = (e) => {
     e.preventDefault();
+    setHistoryPage(0);
     setSearchQuery(searchInput.trim());
   };
 
@@ -342,42 +381,115 @@ export default function AdminWithdrawalProcessing({ hideHeader = false }) {
       </div>
 
       {/* Tabs + Search */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="flex flex-wrap gap-1 bg-gray-100 p-1 rounded-xl w-fit">
-          {STATUS_TABS.map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => setStatusTab(t.id)}
-              className={`px-4 py-1.5 rounded-lg text-xs font-bold transition flex items-center gap-1.5 ${statusTab === t.id
-                ? 'bg-white text-gray-900 shadow-sm'
-                : 'text-gray-500 hover:text-gray-800'
-                }`}
-            >
-              {t.id === 'fees' && <Sliders size={12} />}
-              {t.label}
-            </button>
-          ))}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-gray-200 pb-2">
+        <div className="flex flex-wrap gap-1">
+          {STATUS_TABS.map((t) => {
+            const TabIcon = t.icon;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => {
+                  setStatusTab(t.id);
+                  setExpandedRowId(null);
+                  setHistoryPage(0);
+                }}
+                className={`flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-xl transition ${statusTab === t.id
+                  ? 'bg-emerald-600 text-white shadow-sm'
+                  : 'text-gray-600 hover:text-gray-900 hover:bg-gray-100'
+                  }`}
+              >
+                <TabIcon size={14} />
+                {t.label}
+                {t.id === 'pending' && Number(stats.pending || 0) > 0 && (
+                  <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full min-w-[18px] text-center leading-none ${statusTab === 'pending' ? 'bg-white text-emerald-700' : 'bg-red-500 text-white'}`}>
+                    {stats.pending}
+                  </span>
+                )}
+              </button>
+            );
+          })}
         </div>
 
         {statusTab !== 'fees' && (
-          <form onSubmit={handleSearch} className="flex gap-2">
-            <div className="relative">
-              <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
-              <input
-                type="text"
-                value={searchInput}
-                onChange={(e) => setSearchInput(e.target.value)}
-                placeholder="Search user, phone, Wallet ID..."
-                className="pl-9 pr-3 py-1.5 text-sm border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-500"
-              />
-            </div>
-            <button type="submit" className="px-3.5 py-1.5 rounded-xl bg-gray-900 text-white text-xs font-semibold">
-              Filter
-            </button>
-          </form>
+          <div className="flex flex-wrap items-center gap-2">
+            {statusTab === 'history' && (
+              <div className="flex gap-1 bg-gray-100 p-1 rounded-xl">
+                {[
+                  { id: 'history', label: 'All' },
+                  { id: 'completed', label: 'Approved' },
+                  { id: 'cancelled', label: 'Rejected' }
+                ].map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => {
+                      setHistoryFilter(opt.id);
+                      setHistoryPage(0);
+                    }}
+                    className={`text-xs px-3 py-1 rounded-lg font-semibold transition ${historyFilter === opt.id
+                      ? 'bg-white text-emerald-700 shadow-sm'
+                      : 'text-gray-500 hover:text-gray-800'
+                      }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            )}
+            <form onSubmit={handleSearch} className="flex gap-2">
+              <div className="relative">
+                <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
+                <input
+                  type="text"
+                  value={searchInput}
+                  onChange={(e) => setSearchInput(e.target.value)}
+                  placeholder="Search user, phone, Wallet ID, ref..."
+                  className="pl-9 pr-3 py-1.5 text-sm border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                />
+              </div>
+              <button type="submit" className="px-3.5 py-1.5 rounded-xl bg-gray-900 text-white text-xs font-semibold">
+                Filter
+              </button>
+              {(searchQuery || dateRange.startDate || dateRange.endDate) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchInput('');
+                    setSearchQuery('');
+                    setDateRange({ startDate: '', endDate: '', preset: 'all' });
+                    setHistoryPage(0);
+                  }}
+                  className="text-xs text-gray-500 hover:text-gray-700 flex items-center gap-1 px-2"
+                >
+                  <X size={13} /> Clear
+                </button>
+              )}
+            </form>
+          </div>
         )}
       </div>
+
+      {statusTab !== 'fees' && (
+        <PeriodStatsAndRangeBar
+          todayAmount={periodTotals.today}
+          monthAmount={periodTotals.month}
+          yearAmount={periodTotals.year}
+          filteredAmount={periodTotals.filteredTotal}
+          todaySub={`Approved today · Fees: KES ${fmt(periodTotals.todayFees)}`}
+          monthSub={`Approved this month · Fees: KES ${fmt(periodTotals.monthFees)}`}
+          yearSub={`Approved this year · Fees: KES ${fmt(periodTotals.yearFees)}`}
+          filteredTitle={statusTab === 'pending' ? 'Pending in Range' : 'Filtered Withdrawals'}
+          filteredSub={`${periodTotals.filteredCount || 0} tx · Net: KES ${fmt(periodTotals.filteredNet)} · Fees: KES ${fmt(periodTotals.filteredFees)}`}
+          startDate={dateRange.startDate}
+          endDate={dateRange.endDate}
+          activePreset={dateRange.preset}
+          onRangeChange={(next) => {
+            setDateRange(next);
+            setHistoryPage(0);
+          }}
+        />
+      )}
 
       {statusTab === 'fees' ? (
         <form onSubmit={handleSaveFeeTiers} className="bg-white rounded-2xl border border-gray-200 shadow-sm p-5 space-y-5">
@@ -555,8 +667,145 @@ export default function AdminWithdrawalProcessing({ hideHeader = false }) {
             </>
           )}
         </form>
+      ) : statusTab === 'history' ? (
+      /* Withdrawal History Table */
+      <div className="bg-white rounded-2xl border border-gray-200 shadow-sm overflow-hidden">
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="bg-gray-50 border-b border-gray-100 text-xs text-gray-500 uppercase tracking-wide">
+                <th className="px-4 py-3 text-left">Customer / Wallet ID</th>
+                <th className="px-4 py-3 text-right">Gross</th>
+                <th className="px-4 py-3 text-right">Fee</th>
+                <th className="px-4 py-3 text-right">Net Payout</th>
+                <th className="px-4 py-3 text-left">Method</th>
+                <th className="px-4 py-3 text-left">Payout Ref</th>
+                <th className="px-4 py-3 text-left">Status</th>
+                <th className="px-4 py-3 text-left">Date</th>
+                <th className="px-4 py-3 text-center">Details</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-50">
+              {loading ? (
+                <tr>
+                  <td colSpan={9} className="py-14 text-center text-gray-500">
+                    <RefreshCw size={18} className="animate-spin inline mr-2" /> Loading withdrawal history...
+                  </td>
+                </tr>
+              ) : withdrawals.length === 0 ? (
+                <tr>
+                  <td colSpan={9} className="py-14 text-center text-gray-400">
+                    <History size={34} className="mx-auto mb-2 opacity-30" />
+                    <p className="text-sm">No withdrawal history found.</p>
+                  </td>
+                </tr>
+              ) : (
+                withdrawals.map((row) => (
+                  <React.Fragment key={row.id}>
+                    <tr className="hover:bg-gray-50 transition">
+                      <td className="px-4 py-3">
+                        <p className="font-semibold text-gray-900">{row.userName}</p>
+                        {row.userPhone && <p className="text-xs text-gray-400">{row.userPhone}</p>}
+                        {row.walletId && (
+                          <span className="inline-block mt-0.5 px-2 py-0.5 rounded bg-slate-100 font-mono text-[10px] font-bold text-slate-700">
+                            {row.walletId}
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 text-right font-bold text-gray-800">KES {fmt(row.amount)}</td>
+                      <td className="px-4 py-3 text-right text-xs text-gray-500">KES {fmt(row.fee)}</td>
+                      <td className="px-4 py-3 text-right font-black text-emerald-700">KES {fmt(row.netAmount)}</td>
+                      <td className="px-4 py-3">
+                        <span className="text-xs font-semibold px-2 py-0.5 rounded-full uppercase bg-indigo-50 text-indigo-700">
+                          {(row.paymentMethod || '—').replace(/_/g, ' ')}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3 font-mono text-xs text-gray-600">{row.payoutReference || '—'}</td>
+                      <td className="px-4 py-3">
+                        <span className={`text-xs font-semibold px-2 py-0.5 rounded-full ${row.status === 'completed'
+                          ? 'bg-emerald-100 text-emerald-700'
+                          : 'bg-red-100 text-red-700'
+                          }`}>
+                          {row.status === 'completed' ? 'Approved' : 'Rejected'}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3 text-xs text-gray-500">{fmtDate(row.updatedAt || row.createdAt)}</td>
+                      <td className="px-4 py-3 text-center">
+                        <button
+                          type="button"
+                          onClick={() => setExpandedRowId(expandedRowId === row.id ? null : row.id)}
+                          className="text-indigo-500 hover:text-indigo-700"
+                          title="View details"
+                        >
+                          {expandedRowId === row.id ? <ChevronUp size={16} /> : <Eye size={16} />}
+                        </button>
+                      </td>
+                    </tr>
+                    {expandedRowId === row.id && (
+                      <tr>
+                        <td colSpan={9} className="px-4 pb-4 bg-emerald-50/40 border-b border-emerald-100">
+                          <div className="text-xs space-y-1 mt-2 text-gray-600">
+                            <p><span className="font-semibold">Email:</span> {row.userEmail || '—'}</p>
+                            <p><span className="font-semibold">Destination:</span> {formatPaymentDetails(row.paymentDetails)}</p>
+                            <p><span className="font-semibold">Description:</span> {row.description || '—'}</p>
+                            <p><span className="font-semibold">Note:</span> {row.note || '—'}</p>
+                            <p><span className="font-semibold">Requested at:</span> {fmtDate(row.createdAt)}</p>
+                            <p><span className="font-semibold">Processed at:</span> {fmtDate(row.updatedAt)}</p>
+                            {row.payoutProofUrl && (
+                              <p>
+                                <span className="font-semibold">Receipt Proof: </span>
+                                <button
+                                  type="button"
+                                  onClick={() => setLightboxSrc(resolveImageUrl(row.payoutProofUrl))}
+                                  className="text-indigo-600 font-semibold underline"
+                                >
+                                  View receipt screenshot
+                                </button>
+                              </p>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    )}
+                  </React.Fragment>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        {/* History Pagination */}
+        {Math.ceil(historyTotal / HISTORY_LIMIT) > 1 && (
+          <div className="flex items-center justify-between px-4 py-3 border-t border-gray-100 bg-gray-50">
+            <span className="text-xs text-gray-500">
+              Showing {historyPage * HISTORY_LIMIT + 1}–{Math.min((historyPage + 1) * HISTORY_LIMIT, historyTotal)} of {historyTotal}
+            </span>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                disabled={historyPage === 0}
+                onClick={() => setHistoryPage(p => Math.max(0, p - 1))}
+                className="p-1.5 rounded-lg hover:bg-gray-200 disabled:opacity-30"
+              >
+                <ChevronLeft size={15} />
+              </button>
+              <span className="px-3 py-1 text-xs font-medium">
+                {historyPage + 1} / {Math.ceil(historyTotal / HISTORY_LIMIT)}
+              </span>
+              <button
+                type="button"
+                disabled={historyPage >= Math.ceil(historyTotal / HISTORY_LIMIT) - 1}
+                onClick={() => setHistoryPage(p => p + 1)}
+                className="p-1.5 rounded-lg hover:bg-gray-200 disabled:opacity-30"
+              >
+                <ChevronRight size={15} />
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
       ) : (
-      /* Table */
+      /* Pending Table */
       <div className="bg-white rounded-2xl border border-gray-200 shadow-sm overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-sm">

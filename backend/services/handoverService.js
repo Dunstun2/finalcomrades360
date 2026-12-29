@@ -1,7 +1,7 @@
 const { HandoverCode, Order, DeliveryTask, User, Wallet, Transaction, Commission, OrderItem, Product, FastFood, Service, ReturnRequest, sequelize, Op } = require('../database/models.registry');
 const { creditAgentForTask } = require('./earningsService');
-const { moveToSuccess } = require('../utils/walletHelpers');
-const { SELLER_PAID_ROUTE_TYPES, calculateSellerMerchandisePayout } = require('../utils/deliveryChargeHelpers');
+const { clearOrderRoleEarnings } = require('../utils/walletHelpers');
+const { SELLER_PAID_ROUTE_TYPES } = require('../utils/deliveryChargeHelpers');
 const { appendOrderTrackingUpdate } = require('../utils/trackingUpdates');
 
 /**
@@ -204,31 +204,9 @@ const confirmHandoverProcessor = async (codeId, confirmerId, notes = null, trans
             }
         }
 
-        // 5. Final Payouts (Seller & Marketer) when Order is Delivered
+        // 5. Final Payouts (Seller, Service Provider & Marketer) when Order is Delivered
         if (nextOrderStatus === 'delivered') {
-            // Seller Sale Earning
-            const sellerId = order.sellerId;
-            if (sellerId) {
-                // Need items for correct calculation
-                const items = await OrderItem.findAll({ 
-                    where: { orderId: order.id },
-                    include: [
-                        { model: Product, attributes: ['id', 'name'], required: false },
-                        { model: FastFood, attributes: ['id', 'name'], required: false },
-                        { model: Service, attributes: ['id', 'title'], required: false }
-                    ],
-                    transaction: t 
-                });
-                const sellerAmount = calculateSellerMerchandisePayout(order, items);
-                await moveToSuccess(sellerId, sellerAmount, order.orderNumber, 'Sale Earning', order.id, t, 'seller');
-            }
-
-            // Marketer Commissions
-            const commissions = await Commission.findAll({ where: { orderId: order.id }, transaction: t });
-            for (const comm of commissions) {
-                await moveToSuccess(comm.marketerId, comm.commissionAmount, order.orderNumber, 'Commission Earning', order.id, t, 'marketer');
-                await comm.update({ status: 'success' }, { transaction: t });
-            }
+            await clearOrderRoleEarnings(order, t);
         }
 
         // 6. Handle ReturnRequest status updates

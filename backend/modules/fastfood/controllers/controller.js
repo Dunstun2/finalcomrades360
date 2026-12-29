@@ -1,6 +1,18 @@
-const { FastFood, User, Category, Subcategory, Cart, DeletedFastFood, sequelize } = require('../../../database/models.registry');
+const { FastFood, FastFoodReview, User, Category, Subcategory, Cart, DeletedFastFood, sequelize } = require('../../../database/models.registry');
 const { Subscription, Plan, Benefit, Feature } = require('../../../database/models.registry');
 const cacheService = require('../../../scripts/services/cacheService');
+
+const normalizeRoleValue = (r) => String(r || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+
+const getPrivilegeFlags = (user = null) => {
+    const userRole = normalizeRoleValue(user?.role);
+    const userRoles = Array.isArray(user?.roles)
+        ? user.roles.map(normalizeRoleValue)
+        : [userRole];
+    const isSuperAdmin = userRole === 'superadmin' || userRoles.includes('superadmin');
+    const isPrivileged = isSuperAdmin || userRole === 'admin' || userRoles.includes('admin');
+    return { userRole, userRoles, isSuperAdmin, isPrivileged };
+};
 
 const invalidateHomepageBatchCache = async () => {
     try {
@@ -125,10 +137,8 @@ const getPrepFilterCondition = (preparationType) => {
 const buildFastFoodWhereClause = (query = {}, user = null) => {
     const { category, subcategoryId, vendor, search, minPrice, maxPrice, isFeatured, includeInactive, preparationType } = query;
 
-    // Check if user is admin/superadmin with robust normalization
-    const userRole = String(user?.role || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-    const isSuperAdmin = userRole === 'superadmin';
-    const isPrivileged = userRole === 'admin' || isSuperAdmin;
+    // Check if user is admin/superadmin across both role and roles[]
+    const { isPrivileged } = getPrivilegeFlags(user);
 
     // Check if explicit public view is requested
     const isPublicView = query.view === 'public';
@@ -148,6 +158,7 @@ const buildFastFoodWhereClause = (query = {}, user = null) => {
         if (!isMarketing) {
             where.isActive = true;
         }
+        where.status = { [Op.ne]: 'suspended' };
 
         where[Op.or] = [
             { approved: true },
@@ -247,8 +258,7 @@ const getFastFoodCountsHelper = async (baseWhere = {}) => {
 // @desc    Get true database meal counts (total, ready, made_to_order)
 exports.getFastFoodCounts = async (req, res) => {
     try {
-        const userRole = String(req.user?.role || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-        const isPrivileged = userRole === 'admin' || userRole === 'superadmin';
+        const { isPrivileged } = getPrivilegeFlags(req.user);
         const cacheKey = `fastfood:counts:${isPrivileged ? 'admin' : 'public'}:${req.query.view || 'default'}:${req.query.browseAll || 'false'}:${req.query.category || 'all'}:${req.query.subcategoryId || 'none'}:${req.query.vendor || 'none'}:${req.query.marketing || 'false'}:${req.query.search || ''}`;
 
         if (!isPrivileged || req.query.view === 'public') {
@@ -294,9 +304,7 @@ exports.getAllFastFoods = async (req, res) => {
             dbSortBy = 'createdAt';
         }
 
-        const userRole = String(req.user?.role || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-        const isSuperAdmin = userRole === 'superadmin';
-        const isPrivileged = userRole === 'admin' || isSuperAdmin;
+        const { isPrivileged } = getPrivilegeFlags(req.user);
         const isPublicView = req.query.view === 'public';
         const isPublicBrowse = !isPrivileged || isPublicView;
 
@@ -456,37 +464,52 @@ exports.getFastFoodById = async (req, res) => {
             return res.status(404).json({ success: false, message: 'Fast food item not found' });
         }
 
-        // Check visibility: only approved and active items are public
+        // Check visibility: only approved, non-deleted, non-suspended, active items are public
         // Admin/superadmin and the vendor themselves can view it regardless of approval
-        const userRole = String(req.user?.role || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-        const isSuperAdmin = userRole === 'superadmin';
-        const isPrivileged = userRole === 'admin' || isSuperAdmin;
+        const { isPrivileged } = getPrivilegeFlags(req.user);
 
-        // Fix: Robust type comparison and remove non-existent sellerId field
         const isOwner = req.user && String(req.user.id) === String(fastFood.vendor);
+        if (fastFood.deletedAt && !isPrivileged) {
+            return res.status(404).json({ success: false, message: 'Fast food item not found' });
+        }
 
-        // Fix: Align visibility logic with getAllFastFoods (allow status='active' or reviewStatus='approved'/'active')
-        const isLive = (
+        const isLive = !fastFood.deletedAt && fastFood.status !== 'suspended' && (
             fastFood.approved ||
             ['approved', 'active'].includes(fastFood.status) ||
             ['approved', 'active'].includes(fastFood.reviewStatus)
         ) && fastFood.isActive && fastFood.isAvailable;
 
-        console.log(`[getFastFoodById] ID=${req.params.id}: isLive=${isLive}, approved=${fastFood.approved}, status=${fastFood.status}, reviewStatus=${fastFood.reviewStatus}, isActive=${fastFood.isActive}, isAvailable=${fastFood.isAvailable}`);
-        console.log(`[getFastFoodById] User: isPrivileged=${isPrivileged}, isOwner=${isOwner}`);
-
         if (!isLive && !isPrivileged && !isOwner) {
             return res.status(404).json({ success: false, message: 'Fast food item not found or not currently active' });
         }
 
-        const vendorFeesMap = await getVendorFastFoodFeesMap();
+        const [vendorFeesMap, approvedReviews] = await Promise.all([
+            getVendorFastFoodFeesMap(),
+            FastFoodReview
+                ? FastFoodReview.findAll({
+                    where: { fastFoodId: fastFood.id, status: 'approved' },
+                    include: [{ model: User, attributes: ['id', 'name', 'username', 'profileImage'] }],
+                    order: [['createdAt', 'DESC']],
+                    limit: 50
+                }).catch(() => [])
+                : Promise.resolve([])
+        ]);
+
         const plainFastFood = applyVendorFastFoodFeesToItem(
             fastFood.get ? fastFood.get({ plain: true }) : { ...fastFood },
             vendorFeesMap
         );
-
-        // Return raw preparation-specific fees - frontend will choose based on customer's section
-        // No calculated fee needed here
+        plainFastFood.reviews = (approvedReviews || []).map((r) => {
+            const raw = r.get ? r.get({ plain: true }) : r;
+            return {
+                id: raw.id,
+                rating: raw.rating,
+                comment: raw.comment,
+                createdAt: raw.createdAt,
+                userName: raw.User?.name || raw.User?.username || 'Verified Buyer',
+                profileImage: raw.User?.profileImage || null
+            };
+        });
 
         res.status(200).json({ success: true, data: plainFastFood });
     } catch (error) {
@@ -597,9 +620,7 @@ exports.createFastFood = async (req, res, next) => {
         }
 
         // Status & Approval Workflow logic
-        const userRole = String(req.user?.role || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-        const isSuperAdmin = userRole === 'superadmin';
-        const isPrivileged = userRole === 'admin' || isSuperAdmin;
+        const { userRole, isPrivileged } = getPrivilegeFlags(req.user);
         const isDraft = ['1', 'true', true].includes((req.body.draft ?? '').toString().toLowerCase());
 
         if (isPrivileged) {
@@ -710,9 +731,14 @@ exports.createFastFood = async (req, res, next) => {
             delete createData.prepareOnOrderDeliveryFee;
             delete createData.readyToOrderDeliveryFee;
             const [sellerProfile, vendorFeesMap] = await Promise.all([
-                User.findByPk(req.user.id, { attributes: ['id', 'fastFoodDeliveryFee'] }),
+                User.findByPk(req.user.id, { attributes: ['id', 'fastFoodDeliveryFee', 'businessAddress', 'businessLat', 'businessLng'] }),
                 getVendorFastFoodFeesMap()
             ]);
+            if (sellerProfile) {
+                createData.vendorLocation = createData.vendorLocation || sellerProfile.businessAddress || null;
+                createData.vendorLat = createData.vendorLat || sellerProfile.businessLat || null;
+                createData.vendorLng = createData.vendorLng || sellerProfile.businessLng || null;
+            }
             const sellerFeeEntry = vendorFeesMap?.[String(req.user.id)] || null;
             if (sellerFeeEntry) {
                 if (normalizeOptionalFee(sellerFeeEntry.prepareOnOrderDeliveryFee) !== null) {
@@ -907,11 +933,7 @@ exports.updateFastFood = async (req, res, next) => {
         }
 
         // Check ownership or privileged role (check both role and roles array)
-        const normalizeRole = (r) => String(r || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-        const userRole = normalizeRole(req.user?.role || '');
-        const userRoles = Array.isArray(req.user?.roles) ? req.user.roles.map(normalizeRole) : [userRole];
-        const isSuperAdmin = userRole === 'superadmin' || userRoles.includes('superadmin');
-        const isPrivileged = userRole === 'admin' || userRoles.includes('admin') || isSuperAdmin;
+        const { userRole, isPrivileged } = getPrivilegeFlags(req.user);
         if (!isPrivileged && fastFood.vendor !== req.user.id) {
             return res.status(403).json({ success: false, message: 'Not authorized to update this item' });
         }
@@ -1307,6 +1329,20 @@ exports.updateFastFood = async (req, res, next) => {
             }
         }
 
+        // Synchronize suspension / visibility / rejection status cleanly with FastFood.status ENUM
+        if (updateData.status === 'suspended') {
+            updateData.isActive = false;
+        } else if (updateData.status === 'active' && updateData.isActive === undefined && fastFood.status === 'suspended') {
+            updateData.isActive = true;
+        } else if (updateData.status === 'rejected' || updateData.reviewStatus === 'rejected') {
+            updateData.reviewStatus = 'rejected';
+            updateData.status = fastFood.hasBeenApproved ? (fastFood.status || 'approved') : 'pending';
+            if (!fastFood.hasBeenApproved) {
+                updateData.approved = false;
+                updateData.isActive = false;
+            }
+        }
+
         // FORCE CONSISTENCY: If reviewStatus is pending, approved MUST be false
         if (updateData.reviewStatus === 'pending') {
             console.log('🔒 [updateFastFood] Status is pending, forcing approved = false');
@@ -1456,9 +1492,7 @@ exports.deleteFastFood = async (req, res) => {
         }
 
         // Check ownership or privileged role
-        const userRole = String(req.user?.role || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-        const isSuperAdmin = userRole === 'superadmin';
-        const isPrivileged = userRole === 'admin' || isSuperAdmin;
+        const { isPrivileged } = getPrivilegeFlags(req.user);
         if (!isPrivileged && fastFood.vendor !== req.user.id) {
             return res.status(403).json({ success: false, message: 'Not authorized to delete this item' });
         }
@@ -1606,8 +1640,7 @@ exports.getVendorFastFoods = async (req, res) => {
 exports.getDeletedFastFoods = async (req, res) => {
     try {
         const userId = req.user.id;
-        const userRole = String(req.user?.role || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-        const isPrivileged = userRole === 'superadmin' || userRole === 'admin';
+        const { isPrivileged } = getPrivilegeFlags(req.user);
 
         console.log(`[getDeletedFastFoods] Fetching for user: ${userId}, Admin: ${isPrivileged}`);
 
@@ -1677,8 +1710,7 @@ exports.restoreFastFood = async (req, res) => {
             return res.status(404).json({ success: false, message: 'Deleted item not found' });
         }
 
-        const userRole = String(req.user?.role || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-        const isPrivileged = userRole === 'superadmin' || userRole === 'admin';
+        const { isPrivileged } = getPrivilegeFlags(req.user);
 
         if (!isPrivileged && deletedItem.vendor !== userId) {
             return res.status(403).json({ success: false, message: 'You can only restore your own items' });
@@ -1819,8 +1851,7 @@ exports.permanentlyDeleteFastFood = async (req, res) => {
             return res.status(404).json({ success: false, message: 'Deleted item not found' });
         }
 
-        const userRole = String(req.user?.role || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-        const isPrivileged = userRole === 'superadmin' || userRole === 'admin';
+        const { isPrivileged } = getPrivilegeFlags(req.user);
 
         if (!isPrivileged && deletedItem.vendor !== userId) {
             return res.status(403).json({ success: false, message: 'You can only permanently delete your own items' });
@@ -1863,8 +1894,7 @@ exports.toggleFastFoodBoost = async (req, res) => {
     try {
         const { id } = req.params;
         const vendorId = req.user.id;
-        const userRole = String(req.user?.role || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-        const isPrivileged = userRole === 'superadmin' || userRole === 'admin';
+        const { isPrivileged } = getPrivilegeFlags(req.user);
 
         const fastFood = await FastFood.findByPk(id, {
             attributes: { exclude: ['deliveryFee'] }
@@ -1925,8 +1955,7 @@ exports.toggleFastFoodFeature = async (req, res) => {
     try {
         const { id } = req.params;
         const vendorId = req.user.id;
-        const userRole = String(req.user?.role || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-        const isPrivileged = userRole === 'superadmin' || userRole === 'admin';
+        const { isPrivileged } = getPrivilegeFlags(req.user);
 
         const fastFood = await FastFood.findByPk(id, {
             attributes: { exclude: ['deliveryFee'] }

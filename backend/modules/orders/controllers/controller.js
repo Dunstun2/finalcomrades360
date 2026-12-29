@@ -42,9 +42,9 @@ try {
 }
 const { Op } = require('sequelize');
 const bcrypt = require('bcryptjs');
-const { creditPending, revertPending } = require('../../../utils/walletHelpers');
+const { creditPending, revertPending, clearOrderRoleEarnings } = require('../../../utils/walletHelpers');
 const { checkProfileCompleteness } = require('../../../utils/deliveryUtils');
-const { upsertDeliveryChargeForTask, invoiceSellerChargeImmediately } = require('../../../utils/deliveryChargeHelpers');
+const { upsertDeliveryChargeForTask, invoiceSellerChargeImmediately, creditStationManagerPendingForCharge } = require('../../../utils/deliveryChargeHelpers');
 
 const currentShare = 70; // 70% share for agent
 const currentRate = 30; // 30% rate for platform
@@ -953,6 +953,7 @@ const createOrderFromCart = async (req, res) => {
     let fastFoodPickupPointFee = null;
     let totalOrderCommission = 0;
     const sellerEarnings = {}; // Track earnings per seller for wallet credits
+    const serviceProviderEarnings = {}; // Track earnings per service provider ('service_provider')
     const sellerOrderLines = {}; // Track per-seller bulleted lines with seller base price
 
     const [systemFastFoodRouteFee, vendorFastFoodFeesMap] = await Promise.all([
@@ -1062,10 +1063,15 @@ const createOrderFromCart = async (req, res) => {
         }
       }
 
-      // Track seller earnings (using basePrice)
+      // Track earner payouts separately by role ('seller' vs 'service_provider')
       if (sellerId) {
-        if (!sellerEarnings[sellerId]) sellerEarnings[sellerId] = 0;
-        sellerEarnings[sellerId] += itemBaseTotal;
+        if (cartItem.type === 'service') {
+          if (!serviceProviderEarnings[sellerId]) serviceProviderEarnings[sellerId] = 0;
+          serviceProviderEarnings[sellerId] += itemBaseTotal;
+        } else {
+          if (!sellerEarnings[sellerId]) sellerEarnings[sellerId] = 0;
+          sellerEarnings[sellerId] += itemBaseTotal;
+        }
         if (!sellerOrderLines[sellerId]) sellerOrderLines[sellerId] = [];
         const sellerItemName = itemLabel || product.name || 'Item';
         sellerOrderLines[sellerId].push(
@@ -1159,6 +1165,23 @@ const createOrderFromCart = async (req, res) => {
           }
         } catch (alertErr) {
           console.warn('Failed to initiate stock alert:', alertErr.message);
+        }
+      } else if (cartItem.type === 'fastfood') {
+        const qty = parseInt(cartItem.quantity, 10) || 0;
+        if (qty > 0 && product && typeof product.increment === 'function') {
+          await product.increment({ orderCount: qty }, { transaction: t });
+          const currentReady = Number(product.readyQuantity);
+          const resolvedChoice = String(cartItem.preparationChoice || '').toLowerCase().trim();
+          const isReadyOrder =
+            resolvedChoice === 'ready' ||
+            (resolvedChoice !== 'made_to_order' &&
+              ['ready', 'ready_to_order', 'ready_food'].includes(String(product.preparationType || '').toLowerCase().trim()));
+          if (isReadyOrder && Number.isFinite(currentReady) && currentReady > 0) {
+            await product.update(
+              { readyQuantity: Math.max(0, currentReady - qty) },
+              { transaction: t }
+            );
+          }
         }
       }
     }
@@ -1649,7 +1672,7 @@ const createOrderFromCart = async (req, res) => {
       loyaltyRemainingPoints
     };
 
-    console.log('🚀 Step 8: Crediting seller pending wallets...');
+    console.log('🚀 Step 8: Crediting seller & service provider pending wallets...');
     for (const sellerId of Object.keys(sellerEarnings)) {
       const earnings = sellerEarnings[sellerId];
       if (earnings > 0) {
@@ -1660,6 +1683,19 @@ const createOrderFromCart = async (req, res) => {
           order.id,
           t,
           'seller'
+        );
+      }
+    }
+    for (const providerId of Object.keys(serviceProviderEarnings)) {
+      const earnings = serviceProviderEarnings[providerId];
+      if (earnings > 0) {
+        await creditPending(
+          providerId,
+          earnings,
+          `Service Earning for Order #${orderNumber} (Pending Clearance)`,
+          order.id,
+          t,
+          'service_provider'
         );
       }
     }
@@ -2650,7 +2686,7 @@ const updateOrderStatus = async (req, res) => {
 
   await order.update(updates);
 
-  // Award loyalty points when order is delivered/completed
+  // Award loyalty points and clear role earnings when order is delivered/completed
   if (['delivered', 'completed'].includes(status) && !['delivered', 'completed'].includes(prevStatus)) {
     try {
       const { awardPointsOnOrderDelivery } = require('../../loyalty/helpers/orderIntegration');
@@ -2661,6 +2697,21 @@ const updateOrderStatus = async (req, res) => {
     } catch (loyaltyErr) {
       console.error('⚠️ Failed to award loyalty points:', loyaltyErr.message);
       // Don't fail the status update if loyalty points fail
+    }
+
+    try {
+      const { creditAgentByOrder } = require('../../../services/earningsService');
+      const clearTx = await sequelize.transaction();
+      try {
+        await creditAgentByOrder(order.id, clearTx);
+        await clearOrderRoleEarnings(order, clearTx);
+        await clearTx.commit();
+      } catch (innerErr) {
+        await clearTx.rollback();
+        throw innerErr;
+      }
+    } catch (clearErr) {
+      console.error(`⚠️ Failed to clear role earnings on updateOrderStatus for order ${order.orderNumber}:`, clearErr.message);
     }
   }
 
@@ -3084,9 +3135,10 @@ const assignDeliveryAgent = async (req, res) => {
     if (createdTasks.length > 0) {
       // Attach the charge against the seller/order using the first task (they all have identical fees/shares)
       const primaryTask = createdTasks[0];
-      await upsertDeliveryChargeForTask({
+      const createdCharge = await upsertDeliveryChargeForTask({
         DeliveryCharge, transaction: t, order, task: primaryTask, deliveryFee: finalFee, agentSharePercent: currentShare, deliveryType: dType, deliveryAgentId: primaryTask.deliveryAgentId
       });
+      await creditStationManagerPendingForCharge({ charge: createdCharge, order, transaction: t });
       await invoiceSellerChargeImmediately({
         DeliveryCharge, Wallet, Transaction, transaction: t, task: primaryTask, order
       });
@@ -4119,7 +4171,7 @@ const bulkAssignDeliveryAgent = async (req, res) => {
       }
 
       if (assignedTask) {
-        await upsertDeliveryChargeForTask({
+        const bulkCharge = await upsertDeliveryChargeForTask({
           DeliveryCharge,
           transaction: t,
           order,
@@ -4129,6 +4181,7 @@ const bulkAssignDeliveryAgent = async (req, res) => {
           deliveryType: dType,
           deliveryAgentId: finalAgentId
         });
+        await creditStationManagerPendingForCharge({ charge: bulkCharge, order, transaction: t });
 
         await invoiceSellerChargeImmediately({
           DeliveryCharge,

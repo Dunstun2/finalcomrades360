@@ -181,7 +181,11 @@ const FastFoodForm = ({
   const { categories: allCategories } = useCategories();
   const [sellers, setSellers] = useState([]);
 
-  const isAdmin = ['admin', 'superadmin', 'super_admin'].includes(currentUser?.role);
+  const normRole = String(currentUser?.role || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const normRoles = Array.isArray(currentUser?.roles)
+    ? currentUser.roles.map(r => String(r || '').toLowerCase().replace(/[^a-z0-9]/g, ''))
+    : [normRole];
+  const isAdmin = normRole === 'admin' || normRole === 'superadmin' || normRoles.includes('admin') || normRoles.includes('superadmin');
 
   useEffect(() => {
     const fetchSellers = async () => {
@@ -197,7 +201,7 @@ const FastFoodForm = ({
   }, [isAdmin]);
 
   // Derived seller context for hiding admin fields
-  const isSellerContext = isSellerContextProp || (currentUser?.role === 'seller' && !['admin', 'superadmin', 'super_admin'].includes(currentUser?.role));
+  const isSellerContext = isSellerContextProp || (!isAdmin && (normRole === 'seller' || normRoles.includes('seller')));
 
   const [userLoading, setUserLoading] = useState(false);
   const [authLoading, setAuthLoading] = useState(true);
@@ -1430,8 +1434,8 @@ const FastFoodForm = ({
           vendorLocation: formData.vendorLocation,
           ...(formData.vendorLat ? { vendorLat: formData.vendorLat } : {}),
           ...(formData.vendorLng ? { vendorLng: formData.vendorLng } : {}),
-          [apiType === 'product' ? 'sellerId' : 'vendor']: forcedVendorId || formData.vendor || initialProduct?.vendor || 1,
-          vendor: forcedVendorId || formData.vendor || initialProduct?.vendor || 1, // Keep vendor for safety if backend expects it
+          [apiType === 'product' ? 'sellerId' : 'vendor']: forcedVendorId || formData.vendor || initialProduct?.vendor || currentUser?.id,
+          vendor: forcedVendorId || formData.vendor || initialProduct?.vendor || currentUser?.id, // Keep vendor for safety if backend expects it
           allergens: ['none'],
           isAvailable: true, // Force true to avoid legacy locks since we now use availabilityMode
           isActive: listMode ? true : formData.isActive,
@@ -1520,9 +1524,9 @@ const FastFoodForm = ({
         if (formData.vendorLat) submitData.append('vendorLat', String(formData.vendorLat));
         if (formData.vendorLng) submitData.append('vendorLng', String(formData.vendorLng));
         if (apiType === 'product') {
-          submitData.append('sellerId', String(forcedVendorId || formData.vendor || initialProduct?.vendor || '1'));
+          submitData.append('sellerId', String(forcedVendorId || formData.vendor || initialProduct?.vendor || currentUser?.id || ''));
         }
-        submitData.append('vendor', String(forcedVendorId || formData.vendor || initialProduct?.vendor || '1'));
+        submitData.append('vendor', String(forcedVendorId || formData.vendor || initialProduct?.vendor || currentUser?.id || ''));
         submitData.append('allergens', JSON.stringify(formData.allergens || []));
         submitData.append('isAvailable', 'true'); // Force true to avoid legacy locks
         submitData.append('availabilityMode', formData.availabilityMode || 'AUTO');

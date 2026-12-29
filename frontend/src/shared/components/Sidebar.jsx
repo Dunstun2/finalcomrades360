@@ -78,7 +78,6 @@ const adminMenuItems = [
       { name: 'Create Meal Plan', path: '/customer/meal-plans/create', icon: <FaPlus className="mr-2" /> },
       { name: 'Customer Subscriptions', path: '/customer/subscriptions', icon: <FaClipboardList className="mr-2" /> },
       { name: 'Subscription Benefits', path: '/customer/subscription-benefits', icon: <FaAward className="mr-2" /> },
-      { name: 'FastFood Form Test', path: '/dashboard/fastfood/form-test', icon: <FaUtensils className="mr-2" /> },
       { name: 'Logistics Invoices', path: '/dashboard/delivery/logistics-invoices', icon: <FaFileAlt className="mr-2" /> },
       { name: 'Station Wallet', path: '/station/wallet', icon: <FaMoneyBill className="mr-2" /> },
       { name: 'Admin Config', path: '/dashboard/admin/config', icon: <FaCog className="mr-2" /> },

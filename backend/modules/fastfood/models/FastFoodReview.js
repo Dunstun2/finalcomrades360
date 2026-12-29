@@ -28,5 +28,10 @@ module.exports = (sequelize, DataTypes) => {
         timestamps: true
     });
 
+    FastFoodReview.associate = (models) => {
+        FastFoodReview.belongsTo(models.User, { foreignKey: 'userId' });
+        FastFoodReview.belongsTo(models.FastFood, { foreignKey: 'fastFoodId' });
+    };
+
     return FastFoodReview;
 };

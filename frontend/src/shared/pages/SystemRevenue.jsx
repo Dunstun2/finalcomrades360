@@ -1,9 +1,67 @@
-import React, { useState, useEffect } from 'react';
-import { useNavigate, Link } from 'react-router-dom';
+import React, { useState, useEffect, useMemo } from 'react';
+import { Link } from 'react-router-dom';
 import { adminApi } from '@/shared/services/api';
+import PeriodStatsAndRangeBar from '@/modules/finance/components/PeriodStatsAndRangeBar';
 import {
-    FaMoneyBillWave, FaTruck, FaTimes, FaChevronRight, FaCogs, FaClock, FaArrowLeft, FaPercentage, FaMoneyCheck
+    FaMoneyBillWave, FaTruck, FaTimes, FaChevronRight, FaArrowLeft,
+    FaPercentage, FaSearch, FaWallet, FaSyncAlt, FaEye, FaBuilding
 } from 'react-icons/fa';
+
+const SOURCE_LABELS = {
+    withdrawal_fee: 'Withdrawal Fee',
+    delivery_share: 'Delivery Margin',
+    item_sale: 'Item Sale Markup',
+    platform_withdrawal: 'Treasury Withdrawal'
+};
+
+const VIEW_TABS = [
+    { id: 'overview', label: 'Overview', icon: FaBuilding },
+    { id: 'item', label: 'Sales Revenue', icon: FaMoneyBillWave },
+    { id: 'delivery', label: 'Logistics Revenue', icon: FaTruck },
+    { id: 'withdrawal', label: 'Withdrawal Fees', icon: FaPercentage },
+    { id: 'wallet_ledger', label: 'Platform Ledger', icon: FaWallet }
+];
+
+function computePeriodTotals(rows, getDate, getAmount) {
+    const now = new Date();
+    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
+    const startOfYear = new Date(now.getFullYear(), 0, 1).getTime();
+
+    let today = 0;
+    let month = 0;
+    let year = 0;
+
+    for (const row of rows) {
+        const ts = new Date(getDate(row)).getTime();
+        if (Number.isNaN(ts)) continue;
+        const val = Number(getAmount(row) || 0);
+        if (ts >= startOfToday) today += val;
+        if (ts >= startOfMonth) month += val;
+        if (ts >= startOfYear) year += val;
+    }
+
+    return {
+        today: Math.round(today * 100) / 100,
+        month: Math.round(month * 100) / 100,
+        year: Math.round(year * 100) / 100
+    };
+}
+
+function inDateRange(dateVal, startDate, endDate) {
+    if (!startDate && !endDate) return true;
+    const ts = new Date(dateVal).getTime();
+    if (Number.isNaN(ts)) return false;
+    if (startDate) {
+        const s = new Date(`${startDate}T00:00:00`).getTime();
+        if (ts < s) return false;
+    }
+    if (endDate) {
+        const e = new Date(`${endDate}T23:59:59.999`).getTime();
+        if (ts > e) return false;
+    }
+    return true;
+}
 
 export default function SystemRevenue() {
     const [revenueStats, setRevenueStats] = useState({
@@ -21,77 +79,204 @@ export default function SystemRevenue() {
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState('');
     const [selectedRevenueOrder, setSelectedRevenueOrder] = useState(null);
-    const [activeRevenueType, setActiveRevenueType] = useState('overview'); // 'overview', 'item', 'delivery', 'withdrawal'
+    const [activeRevenueType, setActiveRevenueType] = useState('overview'); // 'overview', 'item', 'delivery', 'withdrawal', 'wallet_ledger'
     const [platformWallet, setPlatformWallet] = useState(null);
     const [isWithdrawModalOpen, setIsWithdrawModalOpen] = useState(false);
 
+    // Drill-down filter state
+    const [searchQuery, setSearchQuery] = useState('');
+    const [dateRange, setDateRange] = useState({ startDate: '', endDate: '', preset: 'all' });
+    const [onlyPositiveYield, setOnlyPositiveYield] = useState(false);
+    const [ledgerTypeFilter, setLedgerTypeFilter] = useState('all'); // 'all' | 'credit' | 'debit'
+
     // Get current user role
     const currentUser = JSON.parse(localStorage.getItem('user') || '{}');
-    const isSuperAdmin = currentUser?.role === 'super_admin';
-
-    const navigate = useNavigate();
+    const currentRoleNorm = String(currentUser?.role || '').toLowerCase();
+    const currentRolesArr = Array.isArray(currentUser?.roles)
+        ? currentUser.roles.map(r => String(r || '').toLowerCase())
+        : [];
+    const isSuperAdmin =
+        currentRoleNorm === 'superadmin' ||
+        currentRoleNorm === 'super_admin' ||
+        currentRolesArr.includes('superadmin') ||
+        currentRolesArr.includes('super_admin');
+    const [withdrawMode, setWithdrawMode] = useState('wallet');
 
     const formatCurrency = (val) => new Intl.NumberFormat('en-KE', {
         style: 'currency',
         currency: 'KES',
-        minimumFractionDigits: 0
+        minimumFractionDigits: 0,
+        maximumFractionDigits: 2
     }).format(val || 0);
 
-    useEffect(() => {
-        const fetchData = async () => {
-            try {
-                setLoading(true);
-                const [revenueRes, walletRes] = await Promise.all([
-                    adminApi.getRevenueAnalytics(),
-                    adminApi.getPlatformWalletDetails().catch(e => {
-                        console.error("Platform wallet fetch failed, probably standard admin:", e);
-                        return null; // Might fail if normal admin and API limits it, but currently route is adminOrFinance
-                    })
-                ]);
-                
-                if (revenueRes?.data) {
-                    setRevenueStats(revenueRes.data);
-                }
-                if (walletRes?.data && walletRes.data.wallet) {
-                    setPlatformWallet({ ...walletRes.data.wallet, transactions: walletRes.data.transactions });
-                }
-            } catch (err) {
-                console.error('Error fetching revenue data:', err);
-                setError('Failed to load system revenue statistics');
-            } finally {
-                setLoading(false);
-            }
-        };
+    const fmtDateTime = (d) => {
+        if (!d) return '—';
+        return new Date(d).toLocaleString('en-KE', {
+            day: 'numeric', month: 'short', year: 'numeric',
+            hour: '2-digit', minute: '2-digit'
+        });
+    };
 
+    const fetchData = async () => {
+        try {
+            setLoading(true);
+            setError('');
+            const [revenueRes, walletRes] = await Promise.all([
+                adminApi.getRevenueAnalytics(),
+                adminApi.getPlatformWalletDetails()
+            ]);
+            if (revenueRes?.data) {
+                setRevenueStats(revenueRes.data);
+            }
+            if (walletRes?.data && walletRes.data.wallet) {
+                setPlatformWallet({ ...walletRes.data.wallet, transactions: walletRes.data.transactions || [] });
+            }
+        } catch (err) {
+            console.error('Error fetching revenue data:', err);
+            setError('Failed to load system revenue statistics');
+        } finally {
+            setLoading(false);
+        }
+    };
+
+    useEffect(() => {
         fetchData();
     }, []);
 
+    const switchView = (nextType) => {
+        setActiveRevenueType(nextType);
+        setSearchQuery('');
+        setDateRange({ startDate: '', endDate: '', preset: 'all' });
+        setOnlyPositiveYield(false);
+        setLedgerTypeFilter('all');
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+    };
+
+    const handleWithdrawPlatformFunds = async (e) => {
+        e.preventDefault();
+        const formData = new FormData(e.target);
+        const amount = formData.get('amount');
+        const destination = formData.get('destination');
+        const reference = formData.get('reference');
+        const notes = formData.get('notes');
+        const recipientIdentifier = formData.get('recipientIdentifier');
+
+        try {
+            const res = await adminApi.withdrawPlatformFunds({
+                mode: withdrawMode,
+                amount,
+                destination,
+                reference,
+                notes,
+                recipientIdentifier
+            });
+            setIsWithdrawModalOpen(false);
+            const walletRes = await adminApi.getPlatformWalletDetails();
+            if (walletRes?.data && walletRes.data.wallet) {
+                setPlatformWallet({ ...walletRes.data.wallet, transactions: walletRes.data.transactions || [] });
+            }
+            alert(res.data?.message || 'Platform funds withdrawn successfully!');
+        } catch (err) {
+            console.error('Withdrawal failed', err);
+            alert(err.response?.data?.message || 'Failed to process platform withdrawal.');
+        }
+    };
+
+    // Filtered data & period totals for active drill-down view
+    const drilldownData = useMemo(() => {
+        const q = searchQuery.trim().toLowerCase();
+
+        if (activeRevenueType === 'item' || activeRevenueType === 'delivery') {
+            const allOrders = revenueStats.orders || [];
+            const metricKey = activeRevenueType === 'item' ? 'itemSaleRevenue' : 'deliveryRevenue';
+            const periods = computePeriodTotals(allOrders, o => o.createdAt, o => o[metricKey]);
+
+            const filtered = allOrders.filter((o) => {
+                if (!inDateRange(o.createdAt, dateRange.startDate, dateRange.endDate)) return false;
+                if (onlyPositiveYield && Number(o[metricKey] || 0) <= 0) return false;
+                if (q) {
+                    const hay = `${o.orderNumber || ''} ${(o.items || []).map(i => i.name).join(' ')}`.toLowerCase();
+                    if (!hay.includes(q)) return false;
+                }
+                return true;
+            });
+
+            const filteredTotal = Math.round(filtered.reduce((s, o) => s + Number(o[metricKey] || 0), 0) * 100) / 100;
+            const filteredPartnerTotal = Math.round(
+                filtered.reduce((s, o) => s + Number(activeRevenueType === 'item' ? o.marketerRevenue : o.agentRevenue || 0), 0) * 100
+            ) / 100;
+
+            return { rows: filtered, periods, filteredTotal, filteredPartnerTotal };
+        }
+
+        if (activeRevenueType === 'withdrawal') {
+            const allTx = revenueStats.withdrawalTransactions || [];
+            const periods = computePeriodTotals(allTx, t => t.createdAt, t => t.fee);
+
+            const filtered = allTx.filter((t) => {
+                if (!inDateRange(t.createdAt, dateRange.startDate, dateRange.endDate)) return false;
+                if (onlyPositiveYield && Number(t.fee || 0) <= 0) return false;
+                if (q) {
+                    const hay = `${t.id} ${t.userName} ${t.userRole} ${t.userPhone} ${t.paymentMethod} ${t.paymentReference}`.toLowerCase();
+                    if (!hay.includes(q)) return false;
+                }
+                return true;
+            });
+
+            const filteredTotal = Math.round(filtered.reduce((s, t) => s + Number(t.fee || 0), 0) * 100) / 100;
+            const filteredGross = Math.round(filtered.reduce((s, t) => s + Number(t.amount || 0), 0) * 100) / 100;
+            return { rows: filtered, periods, filteredTotal, filteredGross };
+        }
+
+        if (activeRevenueType === 'wallet_ledger') {
+            const allLedger = platformWallet?.transactions || [];
+            const periods = computePeriodTotals(
+                allLedger.filter(t => t.type === 'credit'),
+                t => t.createdAt,
+                t => t.amount
+            );
+
+            const filtered = allLedger.filter((t) => {
+                if (!inDateRange(t.createdAt, dateRange.startDate, dateRange.endDate)) return false;
+                if (ledgerTypeFilter !== 'all' && t.type !== ledgerTypeFilter) return false;
+                if (q) {
+                    const hay = `${t.id} ${t.sourceType || ''} ${t.referenceId || ''} ${t.description || ''}`.toLowerCase();
+                    if (!hay.includes(q)) return false;
+                }
+                return true;
+            });
+
+            const credits = Math.round(filtered.filter(t => t.type === 'credit').reduce((s, t) => s + Number(t.amount || 0), 0) * 100) / 100;
+            const debits = Math.round(filtered.filter(t => t.type === 'debit').reduce((s, t) => s + Number(t.amount || 0), 0) * 100) / 100;
+            return { rows: filtered, periods, filteredTotal: credits, filteredDebits: debits };
+        }
+
+        return { rows: [], periods: { today: 0, month: 0, year: 0 }, filteredTotal: 0 };
+    }, [activeRevenueType, revenueStats, platformWallet, searchQuery, dateRange, onlyPositiveYield, ledgerTypeFilter]);
+
     const RevenueCard = ({ icon: Icon, title, platformValue, otherValue, otherLabel, type, bgColor, textColor }) => (
         <div
-            onClick={() => {
-                setActiveRevenueType(type);
-                window.scrollTo(0, 0);
-            }}
-            className={`relative p-8 rounded-3xl shadow-xl overflow-hidden ${bgColor} ${textColor} transition-all duration-300 hover:-translate-y-1 hover:shadow-2xl cursor-pointer group`}
+            onClick={() => switchView(type)}
+            className={`relative p-7 rounded-3xl shadow-xl overflow-hidden ${bgColor} ${textColor} transition-all duration-300 hover:-translate-y-1 hover:shadow-2xl cursor-pointer group`}
         >
             <div className="relative z-10">
                 <div className="flex justify-between items-start mb-6">
-                    <div className="p-4 rounded-2xl bg-white bg-opacity-20 backdrop-blur-md">
-                        <Icon className="w-8 h-8" />
+                    <div className="p-4 rounded-2xl bg-white bg-opacity-20 backdrop-blur-md text-white">
+                        <Icon className="w-7 h-7" />
                     </div>
                     <div className="text-right">
-                        <p className="text-xs uppercase tracking-[0.2em] font-black opacity-70 mb-1">{title}</p>
-                        <h3 className="text-3xl font-black">
+                        <p className={`text-xs uppercase tracking-[0.2em] font-black opacity-80 mb-1 ${textColor}`}>{title}</p>
+                        <h3 className={`text-3xl font-black ${textColor}`}>
                             {loading ? '...' : formatCurrency(platformValue)}
                         </h3>
                     </div>
                 </div>
-                <div className="flex justify-between items-center py-4 border-t border-white border-opacity-10">
-                    <span className="text-sm opacity-80">{otherLabel}</span>
-                    <span className="text-lg font-bold">{loading ? '...' : formatCurrency(otherValue)}</span>
+                <div className="flex justify-between items-center py-4 border-t border-white border-opacity-15">
+                    <span className={`text-sm opacity-85 ${textColor}`}>{otherLabel}</span>
+                    <span className={`text-lg font-bold ${textColor}`}>{loading ? '...' : formatCurrency(otherValue)}</span>
                 </div>
                 <div className="mt-4 text-center">
-                    <span className="text-xs font-bold uppercase tracking-widest px-6 py-2 bg-white bg-opacity-10 rounded-full group-hover:bg-opacity-20 transition-all border border-white border-opacity-10">
+                    <span className="inline-block text-xs font-bold uppercase tracking-widest px-6 py-2 bg-white bg-opacity-10 rounded-full group-hover:bg-opacity-20 transition-all border border-white border-opacity-10 text-white">
                         Explore Records
                     </span>
                 </div>
@@ -100,46 +285,78 @@ export default function SystemRevenue() {
         </div>
     );
 
-    const renderOverview = () => (
-        <section className="space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-500">
-            <header className="flex flex-col md:flex-row md:items-end justify-between gap-6 pb-2 border-b border-slate-200">
-                <div className="flex items-center gap-4">
-                    <Link to="/dashboard/admin-tools" className="p-2 hover:bg-slate-100 rounded-full text-slate-500 transition-colors" title="Back to Admin Tools">
-                        <FaChevronRight className="rotate-180" />
-                    </Link>
-                    <div>
-                        <h1 className="text-4xl font-black text-slate-900 tracking-tighter">System Revenue</h1>
-                        <p className="text-slate-500 mt-2 font-medium">Financial yield and partner distribution auditing.</p>
-                    </div>
-                </div>
-                <div className="bg-white px-5 py-3 rounded-2xl shadow-sm border border-slate-100 flex items-center gap-3">
-                    <div className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></div>
-                    <span className="text-[10px] font-black uppercase tracking-widest text-slate-500">Live Financial Ledger</span>
-                </div>
-            </header>
+    const renderViewTabs = () => (
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-200 pb-3">
+            <div className="flex flex-wrap gap-1.5">
+                {VIEW_TABS.map((tab) => {
+                    const Icon = tab.icon;
+                    const active = activeRevenueType === tab.id;
+                    return (
+                        <button
+                            key={tab.id}
+                            type="button"
+                            onClick={() => switchView(tab.id)}
+                            className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold transition ${active
+                                ? 'bg-slate-900 text-white shadow-sm'
+                                : 'bg-gray-100 text-gray-600 hover:bg-gray-200 hover:text-gray-900'
+                                }`}
+                        >
+                            <Icon size={13} />
+                            <span>{tab.label}</span>
+                        </button>
+                    );
+                })}
+            </div>
 
+            <div className="flex items-center gap-2">
+                {isSuperAdmin && Number(platformWallet?.balance || 0) > 0 && (
+                    <button
+                        type="button"
+                        onClick={() => setIsWithdrawModalOpen(true)}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-emerald-600 text-white hover:bg-emerald-700 shadow-sm"
+                    >
+                        Withdraw ({formatCurrency(platformWallet?.balance)})
+                    </button>
+                )}
+                <button
+                    type="button"
+                    onClick={fetchData}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-white border border-gray-200 text-gray-700 hover:bg-gray-50"
+                >
+                    <FaSyncAlt size={11} className={loading ? 'animate-spin' : ''} /> Refresh
+                </button>
+            </div>
+        </div>
+    );
+
+    const renderOverview = () => (
+        <section className="space-y-6">
             {/* Main Platform Wallet Section */}
             {platformWallet && (
-                <div className="bg-gradient-to-br from-slate-900 via-slate-800 to-black rounded-3xl p-8 text-white shadow-2xl relative overflow-hidden mb-8">
+                <div className="bg-gradient-to-br from-slate-900 via-slate-800 to-black rounded-3xl p-7 text-white shadow-xl relative overflow-hidden">
                     <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-6">
                         <div>
-                            <p className="text-xs font-bold uppercase tracking-[0.3em] text-slate-400 mb-2">Main Platform Wallet</p>
-                            <h2 className="text-5xl font-black">{formatCurrency(platformWallet.balance)}</h2>
-                            <div className="flex gap-6 mt-4 text-sm text-slate-400">
-                                <p>Total Earned: <span className="text-emerald-400 font-bold">{formatCurrency(platformWallet.totalEarned)}</span></p>
-                                <p>Total Withdrawn: <span className="text-red-400 font-bold">{formatCurrency(platformWallet.totalWithdrawn)}</span></p>
+                            <p className="text-xs font-bold uppercase tracking-[0.25em] text-slate-400 mb-2">
+                                Main Platform Wallet (Available to Withdraw)
+                            </p>
+                            <h2 className="text-4xl md:text-5xl font-black text-white">{formatCurrency(platformWallet.balance)}</h2>
+                            <div className="flex flex-wrap gap-6 mt-4 text-sm text-slate-300">
+                                <p className="text-slate-300">Total Earned: <span className="text-emerald-400 font-bold">{formatCurrency(platformWallet.totalEarned)}</span></p>
+                                <p className="text-slate-300">Total Withdrawn: <span className="text-red-400 font-bold">{formatCurrency(platformWallet.totalWithdrawn)}</span></p>
                             </div>
                         </div>
-                        <div className="flex items-center gap-4">
-                            <button 
-                                onClick={() => { setActiveRevenueType('wallet_ledger'); window.scrollTo(0,0); }}
-                                className="px-6 py-3 rounded-xl bg-white bg-opacity-10 hover:bg-opacity-20 font-bold transition-all text-sm uppercase tracking-widest border border-white border-opacity-10 whitespace-nowrap">
+                        <div className="flex flex-wrap items-center gap-3">
+                            <button
+                                onClick={() => switchView('wallet_ledger')}
+                                className="px-5 py-3 rounded-xl bg-white/10 hover:bg-white/20 text-white font-bold transition-all text-xs uppercase tracking-widest border border-white/15 whitespace-nowrap"
+                            >
                                 View Ledger
                             </button>
                             {isSuperAdmin && (
-                                <button 
+                                <button
                                     onClick={() => setIsWithdrawModalOpen(true)}
-                                    className="px-6 py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black font-black transition-all text-sm uppercase tracking-widest shadow-[0_0_20px_rgba(16,185,129,0.3)] hover:shadow-[0_0_30px_rgba(16,185,129,0.5)] whitespace-nowrap">
+                                    className="px-5 py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black font-black transition-all text-xs uppercase tracking-widest shadow-[0_0_20px_rgba(16,185,129,0.3)] whitespace-nowrap"
+                                >
                                     Withdraw Funds
                                 </button>
                             )}
@@ -148,14 +365,22 @@ export default function SystemRevenue() {
                 </div>
             )}
 
-            <h2 className="text-[10px] font-black text-slate-400 uppercase tracking-[0.4em]">Financial Hub</h2>
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
+            <div>
+                <h2 className="text-[11px] font-black text-slate-400 uppercase tracking-[0.35em] mb-1">
+                    Financial Hub — Platform Revenue Breakdown
+                </h2>
+                <p className="text-xs text-slate-500">
+                    Each card shows captured platform earnings by stream (Item Markup + Logistics Margin + Withdrawal Fees = Total Earned). Click any card to inspect records.
+                </p>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
                 <RevenueCard
                     icon={FaMoneyBillWave}
                     title="Sales Revenue (Platform)"
                     platformValue={revenueStats.summary.itemSaleRevenue}
                     otherValue={revenueStats.summary.marketerRevenue}
-                    otherLabel="Marketer Share"
+                    otherLabel="Marketer Share Paid"
                     type="item"
                     bgColor="bg-slate-900"
                     textColor="text-white"
@@ -165,33 +390,33 @@ export default function SystemRevenue() {
                     title="Logistics Revenue (Platform)"
                     platformValue={revenueStats.summary.deliveryRevenue}
                     otherValue={revenueStats.summary.agentRevenue}
-                    otherLabel="Agent Share"
+                    otherLabel="Agent Share Paid"
                     type="delivery"
                     bgColor="bg-blue-600"
                     textColor="text-white"
                 />
                 <div
-                    onClick={() => { setActiveRevenueType('withdrawal'); window.scrollTo(0, 0); }}
-                    className="relative p-8 rounded-3xl shadow-xl overflow-hidden bg-emerald-600 text-white transition-all duration-300 hover:-translate-y-1 hover:shadow-2xl cursor-pointer group"
+                    onClick={() => switchView('withdrawal')}
+                    className="relative p-7 rounded-3xl shadow-xl overflow-hidden bg-emerald-600 text-white transition-all duration-300 hover:-translate-y-1 hover:shadow-2xl cursor-pointer group"
                 >
                     <div className="relative z-10">
                         <div className="flex justify-between items-start mb-6">
-                            <div className="p-4 rounded-2xl bg-white bg-opacity-20 backdrop-blur-md">
-                                <FaPercentage className="w-8 h-8" />
+                            <div className="p-4 rounded-2xl bg-white bg-opacity-20 backdrop-blur-md text-white">
+                                <FaPercentage className="w-7 h-7" />
                             </div>
                             <div className="text-right">
-                                <p className="text-xs uppercase tracking-[0.2em] font-black opacity-70 mb-1">Withdrawal Fee Revenue</p>
-                                <h3 className="text-3xl font-black">
+                                <p className="text-xs uppercase tracking-[0.2em] font-black text-white/85 mb-1">Withdrawal Fee Revenue</p>
+                                <h3 className="text-3xl font-black text-white">
                                     {loading ? '...' : formatCurrency(revenueStats.summary.withdrawalFeeRevenue)}
                                 </h3>
                             </div>
                         </div>
-                        <div className="flex justify-between items-center py-4 border-t border-white border-opacity-10">
-                            <span className="text-sm opacity-80">Fees from processed withdrawals</span>
-                            <span className="text-lg font-bold">{loading ? '...' : `${revenueStats.summary.withdrawalFeeRevenue > 0 ? '✓ Active' : '—'}`}</span>
+                        <div className="flex justify-between items-center py-4 border-t border-white border-opacity-15">
+                            <span className="text-sm text-white/85">Fees from processed withdrawals</span>
+                            <span className="text-lg font-bold text-white">{loading ? '...' : `${revenueStats.summary.withdrawalFeeRevenue > 0 ? '✓ Active' : '—'}`}</span>
                         </div>
                         <div className="mt-4 text-center">
-                            <span className="text-xs font-bold uppercase tracking-widest px-6 py-2 bg-white bg-opacity-10 rounded-full border border-white border-opacity-10 group-hover:bg-opacity-20 transition-all">
+                            <span className="inline-block text-xs font-bold uppercase tracking-widest px-6 py-2 bg-white bg-opacity-10 rounded-full border border-white border-opacity-10 group-hover:bg-opacity-20 transition-all text-white">
                                 Explore Records
                             </span>
                         </div>
@@ -202,353 +427,492 @@ export default function SystemRevenue() {
         </section>
     );
 
-    const renderWithdrawalTable = () => (
-        <section className="space-y-8 animate-in fade-in slide-in-from-right-4 duration-500">
-            <div className="flex items-center gap-6">
-                <button
-                    onClick={() => setActiveRevenueType('overview')}
-                    className="p-4 bg-white border border-slate-200 rounded-2xl hover:bg-slate-900 hover:text-white transition-all shadow-sm group"
-                >
-                    <FaArrowLeft className="group-hover:-translate-x-1 transition-transform" />
-                </button>
-                <div className="flex-1">
-                    <h2 className="text-3xl font-black text-slate-900">Withdrawal Fee Ledger</h2>
-                    <p className="text-slate-500 font-bold mt-1">All processed withdrawal transactions and fees collected.</p>
-                </div>
-                <Link 
-                    to="/dashboard/finance/payouts?tab=payouts"
-                    className="flex items-center gap-2 px-6 py-3 bg-emerald-600 text-white rounded-2xl font-black uppercase text-[10px] tracking-widest shadow-lg shadow-emerald-200 hover:bg-emerald-700 transition-all active:scale-95"
-                >
-                    <FaMoneyCheck /> Process Pending
-                </Link>
-            </div>
+    const renderDrilldownToolbar = ({ searchPlaceholder, toggleLabel, showLedgerType = false, rightAction = null }) => (
+        <div className="space-y-4">
+            <PeriodStatsAndRangeBar
+                todayAmount={drilldownData.periods.today}
+                monthAmount={drilldownData.periods.month}
+                yearAmount={drilldownData.periods.year}
+                filteredAmount={drilldownData.filteredTotal}
+                todaySub="Captured / order yield today"
+                monthSub="Total this month"
+                yearSub="Total this year"
+                filteredTitle={activeRevenueType === 'wallet_ledger' ? 'Filtered Credits' : 'Filtered Total'}
+                filteredSub={
+                    activeRevenueType === 'wallet_ledger'
+                        ? `${drilldownData.rows.length} entries · Debits: ${formatCurrency(drilldownData.filteredDebits)}`
+                        : `${drilldownData.rows.length} matching records`
+                }
+                startDate={dateRange.startDate}
+                endDate={dateRange.endDate}
+                activePreset={dateRange.preset}
+                onRangeChange={setDateRange}
+            />
 
-            <div className="bg-white rounded-[2.5rem] border border-slate-100 shadow-xl overflow-hidden overflow-x-auto">
-                <table className="w-full text-left border-collapse">
-                    <thead>
-                        <tr className="bg-slate-900 text-[10px] font-black uppercase text-slate-400 tracking-[0.2em]">
-                            <th className="px-8 py-6">User</th>
-                            <th className="px-8 py-6">Role</th>
-                            <th className="px-8 py-6">Phone</th>
-                            <th className="px-8 py-6 text-right">Amount Requested</th>
-                            <th className="px-8 py-6 text-right">Fee Collected</th>
-                            <th className="px-8 py-6 text-right">Net Paid Out</th>
-                            <th className="px-8 py-6">Method</th>
-                            <th className="px-8 py-6">Reference</th>
-                            <th className="px-8 py-6">Date</th>
-                        </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-50">
-                        {(revenueStats.withdrawalTransactions || []).length === 0 ? (
-                            <tr>
-                                <td colSpan="9" className="py-24 text-center">
-                                    <div className="w-20 h-20 bg-slate-50 rounded-3xl border border-slate-100 flex items-center justify-center mx-auto mb-6 text-slate-300 text-3xl">
-                                        <FaPercentage />
-                                    </div>
-                                    <h3 className="text-xl font-black text-slate-700">No withdrawal fees collected yet</h3>
-                                    <p className="text-sm text-slate-400 mt-2">Fees will appear here once users' withdrawal requests are fulfilled.</p>
-                                </td>
-                            </tr>
-                        ) : (
-                            (revenueStats.withdrawalTransactions || []).map(tx => (
-                                <tr key={tx.id} className="hover:bg-emerald-50/30 transition-all">
-                                    <td className="px-8 py-5 font-black text-slate-900 text-sm">{tx.userName}</td>
-                                    <td className="px-8 py-5">
-                                        <span className="text-[10px] font-black px-2 py-1 bg-slate-100 text-slate-500 rounded-full uppercase tracking-wider">
-                                            {tx.userRole?.replace('_', ' ')}
-                                        </span>
-                                    </td>
-                                    <td className="px-8 py-5 text-sm text-slate-500 font-mono">{tx.userPhone}</td>
-                                    <td className="px-8 py-5 text-right font-bold text-slate-700">{formatCurrency(tx.amount)}</td>
-                                    <td className="px-8 py-5 text-right">
-                                        <span className="font-black text-emerald-600">{formatCurrency(tx.fee)}</span>
-                                    </td>
-                                    <td className="px-8 py-5 text-right font-bold text-slate-900">{formatCurrency(tx.netAmount)}</td>
-                                    <td className="px-8 py-5">
-                                        <span className={`text-[10px] font-black px-2 py-1 rounded-full uppercase tracking-wider ${
-                                            tx.paymentMethod === 'mpesa' ? 'bg-green-100 text-green-700' :
-                                            tx.paymentMethod === 'bank' ? 'bg-blue-100 text-blue-700' :
-                                            'bg-gray-100 text-gray-500'
-                                        }`}>
-                                            {tx.paymentMethod}
-                                        </span>
-                                    </td>
-                                    <td className="px-8 py-5 text-sm font-mono text-slate-500">{tx.paymentReference}</td>
-                                    <td className="px-8 py-5 text-sm text-slate-400">
-                                        {new Date(tx.createdAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}
-                                    </td>
-                                </tr>
-                            ))
-                        )}
-                    </tbody>
-                </table>
-            </div>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2">
+                    <div className="relative">
+                        <FaSearch className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" size={12} />
+                        <input
+                            type="text"
+                            value={searchQuery}
+                            onChange={(e) => setSearchQuery(e.target.value)}
+                            placeholder={searchPlaceholder}
+                            className="pl-8 pr-3 py-1.5 text-sm border border-gray-200 rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500 w-64"
+                        />
+                    </div>
 
-            {/* Summary footer */}
-            {(revenueStats.withdrawalTransactions || []).length > 0 && (
-                <div className="flex items-center justify-between bg-emerald-50 border border-emerald-100 rounded-2xl px-8 py-5">
-                    <span className="text-sm font-bold text-emerald-700">Total Withdrawal Fees Collected</span>
-                    <span className="text-2xl font-black text-emerald-600">{formatCurrency(revenueStats.summary.withdrawalFeeRevenue)}</span>
+                    {toggleLabel && (
+                        <button
+                            type="button"
+                            onClick={() => setOnlyPositiveYield(v => !v)}
+                            className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition ${onlyPositiveYield
+                                ? 'bg-indigo-600 text-white border-indigo-600'
+                                : 'bg-white text-gray-600 border-gray-200 hover:bg-gray-50'
+                                }`}
+                        >
+                            {toggleLabel}
+                        </button>
+                    )}
+
+                    {showLedgerType && (
+                        <div className="flex gap-1 bg-gray-100 p-1 rounded-xl">
+                            {[
+                                { id: 'all', label: 'All' },
+                                { id: 'credit', label: 'Credits' },
+                                { id: 'debit', label: 'Debits' }
+                            ].map((opt) => (
+                                <button
+                                    key={opt.id}
+                                    type="button"
+                                    onClick={() => setLedgerTypeFilter(opt.id)}
+                                    className={`text-xs px-3 py-1 rounded-lg font-semibold transition ${ledgerTypeFilter === opt.id
+                                        ? 'bg-white text-indigo-700 shadow-sm'
+                                        : 'text-gray-500 hover:text-gray-800'
+                                        }`}
+                                >
+                                    {opt.label}
+                                </button>
+                            ))}
+                        </div>
+                    )}
                 </div>
-            )}
-        </section>
+
+                {rightAction}
+            </div>
+        </div>
     );
 
-    const renderAuditTable = () => (
-        <section className="space-y-8 animate-in fade-in slide-in-from-right-4 duration-500">
-            <div className="flex items-center gap-6">
-                <button
-                    onClick={() => setActiveRevenueType('overview')}
-                    className="p-4 bg-white border border-slate-200 rounded-2xl hover:bg-slate-900 hover:text-white transition-all shadow-sm group"
-                >
-                    <FaArrowLeft className="group-hover:-translate-x-1 transition-transform" />
-                </button>
-                <div>
-                    <h2 className="text-3xl font-black text-slate-900">
-                        {activeRevenueType === 'item' ? 'Sales Revenue Audits' : 'Logistics Revenue Audits'}
-                    </h2>
-                    <p className="text-slate-500 font-bold mt-1">Validated financial records for every order cycle.</p>
-                </div>
-            </div>
+    const renderAuditTable = () => {
+        const isItem = activeRevenueType === 'item';
+        const capturedStreamTotal = isItem
+            ? revenueStats.summary.itemSaleRevenue
+            : revenueStats.summary.deliveryRevenue;
+        const rows = drilldownData.rows;
 
-            <div className="bg-white rounded-[2.5rem] border border-slate-100 shadow-xl overflow-hidden overflow-x-auto">
-                <table className="w-full text-left border-collapse">
-                    <thead>
-                        <tr className="bg-slate-900 text-[10px] font-black uppercase text-slate-400 tracking-[0.3em]">
-                            <th className="px-10 py-8">Order Cycle</th>
-                            <th className="px-10 py-8 text-right">Platform Yield</th>
-                            <th className="px-10 py-8 text-right">{activeRevenueType === 'item' ? 'Marketer' : 'Agent'} Share</th>
-                            <th className="px-10 py-8 text-right">Actions</th>
-                        </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-50">
-                        {revenueStats.orders.length === 0 ? (
-                            <tr>
-                                <td colSpan="4" className="py-32 text-center">
-                                    <div className="w-24 h-24 bg-slate-50 rounded-3xl border border-slate-100 flex items-center justify-center mx-auto mb-8 text-slate-300 text-4xl">
-                                        <FaCogs />
-                                    </div>
-                                    <h3 className="text-2xl font-black text-slate-800 tracking-tight">Zero Financials Captured</h3>
-                                </td>
+        return (
+            <section className="bg-white rounded-2xl border border-gray-200 shadow-sm p-4 md:p-6 space-y-5">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-gray-100 pb-4">
+                    <div className="flex items-center gap-3">
+                        <button
+                            type="button"
+                            onClick={() => switchView('overview')}
+                            className="p-2 rounded-xl border border-gray-200 text-gray-600 hover:bg-gray-100 transition"
+                            title="Back to Overview"
+                        >
+                            <FaArrowLeft size={13} />
+                        </button>
+                        <div>
+                            <h2 className="text-lg font-bold text-gray-900">
+                                {isItem ? 'Sales Revenue Breakdown' : 'Logistics Revenue Breakdown'}
+                            </h2>
+                            <p className="text-xs text-gray-500 mt-0.5">
+                                Captured in Treasury: <strong className="text-emerald-700">{formatCurrency(capturedStreamTotal)}</strong>
+                                {' · '}
+                                {isItem ? 'Partner Marketer Commissions: ' : 'Agent Payouts: '}
+                                <strong className="text-gray-800">{formatCurrency(drilldownData.filteredPartnerTotal)}</strong>
+                            </p>
+                        </div>
+                    </div>
+                </div>
+
+                {renderDrilldownToolbar({
+                    searchPlaceholder: 'Search order # or product name...',
+                    toggleLabel: isItem ? 'Only orders with item yield > 0' : 'Only orders with delivery margin > 0'
+                })}
+
+                <div className="overflow-x-auto border border-gray-200 rounded-xl">
+                    <table className="w-full text-sm">
+                        <thead>
+                            <tr className="bg-gray-50 border-b border-gray-200 text-xs font-semibold text-gray-500 uppercase tracking-wide">
+                                <th className="px-4 py-3 text-left">Order</th>
+                                <th className="px-4 py-3 text-left">Date & Time</th>
+                                {isItem ? (
+                                    <>
+                                        <th className="px-4 py-3 text-center">Items</th>
+                                        <th className="px-4 py-3 text-right">Order Markup</th>
+                                        <th className="px-4 py-3 text-right">Marketer Share</th>
+                                        <th className="px-4 py-3 text-right">Platform Yield</th>
+                                    </>
+                                ) : (
+                                    <>
+                                        <th className="px-4 py-3 text-right">Delivery Fee Charged</th>
+                                        <th className="px-4 py-3 text-right">Agent Share</th>
+                                        <th className="px-4 py-3 text-right">Platform Margin</th>
+                                    </>
+                                )}
+                                <th className="px-4 py-3 text-right">Details</th>
                             </tr>
-                        ) : (
-                            revenueStats.orders.map((order) => (
-                                <tr key={order.id} className="hover:bg-blue-50/30 transition-all group">
-                                    <td className="px-10 py-8">
-                                        <div className="flex items-center gap-6">
-                                            <div className="bg-slate-900 text-white px-4 py-2 rounded-xl text-[10px] font-black tracking-widest shadow-lg group-hover:scale-110 transition-transform">
+                        </thead>
+                        <tbody className="divide-y divide-gray-100">
+                            {rows.length === 0 ? (
+                                <tr>
+                                    <td colSpan={isItem ? 7 : 6} className="py-14 text-center text-gray-500 text-sm">
+                                        No matching {isItem ? 'sales' : 'logistics'} records found for the selected filters.
+                                    </td>
+                                </tr>
+                            ) : (
+                                rows.map((order) => {
+                                    const yieldVal = isItem ? order.itemSaleRevenue : order.deliveryRevenue;
+                                    const partnerVal = isItem ? order.marketerRevenue : order.agentRevenue;
+                                    return (
+                                        <tr key={order.id} className="hover:bg-gray-50 transition">
+                                            <td className="px-4 py-3 font-mono text-xs font-bold text-indigo-700">
                                                 #{order.orderNumber}
-                                            </div>
-                                            <div>
-                                                <p className="font-black text-slate-900 text-sm">
-                                                    {new Date(order.createdAt).toLocaleDateString(undefined, { dateStyle: 'medium' })}
-                                                </p>
-                                                <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mt-0.5">
-                                                    {new Date(order.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                                                </p>
-                                            </div>
-                                        </div>
-                                    </td>
-                                    <td className="px-10 py-8 text-right">
-                                        <p className="text-xl font-black text-emerald-600">
-                                            {formatCurrency(activeRevenueType === 'item' ? order.itemSaleRevenue : order.deliveryRevenue)}
-                                        </p>
-                                        <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mt-1">Direct Rev</p>
-                                    </td>
-                                    <td className="px-10 py-8 text-right">
-                                        <p className="text-lg font-bold text-slate-900">
-                                            {formatCurrency(activeRevenueType === 'item' ? order.marketerRevenue : order.agentRevenue)}
-                                        </p>
-                                        <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest mt-1">Paid Out</p>
-                                    </td>
-                                    <td className="px-10 py-8 text-right">
-                                        <button
-                                            onClick={() => setSelectedRevenueOrder(order)}
-                                            className="px-6 py-3 bg-slate-50 text-slate-900 border border-slate-200 rounded-xl text-[10px] font-black uppercase tracking-widest hover:bg-slate-900 hover:text-white hover:border-slate-900 transition-all shadow-sm flex items-center gap-2 ml-auto"
-                                        >
-                                            <FaChevronRight size={10} /> Details
-                                        </button>
-                                    </td>
-                                </tr>
-                            ))
-                        )}
-                    </tbody>
-                </table>
-            </div>
-        </section>
-    );
-
-    const renderPlatformWalletLedger = () => (
-        <section className="space-y-8 animate-in fade-in slide-in-from-right-4 duration-500">
-            <div className="flex items-center gap-6">
-                <button
-                    onClick={() => setActiveRevenueType('overview')}
-                    className="p-4 bg-white border border-slate-200 rounded-2xl hover:bg-slate-900 hover:text-white transition-all shadow-sm group"
-                >
-                    <FaArrowLeft className="group-hover:-translate-x-1 transition-transform" />
-                </button>
-                <div>
-                    <h2 className="text-3xl font-black text-slate-900">Platform Wallet Ledger</h2>
-                    <p className="text-slate-500 font-bold mt-1">Detailed log of all platform credits and debits.</p>
+                                            </td>
+                                            <td className="px-4 py-3 text-xs text-gray-600 whitespace-nowrap">
+                                                {fmtDateTime(order.createdAt)}
+                                            </td>
+                                            {isItem ? (
+                                                <>
+                                                    <td className="px-4 py-3 text-center text-xs text-gray-600">
+                                                        {(order.items || []).length}
+                                                    </td>
+                                                    <td className="px-4 py-3 text-right text-gray-700 font-medium">
+                                                        {formatCurrency(order.totalMarkup ?? ((order.rawItemSaleDelta || 0) + (order.marketerRevenue || 0)))}
+                                                    </td>
+                                                    <td className="px-4 py-3 text-right text-gray-700 font-medium">
+                                                        {formatCurrency(partnerVal)}
+                                                    </td>
+                                                    <td className={`px-4 py-3 text-right font-bold ${yieldVal > 0 ? 'text-emerald-700' : 'text-gray-400'}`}>
+                                                        {formatCurrency(yieldVal)}
+                                                    </td>
+                                                </>
+                                            ) : (
+                                                <>
+                                                    <td className="px-4 py-3 text-right text-gray-700 font-medium">
+                                                        {formatCurrency(order.totalDeliveryFee ?? ((order.deliveryRevenue || 0) + (order.agentRevenue || 0)))}
+                                                    </td>
+                                                    <td className="px-4 py-3 text-right text-gray-700 font-medium">
+                                                        {formatCurrency(partnerVal)}
+                                                    </td>
+                                                    <td className={`px-4 py-3 text-right font-bold ${yieldVal > 0 ? 'text-emerald-700' : 'text-gray-400'}`}>
+                                                        {formatCurrency(yieldVal)}
+                                                    </td>
+                                                </>
+                                            )}
+                                            <td className="px-4 py-3 text-right">
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setSelectedRevenueOrder(order)}
+                                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold bg-indigo-50 text-indigo-700 hover:bg-indigo-100"
+                                                >
+                                                    <FaEye size={11} /> Breakdown
+                                                </button>
+                                            </td>
+                                        </tr>
+                                    );
+                                })
+                            )}
+                        </tbody>
+                    </table>
                 </div>
-            </div>
+            </section>
+        );
+    };
 
-            <div className="bg-white rounded-[2.5rem] border border-slate-100 shadow-xl overflow-hidden overflow-x-auto">
-                <table className="w-full text-left border-collapse">
-                    <thead>
-                        <tr className="bg-slate-900 text-[10px] font-black uppercase text-slate-400 tracking-[0.2em]">
-                            <th className="px-8 py-6">Date</th>
-                            <th className="px-8 py-6">Type</th>
-                            <th className="px-8 py-6">Source</th>
-                            <th className="px-8 py-6">Description</th>
-                            <th className="px-8 py-6 text-right">Amount</th>
-                        </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-50">
-                        {(!platformWallet?.transactions || platformWallet.transactions.length === 0) ? (
-                            <tr>
-                                <td colSpan="5" className="py-24 text-center">
-                                    <div className="w-20 h-20 bg-slate-50 rounded-3xl border border-slate-100 flex items-center justify-center mx-auto mb-6 text-slate-300 text-3xl">
-                                        <FaMoneyBillWave />
-                                    </div>
-                                    <h3 className="text-xl font-black text-slate-700">No transactions recorded</h3>
-                                    <p className="text-sm text-slate-400 mt-2">Platform income and withdrawals will appear here.</p>
-                                </td>
+    const renderWithdrawalTable = () => {
+        const rows = drilldownData.rows;
+        return (
+            <section className="bg-white rounded-2xl border border-gray-200 shadow-sm p-4 md:p-6 space-y-5">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-gray-100 pb-4">
+                    <div className="flex items-center gap-3">
+                        <button
+                            type="button"
+                            onClick={() => switchView('overview')}
+                            className="p-2 rounded-xl border border-gray-200 text-gray-600 hover:bg-gray-100 transition"
+                            title="Back to Overview"
+                        >
+                            <FaArrowLeft size={13} />
+                        </button>
+                        <div>
+                            <h2 className="text-lg font-bold text-gray-900">Withdrawal Fee Ledger</h2>
+                            <p className="text-xs text-gray-500 mt-0.5">
+                                Total Fees Collected: <strong className="text-emerald-700">{formatCurrency(revenueStats.summary.withdrawalFeeRevenue)}</strong>
+                                {' · '}Showing {rows.length} completed withdrawal records.
+                            </p>
+                        </div>
+                    </div>
+                    <Link
+                        to="/dashboard/finance/wallets?tab=withdrawals"
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-emerald-600 text-white rounded-xl text-xs font-bold hover:bg-emerald-700 w-fit"
+                    >
+                        Manage Withdrawals →
+                    </Link>
+                </div>
+
+                {renderDrilldownToolbar({
+                    searchPlaceholder: 'Search user, phone, method, reference...',
+                    toggleLabel: 'Only withdrawals with fee > 0'
+                })}
+
+                <div className="overflow-x-auto border border-gray-200 rounded-xl">
+                    <table className="w-full text-sm">
+                        <thead>
+                            <tr className="bg-gray-50 border-b border-gray-200 text-xs font-semibold text-gray-500 uppercase tracking-wide">
+                                <th className="px-4 py-3 text-left">TX ID</th>
+                                <th className="px-4 py-3 text-left">Date</th>
+                                <th className="px-4 py-3 text-left">User</th>
+                                <th className="px-4 py-3 text-left">Method & Ref</th>
+                                <th className="px-4 py-3 text-right">Requested</th>
+                                <th className="px-4 py-3 text-right">Fee Collected</th>
+                                <th className="px-4 py-3 text-right">Net Disbursed</th>
                             </tr>
-                        ) : (
-                            platformWallet.transactions.map(tx => (
-                                <tr key={tx.id} className="hover:bg-slate-50/50 transition-all">
-                                    <td className="px-8 py-5 text-sm text-slate-500">{new Date(tx.createdAt).toLocaleDateString()} {new Date(tx.createdAt).toLocaleTimeString()}</td>
-                                    <td className="px-8 py-5">
-                                        <span className={`text-[10px] font-black px-3 py-1 rounded-full uppercase tracking-wider ${tx.type === 'credit' ? 'bg-emerald-100 text-emerald-700' : 'bg-red-100 text-red-700'}`}>
-                                            {tx.type}
-                                        </span>
-                                    </td>
-                                    <td className="px-8 py-5">
-                                        <span className="text-[10px] font-black px-2 py-1 bg-slate-100 text-slate-500 rounded-full uppercase tracking-wider">
-                                            {tx.sourceType?.replace('_', ' ')}
-                                        </span>
-                                    </td>
-                                    <td className="px-8 py-5 text-sm text-slate-600 font-medium max-w-md truncate">{tx.description}</td>
-                                    <td className={`px-8 py-5 text-right font-black ${tx.type === 'credit' ? 'text-emerald-600' : 'text-red-500'}`}>
-                                        {tx.type === 'credit' ? '+' : '-'}{formatCurrency(tx.amount)}
+                        </thead>
+                        <tbody className="divide-y divide-gray-100">
+                            {rows.length === 0 ? (
+                                <tr>
+                                    <td colSpan={7} className="py-14 text-center text-gray-500 text-sm">
+                                        No withdrawal fee records found for the selected filters.
                                     </td>
                                 </tr>
-                            ))
-                        )}
-                    </tbody>
-                </table>
-            </div>
-        </section>
-    );
+                            ) : (
+                                rows.map(tx => (
+                                    <tr key={tx.id} className="hover:bg-gray-50 transition">
+                                        <td className="px-4 py-3 font-mono text-xs text-gray-500">#{tx.id}</td>
+                                        <td className="px-4 py-3 text-xs text-gray-600 whitespace-nowrap">{fmtDateTime(tx.createdAt)}</td>
+                                        <td className="px-4 py-3">
+                                            <div className="font-semibold text-gray-900">{tx.userName}</div>
+                                            <div className="text-[11px] text-gray-500">
+                                                {tx.userRole?.replace('_', ' ')} · {tx.userPhone}
+                                            </div>
+                                        </td>
+                                        <td className="px-4 py-3">
+                                            <span className="inline-block text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-gray-100 text-gray-700 mr-1.5">
+                                                {tx.paymentMethod}
+                                            </span>
+                                            <span className="font-mono text-xs text-gray-600">{tx.paymentReference}</span>
+                                        </td>
+                                        <td className="px-4 py-3 text-right font-medium text-gray-800">{formatCurrency(tx.amount)}</td>
+                                        <td className="px-4 py-3 text-right font-bold text-emerald-700">{formatCurrency(tx.fee)}</td>
+                                        <td className="px-4 py-3 text-right font-semibold text-gray-900">{formatCurrency(tx.netAmount)}</td>
+                                    </tr>
+                                ))
+                            )}
+                        </tbody>
+                    </table>
+                </div>
+            </section>
+        );
+    };
 
-    const handleWithdrawPlatformFunds = async (e) => {
-        e.preventDefault();
-        const formData = new FormData(e.target);
-        const amount = formData.get('amount');
-        const destination = formData.get('destination');
-        const reference = formData.get('reference');
-        const notes = formData.get('notes');
+    const renderPlatformWalletLedger = () => {
+        const rows = drilldownData.rows;
+        return (
+            <section className="bg-white rounded-2xl border border-gray-200 shadow-sm p-4 md:p-6 space-y-5">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-gray-100 pb-4">
+                    <div className="flex items-center gap-3">
+                        <button
+                            type="button"
+                            onClick={() => switchView('overview')}
+                            className="p-2 rounded-xl border border-gray-200 text-gray-600 hover:bg-gray-100 transition"
+                            title="Back to Overview"
+                        >
+                            <FaArrowLeft size={13} />
+                        </button>
+                        <div>
+                            <h2 className="text-lg font-bold text-gray-900">Platform Treasury Ledger</h2>
+                            <p className="text-xs text-gray-500 mt-0.5">
+                                Balance: <strong className="text-indigo-700">{formatCurrency(platformWallet?.balance)}</strong> · Total Earned:{' '}
+                                <strong className="text-emerald-700">{formatCurrency(platformWallet?.totalEarned)}</strong> · Total Withdrawn:{' '}
+                                <strong className="text-red-600">{formatCurrency(platformWallet?.totalWithdrawn)}</strong>
+                            </p>
+                        </div>
+                    </div>
+                    <Link
+                        to="/dashboard/finance/wallets?tab=treasury"
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-indigo-600 text-white rounded-xl text-xs font-bold hover:bg-indigo-700 w-fit"
+                    >
+                        Open in Wallet Hub →
+                    </Link>
+                </div>
 
-        try {
-            await adminApi.withdrawPlatformFunds({ amount, destination, reference, notes });
-            setIsWithdrawModalOpen(false);
-            // Refresh wallet
-            const walletRes = await adminApi.getPlatformWalletDetails();
-            if (walletRes?.data && walletRes.data.wallet) {
-                setPlatformWallet({ ...walletRes.data.wallet, transactions: walletRes.data.transactions });
-            }
-            alert('Platform funds withdrawn successfully!');
-        } catch (err) {
-            console.error('Withdrawal failed', err);
-            alert(err.response?.data?.message || 'Failed to process platform withdrawal.');
-        }
+                {renderDrilldownToolbar({
+                    searchPlaceholder: 'Search reference, source, description...',
+                    showLedgerType: true
+                })}
+
+                <div className="overflow-x-auto border border-gray-200 rounded-xl">
+                    <table className="w-full text-sm">
+                        <thead>
+                            <tr className="bg-gray-50 border-b border-gray-200 text-xs font-semibold text-gray-500 uppercase tracking-wide">
+                                <th className="px-4 py-3 text-left">TX ID</th>
+                                <th className="px-4 py-3 text-left">Date & Time</th>
+                                <th className="px-4 py-3 text-left">Type</th>
+                                <th className="px-4 py-3 text-left">Source</th>
+                                <th className="px-4 py-3 text-left">Reference</th>
+                                <th className="px-4 py-3 text-left">Description</th>
+                                <th className="px-4 py-3 text-right">Amount</th>
+                            </tr>
+                        </thead>
+                        <tbody className="divide-y divide-gray-100">
+                            {rows.length === 0 ? (
+                                <tr>
+                                    <td colSpan={7} className="py-14 text-center text-gray-500 text-sm">
+                                        No treasury transactions match the current filter.
+                                    </td>
+                                </tr>
+                            ) : (
+                                rows.map(tx => (
+                                    <tr key={tx.id} className="hover:bg-gray-50 transition">
+                                        <td className="px-4 py-3 font-mono text-xs text-gray-500">#{tx.id}</td>
+                                        <td className="px-4 py-3 text-xs text-gray-600 whitespace-nowrap">{fmtDateTime(tx.createdAt)}</td>
+                                        <td className="px-4 py-3">
+                                            <span className={`inline-block text-[11px] font-bold px-2 py-0.5 rounded-full uppercase ${tx.type === 'credit' ? 'bg-emerald-100 text-emerald-700' : 'bg-red-100 text-red-700'}`}>
+                                                {tx.type}
+                                            </span>
+                                        </td>
+                                        <td className="px-4 py-3">
+                                            <span className="inline-block text-xs px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 font-semibold">
+                                                {SOURCE_LABELS[tx.sourceType] || tx.sourceType?.replace('_', ' ') || '—'}
+                                            </span>
+                                        </td>
+                                        <td className="px-4 py-3 font-mono text-xs text-gray-600">{tx.referenceId || '—'}</td>
+                                        <td className="px-4 py-3 text-xs text-gray-700 max-w-md">{tx.description || '—'}</td>
+                                        <td className={`px-4 py-3 text-right font-bold whitespace-nowrap ${tx.type === 'credit' ? 'text-emerald-700' : 'text-red-600'}`}>
+                                            {tx.type === 'credit' ? '+' : '-'}{formatCurrency(tx.amount)}
+                                        </td>
+                                    </tr>
+                                ))
+                            )}
+                        </tbody>
+                    </table>
+                </div>
+            </section>
+        );
     };
 
     return (
-        <div className="p-8 max-w-[1600px] mx-auto space-y-12 bg-transparent min-h-screen">
+        <div className="p-4 md:p-6 max-w-7xl mx-auto space-y-6 bg-transparent min-h-screen">
+            <header className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+                <div className="flex items-center gap-3">
+                    <Link
+                        to="/dashboard/admin-tools"
+                        className="p-2 hover:bg-gray-100 rounded-xl text-gray-500 transition-colors border border-gray-200 bg-white"
+                        title="Back to Admin Tools"
+                    >
+                        <FaChevronRight className="rotate-180" size={13} />
+                    </Link>
+                    <div>
+                        <h1 className="text-2xl font-bold text-gray-900">System Revenue</h1>
+                        <p className="text-xs text-gray-500 mt-0.5">
+                            Live Platform Treasury earnings, revenue stream breakdowns, and order margin audits.
+                        </p>
+                    </div>
+                </div>
+                <div className="bg-white px-3.5 py-2 rounded-xl shadow-xs border border-gray-200 flex items-center gap-2 w-fit">
+                    <div className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></div>
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-gray-600">Live Financial Ledger</span>
+                </div>
+            </header>
+
+            {renderViewTabs()}
+
             {error && (
-                <div className="p-6 bg-rose-50 border border-rose-100 text-rose-700 rounded-3xl flex items-center justify-between">
-                    <p className="font-extrabold">{error}</p>
-                    <button onClick={() => window.location.reload()} className="px-6 py-2 bg-rose-600 text-white rounded-xl text-xs font-black uppercase tracking-widest">Retry</button>
+                <div className="p-4 bg-rose-50 border border-rose-200 text-rose-700 rounded-2xl flex items-center justify-between">
+                    <p className="font-semibold text-sm">{error}</p>
+                    <button onClick={fetchData} className="px-4 py-1.5 bg-rose-600 text-white rounded-xl text-xs font-bold">Retry</button>
                 </div>
             )}
 
-            {activeRevenueType === 'overview' ? renderOverview() : 
-             activeRevenueType === 'item' ? renderAuditTable() : 
-             activeRevenueType === 'delivery' ? renderAuditTable() :
-             activeRevenueType === 'withdrawal' ? renderWithdrawalTable() : 
-             activeRevenueType === 'wallet_ledger' ? renderPlatformWalletLedger() :
-             renderAuditTable()}
+            {activeRevenueType === 'overview' && renderOverview()}
+            {(activeRevenueType === 'item' || activeRevenueType === 'delivery') && renderAuditTable()}
+            {activeRevenueType === 'withdrawal' && renderWithdrawalTable()}
+            {activeRevenueType === 'wallet_ledger' && renderPlatformWalletLedger()}
 
-            {/* Item Extraction Modal ProjectPro */}
+            {/* Order Breakdown Modal */}
             {selectedRevenueOrder && (
-                <div className="fixed inset-0 z-[110] bg-slate-900/90 backdrop-blur-xl flex items-center justify-center p-4 md:p-10 animate-in fade-in duration-300">
-                    <div className="bg-white w-full max-w-5xl h-full max-h-[90vh] rounded-[3.5rem] shadow-2xl flex flex-col overflow-hidden animate-in zoom-in-95">
-                        <div className="p-12 border-b bg-slate-50 flex justify-between items-center">
+                <div className="fixed inset-0 z-[110] bg-slate-900/70 backdrop-blur-sm flex items-center justify-center p-4">
+                    <div className="bg-white w-full max-w-3xl max-h-[88vh] rounded-2xl shadow-2xl flex flex-col overflow-hidden">
+                        <div className="px-6 py-4 border-b border-gray-200 bg-gray-50 flex justify-between items-center">
                             <div>
-                                <span className="px-5 py-1.5 bg-slate-900 text-white text-[10px] font-black uppercase tracking-widest rounded-full">Earning Verification</span>
-                                <h2 className="text-4xl font-black text-slate-900 mt-4 tracking-tighter">Order #{selectedRevenueOrder.orderNumber}</h2>
+                                <p className="text-[11px] font-bold uppercase tracking-wider text-indigo-600">Order Revenue Breakdown</p>
+                                <h2 className="text-xl font-bold text-gray-900 mt-0.5">Order #{selectedRevenueOrder.orderNumber}</h2>
+                                <p className="text-xs text-gray-500">{fmtDateTime(selectedRevenueOrder.createdAt)}</p>
                             </div>
                             <button
                                 onClick={() => setSelectedRevenueOrder(null)}
-                                className="p-5 hover:bg-slate-200 rounded-3xl transition-all shadow-sm bg-white"
+                                className="p-2 hover:bg-gray-200 rounded-xl text-gray-500 transition"
                             >
-                                <FaTimes className="text-slate-400" size={24} />
+                                <FaTimes size={18} />
                             </button>
                         </div>
 
-                        <div className="flex-1 overflow-y-auto p-12 space-y-16">
-                            <section className="space-y-8">
-                                <h3 className="text-xs font-black text-slate-300 uppercase tracking-[0.5em]">Margin Control Audit</h3>
-                                <div className="bg-white rounded-[2.5rem] border border-slate-100 shadow-sm overflow-hidden text-sm">
-                                    <table className="w-full text-left">
-                                        <thead>
-                                            <tr className="bg-slate-50 text-[10px] font-black uppercase text-slate-400 tracking-widest">
-                                                <th className="px-8 py-6">Product</th>
-                                                <th className="px-8 py-6 text-right">Retail</th>
-                                                <th className="px-8 py-6 text-right">Acquisition</th>
-                                                <th className="px-8 py-6 text-right">Qty</th>
-                                                <th className="px-8 py-6 text-right">Yield</th>
-                                            </tr>
-                                        </thead>
-                                        <tbody className="divide-y divide-slate-50">
-                                            {selectedRevenueOrder.items?.map((item) => (
-                                                <tr key={item.id} className="hover:bg-slate-50/50 transition-colors">
-                                                    <td className="px-8 py-8">
-                                                        <p className="font-black text-slate-800">{item.name}</p>
-                                                    </td>
-                                                    <td className="px-8 py-8 text-right font-bold">{formatCurrency(item.sellingPrice)}</td>
-                                                    <td className="px-8 py-8 text-right text-slate-400">{formatCurrency(item.basePrice)}</td>
-                                                    <td className="px-8 py-8 text-right font-black">{item.quantity}</td>
-                                                    <td className="px-8 py-8 text-right font-black text-emerald-600">+{formatCurrency(item.markup)}</td>
-                                                </tr>
-                                            ))}
-                                        </tbody>
-                                    </table>
+                        <div className="flex-1 overflow-y-auto p-6 space-y-5">
+                            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                                <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
+                                    <p className="text-[11px] font-semibold text-gray-500 uppercase">Item Platform Yield</p>
+                                    <p className="text-lg font-black text-emerald-700 mt-0.5">{formatCurrency(selectedRevenueOrder.itemSaleRevenue)}</p>
                                 </div>
-                            </section>
+                                <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
+                                    <p className="text-[11px] font-semibold text-gray-500 uppercase">Marketer Share</p>
+                                    <p className="text-lg font-bold text-gray-800 mt-0.5">{formatCurrency(selectedRevenueOrder.marketerRevenue)}</p>
+                                </div>
+                                <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
+                                    <p className="text-[11px] font-semibold text-gray-500 uppercase">Delivery Margin</p>
+                                    <p className="text-lg font-black text-blue-700 mt-0.5">{formatCurrency(selectedRevenueOrder.deliveryRevenue)}</p>
+                                </div>
+                                <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
+                                    <p className="text-[11px] font-semibold text-gray-500 uppercase">Agent Share</p>
+                                    <p className="text-lg font-bold text-gray-800 mt-0.5">{formatCurrency(selectedRevenueOrder.agentRevenue)}</p>
+                                </div>
+                            </div>
 
-                            <div className="grid md:grid-cols-2 gap-10 pb-10">
-                                <div className="bg-indigo-600 p-10 rounded-[3rem] text-white">
-                                    <h4 className="text-[10px] font-black uppercase opacity-60 tracking-[0.3em] mb-8">Sales Distribution</h4>
-                                    <div className="flex justify-between items-center bg-white/10 p-4 rounded-2xl mb-4">
-                                        <span className="text-xs font-bold">Platform Yield</span>
-                                        <span className="text-2xl font-black">{formatCurrency(selectedRevenueOrder.itemSaleRevenue)}</span>
-                                    </div>
-                                </div>
-                                <div className="bg-cyan-600 p-10 rounded-[3rem] text-white">
-                                    <h4 className="text-[10px] font-black uppercase opacity-60 tracking-[0.3em] mb-8">Logistics Distribution</h4>
-                                    <div className="flex justify-between items-center bg-white/10 p-4 rounded-2xl mb-4">
-                                        <span className="text-xs font-bold">Network Yield</span>
-                                        <span className="text-2xl font-black">{formatCurrency(selectedRevenueOrder.deliveryRevenue)}</span>
-                                    </div>
-                                </div>
+                            <div className="border border-gray-200 rounded-xl overflow-hidden">
+                                <table className="w-full text-sm">
+                                    <thead>
+                                        <tr className="bg-gray-50 border-b border-gray-200 text-xs font-semibold text-gray-500 uppercase">
+                                            <th className="px-4 py-2.5 text-left">Item</th>
+                                            <th className="px-4 py-2.5 text-right">Base Price</th>
+                                            <th className="px-4 py-2.5 text-right">Sold Price</th>
+                                            <th className="px-4 py-2.5 text-center">Qty</th>
+                                            <th className="px-4 py-2.5 text-right">Markup</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-gray-100">
+                                        {(selectedRevenueOrder.items || []).map((item) => (
+                                            <tr key={item.id} className="hover:bg-gray-50">
+                                                <td className="px-4 py-2.5 font-semibold text-gray-800">{item.name}</td>
+                                                <td className="px-4 py-2.5 text-right text-gray-500">{formatCurrency(item.basePrice)}</td>
+                                                <td className="px-4 py-2.5 text-right font-medium text-gray-800">{formatCurrency(item.sellingPrice)}</td>
+                                                <td className="px-4 py-2.5 text-center font-semibold">{item.quantity}</td>
+                                                <td className={`px-4 py-2.5 text-right font-bold ${Number(item.markup) >= 0 ? 'text-emerald-700' : 'text-red-600'}`}>
+                                                    {Number(item.markup) >= 0 ? '+' : ''}{formatCurrency(item.markup)}
+                                                </td>
+                                            </tr>
+                                        ))}
+                                    </tbody>
+                                </table>
                             </div>
                         </div>
 
-                        <div className="p-10 bg-slate-50 border-t flex justify-end">
-                            <button onClick={() => setSelectedRevenueOrder(null)} className="px-14 py-5 bg-slate-900 text-white font-black uppercase text-xs tracking-[0.3em] rounded-3xl">Exit Audit</button>
+                        <div className="px-6 py-3.5 bg-gray-50 border-t border-gray-200 flex justify-end">
+                            <button
+                                onClick={() => setSelectedRevenueOrder(null)}
+                                className="px-5 py-2 bg-slate-900 text-white font-semibold text-xs rounded-xl hover:bg-slate-800"
+                            >
+                                Close
+                            </button>
                         </div>
                     </div>
                 </div>
@@ -556,44 +920,72 @@ export default function SystemRevenue() {
 
             {/* Platform Withdrawal Modal */}
             {isWithdrawModalOpen && isSuperAdmin && (
-                <div className="fixed inset-0 z-[120] bg-slate-900/90 backdrop-blur-xl flex items-center justify-center p-4 md:p-10 animate-in fade-in duration-300">
-                    <form onSubmit={handleWithdrawPlatformFunds} className="bg-white w-full max-w-lg rounded-3xl shadow-2xl flex flex-col overflow-hidden animate-in zoom-in-95">
-                        <div className="p-8 border-b bg-slate-50 flex justify-between items-center">
+                <div className="fixed inset-0 z-[120] bg-slate-900/70 backdrop-blur-sm flex items-center justify-center p-4">
+                    <form onSubmit={handleWithdrawPlatformFunds} className="bg-white w-full max-w-md rounded-2xl shadow-2xl flex flex-col overflow-hidden">
+                        <div className="px-6 py-4 border-b border-gray-200 bg-gray-50 flex justify-between items-center">
                             <div>
-                                <h2 className="text-2xl font-black text-slate-900 tracking-tighter">Withdraw Platform Funds</h2>
-                                <p className="text-sm text-slate-500 mt-1 font-medium">Available: {formatCurrency(platformWallet?.balance)}</p>
+                                <h2 className="text-lg font-bold text-gray-900">Withdraw Platform Funds</h2>
+                                <p className="text-xs text-gray-500 mt-0.5">Available: {formatCurrency(platformWallet?.balance)}</p>
                             </div>
                             <button
                                 type="button"
                                 onClick={() => setIsWithdrawModalOpen(false)}
-                                className="p-3 hover:bg-slate-200 rounded-2xl transition-all"
+                                className="p-2 hover:bg-gray-200 rounded-xl text-gray-500 transition"
                             >
-                                <FaTimes className="text-slate-400" />
+                                <FaTimes size={16} />
                             </button>
                         </div>
-                        <div className="p-8 space-y-6">
-                            <div>
-                                <label className="block text-xs font-black uppercase tracking-widest text-slate-400 mb-2">Amount (KES)</label>
-                                <input type="number" name="amount" min="1" max={platformWallet?.balance} step="0.01" required className="w-full p-4 border border-slate-200 rounded-2xl font-bold bg-slate-50 focus:ring-4 focus:ring-emerald-500/20 focus:border-emerald-500 transition-all outline-none" placeholder="e.g. 5000" />
+                        <div className="p-5 space-y-4">
+                            <div className="grid grid-cols-2 gap-2">
+                                <button
+                                    type="button"
+                                    onClick={() => setWithdrawMode('wallet')}
+                                    className={`py-2 px-3 rounded-xl text-xs font-semibold border transition ${withdrawMode === 'wallet' ? 'bg-emerald-50 border-emerald-500 text-emerald-700' : 'bg-white border-gray-200 text-gray-600'}`}
+                                >
+                                    To Main Wallet
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => setWithdrawMode('external')}
+                                    className={`py-2 px-3 rounded-xl text-xs font-semibold border transition ${withdrawMode === 'external' ? 'bg-indigo-50 border-indigo-500 text-indigo-700' : 'bg-white border-gray-200 text-gray-600'}`}
+                                >
+                                    External Payout
+                                </button>
                             </div>
+
                             <div>
-                                <label className="block text-xs font-black uppercase tracking-widest text-slate-400 mb-2">Destination Account</label>
-                                <input type="text" name="destination" required className="w-full p-4 border border-slate-200 rounded-2xl font-bold bg-slate-50 focus:ring-4 focus:ring-emerald-500/20 focus:border-emerald-500 transition-all outline-none" placeholder="e.g. Paybill 123456" />
+                                <label className="block text-xs font-semibold text-gray-700 mb-1">Amount (KES)</label>
+                                <input type="number" name="amount" min="1" max={platformWallet?.balance} step="0.01" required className="w-full px-3.5 py-2 border border-gray-300 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500" placeholder="e.g. 500" />
                             </div>
+
+                            {withdrawMode === 'wallet' ? (
+                                <div>
+                                    <label className="block text-xs font-semibold text-gray-700 mb-1">Target Wallet ID or Email (Optional)</label>
+                                    <input type="text" name="recipientIdentifier" className="w-full px-3.5 py-2 border border-gray-300 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500" placeholder="Leave blank to transfer to your own Main Wallet" />
+                                    <p className="text-[11px] text-gray-500 mt-1">Once in Main Wallet, withdraw via M-Pesa, Paybill, or Bank in Customer Wallet.</p>
+                                </div>
+                            ) : (
+                                <>
+                                    <div>
+                                        <label className="block text-xs font-semibold text-gray-700 mb-1">Destination Account</label>
+                                        <input type="text" name="destination" required className="w-full px-3.5 py-2 border border-gray-300 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500" placeholder="e.g. Paybill 123456 / M-Pesa 07..." />
+                                    </div>
+                                    <div>
+                                        <label className="block text-xs font-semibold text-gray-700 mb-1">Reference Number</label>
+                                        <input type="text" name="reference" required className="w-full px-3.5 py-2 border border-gray-300 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500" placeholder="e.g. MPESA-ABCDEF1234" />
+                                    </div>
+                                </>
+                            )}
                             <div>
-                                <label className="block text-xs font-black uppercase tracking-widest text-slate-400 mb-2">Reference Number</label>
-                                <input type="text" name="reference" required className="w-full p-4 border border-slate-200 rounded-2xl font-bold bg-slate-50 focus:ring-4 focus:ring-emerald-500/20 focus:border-emerald-500 transition-all outline-none" placeholder="e.g. MPESA-ABCDEF1234" />
-                            </div>
-                            <div>
-                                <label className="block text-xs font-black uppercase tracking-widest text-slate-400 mb-2">Notes</label>
-                                <textarea name="notes" rows="2" className="w-full p-4 border border-slate-200 rounded-2xl text-sm bg-slate-50 focus:ring-4 focus:ring-emerald-500/20 focus:border-emerald-500 transition-all outline-none" placeholder="Optional notes..."></textarea>
+                                <label className="block text-xs font-semibold text-gray-700 mb-1">Notes</label>
+                                <textarea name="notes" rows="2" className="w-full px-3.5 py-2 border border-gray-300 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500" placeholder="Optional notes..."></textarea>
                             </div>
                         </div>
-                        <div className="p-8 border-t bg-slate-50 flex justify-end gap-4">
-                            <button type="button" onClick={() => setIsWithdrawModalOpen(false)} className="px-8 py-4 rounded-xl font-bold text-slate-600 hover:bg-slate-200 transition-all">
+                        <div className="px-6 py-3.5 border-t border-gray-200 bg-gray-50 flex justify-end gap-2">
+                            <button type="button" onClick={() => setIsWithdrawModalOpen(false)} className="px-4 py-2 rounded-xl text-sm font-medium bg-gray-100 text-gray-700 hover:bg-gray-200">
                                 Cancel
                             </button>
-                            <button type="submit" className="px-8 py-4 rounded-xl font-black bg-emerald-500 hover:bg-emerald-400 text-black transition-all shadow-[0_0_20px_rgba(16,185,129,0.3)] hover:shadow-[0_0_30px_rgba(16,185,129,0.4)]">
+                            <button type="submit" className="px-4 py-2 rounded-xl text-sm font-semibold bg-emerald-600 hover:bg-emerald-700 text-white">
                                 Confirm Withdrawal
                             </button>
                         </div>

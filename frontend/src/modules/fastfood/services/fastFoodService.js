@@ -59,20 +59,21 @@ class FastFoodService {
   }
 
   // Restore deleted fast food item
-  async restoreFastFood(id) {
-    const response = await api.post(`/fast-food/restore/${id}`);
+  async restoreFastFood(id, password) {
+    const response = await api.post(`/fast-food/restore/${id}`, password ? { password } : {});
     return response.data;
   }
 
   // Permanently delete fast food item
-  async permanentlyDeleteFastFood(id) {
-    const response = await api.delete(`/fast-food/permanent/${id}`);
+  async permanentlyDeleteFastFood(id, password) {
+    const config = password ? { data: { password } } : {};
+    const response = await api.delete(`/fast-food/permanent/${id}`, config);
     return response.data;
   }
 
   // Get available items for a vendor
   async getAvailableItems(vendorId) {
-    const response = await api.get(`/fast-food/available/${vendorId}`);
+    const response = await api.get(`/fast-food?vendor=${encodeURIComponent(vendorId)}&view=public`);
     return response.data;
   }
 
@@ -85,32 +86,30 @@ class FastFoodService {
 
   // Add review to fast food item
   async addReview(id, reviewData) {
-    const response = await api.post(`/fast-food/${id}/reviews`, reviewData);
+    const response = await api.post('/fastfood/reviews', {
+      fastFoodId: id,
+      ...reviewData
+    });
     return response.data;
   }
 
-  // Update order count
-  async updateOrderCount(id) {
-    const response = await api.patch(`/fast-food/${id}/order-count`);
-    return response.data;
-  }
-
-  // Upload review image
-  async uploadReviewImage(formData) {
-    const response = await api.post('/fast-food/upload-review-image', formData);
+  // Get public reviews for fast food item
+  async getItemReviews(id) {
+    const response = await api.get(`/fastfood/reviews/item/${id}`);
     return response.data;
   }
 
   // Get categories
   async getCategories() {
-    const response = await api.get('/fast-food/categories');
+    const response = await api.get('/categories');
     return response.data;
   }
 
   // Check availability
   async checkAvailability(id) {
-    const response = await api.get(`/fast-food/${id}/availability`);
-    return response.data;
+    const response = await api.get(`/fast-food/${id}`);
+    const item = response.data?.data || response.data;
+    return { success: true, data: this.getAvailabilityStatus(item) };
   }
 
   // Utility methods

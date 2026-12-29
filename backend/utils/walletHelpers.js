@@ -58,86 +58,128 @@ const creditPending = async (userId, amount, description, orderId = null, transa
  * Includes protection against double-processing.
  */
 const moveToSuccess = async (userId, amount, orderNumber, description, orderId = null, transaction = null, walletType = null) => {
-    if (amount <= 0) return;
+    const numericAmount = Number(amount || 0);
+    if (!userId || numericAmount <= 0) return false;
 
     const { PlatformConfig } = require('../database/models.registry');
 
-    const wallet = await Wallet.findOne({
+    let wallet = await Wallet.findOne({
         where: { userId },
         transaction,
         lock: transaction ? transaction.LOCK.UPDATE : false
     });
+    if (!wallet && orderId && walletType) {
+        wallet = await Wallet.create(
+            { userId, balance: 0, pendingBalance: 0, successBalance: 0 },
+            { transaction }
+        );
+    }
+    if (!wallet) return false;
 
-    if (wallet) {
-        // 1. Find the pending transaction to clear
-        const txWhere = { userId, status: 'pending' };
-        if (orderId) {
-            txWhere.orderId = orderId;
-        } else {
-            txWhere.description = { [Op.like]: `%#${orderNumber}%` };
-        }
-        if (walletType) {
-            txWhere.walletType = walletType;
-        }
+    const isSqlite = sequelize.getDialect() === 'sqlite';
+    const maxFunc = isSqlite ? 'MAX' : 'GREATEST';
 
-        const tx = await Transaction.findOne({
-            where: txWhere,
-            transaction,
-            lock: transaction ? transaction.LOCK.UPDATE : false
-        });
+    // 1. Find the pending transaction to clear
+    const txWhere = { userId, status: 'pending' };
+    if (orderId) {
+        txWhere.orderId = orderId;
+    } else {
+        txWhere.description = { [Op.like]: `%#${orderNumber}%` };
+    }
+    if (walletType) {
+        txWhere.walletType = walletType;
+    }
 
-        if (!tx) {
-            console.warn(`[walletHelpers] No pending transaction found for order ${orderId || orderNumber}. Skipping moveToSuccess.`);
-            return;
-        }
+    let tx = await Transaction.findOne({
+        where: txWhere,
+        transaction,
+        lock: transaction ? transaction.LOCK.UPDATE : false
+    });
 
-        // 2. Atomic Balance Swap
-        // We use GREATEST(0, ...) for MySQL and MAX(0, ...) for SQLite. 
-        // For portability, we can check the dialect or just rely on the tx existence as a guard.
-        const isSqlite = sequelize.getDialect() === 'sqlite';
-        const maxFunc = isSqlite ? 'MAX' : 'GREATEST';
-
+    if (tx) {
+        // Pending -> Success transition
+        const clearAmt = Number(tx.amount || numericAmount) || numericAmount;
         await wallet.update({
-            pendingBalance: sequelize.literal(`${maxFunc}(0, pendingBalance - ${amount})`),
-            successBalance: sequelize.literal(`successBalance + ${amount}`)
+            pendingBalance: sequelize.literal(`${maxFunc}(0, pendingBalance - ${clearAmt})`),
+            successBalance: sequelize.literal(`successBalance + ${clearAmt}`)
         }, { transaction });
 
-        // 3. Update Transaction status
         await tx.update({
             status: 'success',
             walletType: walletType || tx.walletType,
-            description: tx.description + ' (Cleared)'
+            description: String(tx.description || description || '').includes('(Cleared)')
+                ? tx.description
+                : `${tx.description || description} (Cleared)`
+        }, { transaction });
+    } else {
+        // Guard against double-crediting if already cleared or paid for this order + role
+        if (orderId) {
+            const alreadyProcessed = await Transaction.findOne({
+                where: {
+                    userId,
+                    orderId,
+                    type: 'credit',
+                    status: { [Op.in]: ['success', 'completed'] },
+                    ...(walletType ? { walletType } : {})
+                },
+                transaction
+            });
+            if (alreadyProcessed) {
+                return false;
+            }
+        }
+
+        // Direct fallback credit into Success (e.g., Station Manager fee finalized on completion,
+        // or delivery/order completed when no prior pending credit existed)
+        if (!orderId || !walletType) {
+            console.warn(`[walletHelpers] No pending transaction found for order ${orderId || orderNumber}. Skipping moveToSuccess.`);
+            return false;
+        }
+
+        await wallet.update({
+            successBalance: sequelize.literal(`successBalance + ${numericAmount}`)
         }, { transaction });
 
-        const successTxId = tx.id;
-
-        // 4. CHECK FOR AUTOMATIC PAYOUT / VERIFICATION MODE
-        try {
-            // Check specific delivery payout setting
-            const autoPayoutConfig = await PlatformConfig.findOne({
-                where: { key: 'automatic_delivery_payout_enabled' },
-                transaction
-            });
-
-            // Check general earning verification setting (for Sellers, Marketers, etc.)
-            const autoVerifyConfig = await PlatformConfig.findOne({
-                where: { key: 'automatic_earning_verification_enabled' },
-                transaction
-            });
-
-            const isDeliveryAgent = walletType === 'delivery_agent' || tx.walletType === 'delivery_agent';
-            const shouldAutoVerify =
-                (isDeliveryAgent && autoPayoutConfig?.value === 'true') ||
-                (!isDeliveryAgent && autoVerifyConfig?.value === 'true');
-
-            if (shouldAutoVerify) {
-                console.log(`[walletHelpers] Auto-verification triggered for user ${userId} (${walletType || 'unknown role'}). Moving ${amount} to balance.`);
-                await moveToPaid(userId, amount, successTxId, transaction);
-            }
-        } catch (error) {
-            console.error('[walletHelpers] Error checking automatic verification configs:', error);
-        }
+        tx = await Transaction.create({
+            userId,
+            amount: numericAmount,
+            type: 'credit',
+            status: 'success',
+            description: `${description || `Earning for Order #${orderNumber}`} (Cleared)`,
+            orderId,
+            walletType
+        }, { transaction });
     }
+
+    const successTxId = tx.id;
+    const settledAmount = Number(tx.amount || numericAmount);
+
+    // 4. CHECK FOR AUTOMATIC PAYOUT / VERIFICATION MODE
+    try {
+        const autoPayoutConfig = await PlatformConfig.findOne({
+            where: { key: 'automatic_delivery_payout_enabled' },
+            transaction
+        });
+
+        const autoVerifyConfig = await PlatformConfig.findOne({
+            where: { key: 'automatic_earning_verification_enabled' },
+            transaction
+        });
+
+        const isDeliveryAgent = walletType === 'delivery_agent' || tx.walletType === 'delivery_agent';
+        const shouldAutoVerify =
+            (isDeliveryAgent && autoPayoutConfig?.value === 'true') ||
+            (!isDeliveryAgent && autoVerifyConfig?.value === 'true');
+
+        if (shouldAutoVerify) {
+            console.log(`[walletHelpers] Auto-verification triggered for user ${userId} (${walletType || 'unknown role'}). Moving ${settledAmount} to balance.`);
+            await moveToPaid(userId, settledAmount, successTxId, transaction);
+        }
+    } catch (error) {
+        console.error('[walletHelpers] Error checking automatic verification configs:', error);
+    }
+
+    return true;
 };
 
 /**
@@ -188,7 +230,7 @@ const moveToPaid = async (userId, amount, transactionId = null, transaction = nu
 /**
  * Reverts a pending credit (e.g. if assignment is rejected/cancelled).
  */
-const revertPending = async (userId, amount, orderId, transaction = null) => {
+const revertPending = async (userId, amount, orderId, transaction = null, walletType = null) => {
     if (amount <= 0) return;
 
     const wallet = await Wallet.findOne({
@@ -202,8 +244,11 @@ const revertPending = async (userId, amount, orderId, transaction = null) => {
         const maxFunc = isSqlite ? 'MAX' : 'GREATEST';
 
         // Find the pending transaction first to ensure it exists and hasn't been reverted yet
+        const txWhere = { userId, orderId, status: 'pending' };
+        if (walletType) txWhere.walletType = walletType;
+
         const tx = await Transaction.findOne({
-            where: { userId, orderId, status: 'pending' },
+            where: txWhere,
             transaction,
             lock: transaction ? transaction.LOCK.UPDATE : false
         });
@@ -219,6 +264,104 @@ const revertPending = async (userId, amount, orderId, transaction = null) => {
             }, { transaction });
         }
     }
+};
+
+/**
+ * Shared order-delivery clearance: moves Seller, Service Provider, and Marketer earnings
+ * from Pending ('pending') to Success ('success', or 'completed' when auto-verify is enabled).
+ */
+const clearOrderRoleEarnings = async (order, transaction = null) => {
+    if (!order || !order.id) return;
+    const { OrderItem, Commission, Product, FastFood, Service } = require('../database/models.registry');
+
+    const items = await OrderItem.findAll({
+        where: { orderId: order.id },
+        include: [
+            { model: Product, attributes: ['id', 'sellerId', 'basePrice'], required: false },
+            { model: FastFood, attributes: ['id', 'vendor', 'basePrice'], required: false },
+            { model: Service, attributes: ['id', 'userId', 'basePrice'], required: false }
+        ],
+        transaction
+    });
+
+    const ownerTotals = new Map();
+    for (const item of items) {
+        const isService = item.itemType === 'service' || !!item.serviceId;
+        const walletType = isService ? 'service_provider' : 'seller';
+        const ownerId =
+            item.sellerId ||
+            item.Product?.sellerId ||
+            item.FastFood?.vendor ||
+            item.Service?.userId ||
+            order.sellerId;
+
+        if (!ownerId) continue;
+        const qty = Number(item.quantity || 1);
+        const unitBase = Number(
+            item.Product?.basePrice ||
+            item.FastFood?.basePrice ||
+            item.Service?.basePrice ||
+            item.price ||
+            0
+        );
+        const itemAmount = unitBase > 0 ? unitBase * qty : Number(item.total || 0);
+        if (itemAmount <= 0) continue;
+
+        const key = `${ownerId}:${walletType}`;
+        const prev = ownerTotals.get(key) || { ownerId, walletType, amount: 0 };
+        prev.amount += itemAmount;
+        ownerTotals.set(key, prev);
+    }
+
+    // Fallback for single-seller orders without hydrated OrderItems
+    if (ownerTotals.size === 0 && order.sellerId) {
+        const fallbackAmt = Math.max(0, Number(order.total || 0) - Number(order.deliveryFee || 0));
+        if (fallbackAmt > 0) {
+            ownerTotals.set(`${order.sellerId}:seller`, {
+                ownerId: order.sellerId,
+                walletType: 'seller',
+                amount: fallbackAmt
+            });
+        }
+    }
+
+    for (const entry of ownerTotals.values()) {
+        await moveToSuccess(
+            entry.ownerId,
+            Number(entry.amount.toFixed(2)),
+            order.orderNumber,
+            entry.walletType === 'service_provider'
+                ? `Service Earning for Order #${order.orderNumber}`
+                : `Sale Earning for Order #${order.orderNumber}`,
+            order.id,
+            transaction,
+            entry.walletType
+        );
+    }
+
+    // Clear all pending commissions for marketers involved in this order
+    const commissions = await Commission.findAll({
+        where: { orderId: order.id },
+        transaction
+    });
+    let totalCommission = 0;
+    for (const comm of commissions) {
+        totalCommission += Number(comm.commissionAmount || 0);
+        if (comm.status === 'pending') {
+            await moveToSuccess(
+                comm.marketerId,
+                comm.commissionAmount,
+                order.orderNumber,
+                `Commission Earning for Order #${order.orderNumber}`,
+                order.id,
+                transaction,
+                'marketer'
+            );
+            await comm.update({ status: 'success' }, { transaction });
+        }
+    }
+
+    return { totalCommission };
 };
 
 const DEFAULT_WITHDRAWAL_TIERS = [
@@ -441,6 +584,7 @@ module.exports = {
     moveToSuccess,
     moveToPaid,
     revertPending,
+    clearOrderRoleEarnings,
     DEFAULT_WITHDRAWAL_TIERS,
     calculateWithdrawalFee,
     getUserRoleBalances,

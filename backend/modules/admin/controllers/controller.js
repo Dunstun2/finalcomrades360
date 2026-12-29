@@ -28,7 +28,7 @@ const { emitRealtimeUpdate } = require('../../../utils/realtimeEmitter');
 const { Op, fn, col, literal } = require('sequelize');
 const bcrypt = require('bcryptjs');
 const { normalizeKenyanPhone, validateKenyanPhone } = require('../../../middleware/validators');
-const { moveToSuccess } = require('../../../utils/walletHelpers');
+const { moveToSuccess, moveToPaid } = require('../../../utils/walletHelpers');
 const cacheService = require('../../../scripts/services/cacheService');
 const {
   getVendorFastFoodFeesMap,
@@ -1815,7 +1815,7 @@ const bulkPayCommissions = async (req, res) => {
     }
 
     const commissions = await Commission.findAll({
-      where: { id: ids, status: 'pending' },
+      where: { id: ids, status: { [Op.in]: ['pending', 'success'] } },
       include: [{ model: Order, as: 'Order' }],
       transaction: t,
       lock: t.LOCK.UPDATE
@@ -1823,19 +1823,36 @@ const bulkPayCommissions = async (req, res) => {
 
     let updatedCount = 0;
     for (const comm of commissions) {
-      // 1. Move from Pending to Success Balance (if not already done by delivery logic)
-      // Note: moveToSuccess is idempotent and uses atomic increments
-      await moveToSuccess(
-        comm.marketerId,
-        comm.commissionAmount,
-        comm.Order?.orderNumber || 'MANUAL',
-        'Commission Earning (Manual Payout)',
-        comm.orderId,
-        t,
-        'marketer'
-      );
+      // 1. Move from Pending -> Success if still pending
+      if (comm.status === 'pending') {
+        await moveToSuccess(
+          comm.marketerId,
+          comm.commissionAmount,
+          comm.Order?.orderNumber || 'MANUAL',
+          'Commission Earning (Manual Payout)',
+          comm.orderId,
+          t,
+          'marketer'
+        );
+      }
 
-      // 2. Update status to paid
+      // 2. Advance the cleared marketer Transaction from Success -> Available (Paid)
+      const successTx = await WalletTransaction.findOne({
+        where: {
+          userId: comm.marketerId,
+          orderId: comm.orderId,
+          type: 'credit',
+          walletType: 'marketer',
+          status: 'success'
+        },
+        transaction: t,
+        lock: t.LOCK.UPDATE
+      });
+      if (successTx) {
+        await moveToPaid(comm.marketerId, successTx.amount, successTx.id, t);
+      }
+
+      // 3. Update commission status to paid
       await comm.update({
         status: 'paid',
         paidAt: new Date()
@@ -2698,19 +2715,34 @@ const getRevenueAnalytics = async (req, res) => {
       order: [['createdAt', 'DESC']]
     });
 
-    let totalItemSaleRevenue = 0; // Platform share
+    let totalOrderItemEstimate = 0;
     let totalMarketerRevenue = 0;
-    let totalDeliveryRevenue = 0; // Platform share
+    let totalOrderDeliveryEstimate = 0;
     let totalAgentRevenue = 0;
+    let totalOrderSubsidy = 0;
 
-    // Aggregate withdrawal fees from completed withdrawal transactions
-    const { Transaction } = require('../../../database/models.registry');
+    // Query actual PlatformWallet ledger credits as the single source of truth for captured revenue streams
+    const { Transaction, PlatformTransaction } = require('../../../database/models.registry');
+    const platformCredits = PlatformTransaction
+      ? await PlatformTransaction.findAll({
+          where: { type: 'credit' },
+          attributes: ['sourceType', 'amount'],
+          raw: true
+        })
+      : [];
+
+    const capturedBySource = platformCredits.reduce((acc, row) => {
+      const src = String(row.sourceType || 'other');
+      acc[src] = (acc[src] || 0) + parseFloat(row.amount || 0);
+      return acc;
+    }, {});
+
     const withdrawalTxRows = await Transaction.findAll({
       where: { type: 'debit', status: 'completed' },
       include: [{ model: User, as: 'user', attributes: ['id', 'name', 'role', 'phone'] }],
       order: [['createdAt', 'DESC']]
     });
-    const totalWithdrawalFees = withdrawalTxRows.reduce((sum, t) => sum + parseFloat(t.fee || 0), 0);
+    const rawWithdrawalFees = withdrawalTxRows.reduce((sum, t) => sum + parseFloat(t.fee || 0), 0);
     const withdrawalTransactions = withdrawalTxRows.map(t => {
       let meta = {};
       try { meta = t.metadata ? (typeof t.metadata === 'string' ? JSON.parse(t.metadata) : t.metadata) : {}; } catch { }
@@ -2749,37 +2781,55 @@ const getRevenueAnalytics = async (req, res) => {
 
       // Marketer Share: Sum of all commissions for this order
       const marketerShare = order.Commissions ? order.Commissions.reduce((sum, c) => sum + parseFloat(c.commissionAmount || 0), 0) : 0;
-      const platformItemShare = orderMarkup - marketerShare;
+      const rawItemShare = orderMarkup - marketerShare;
+      const platformItemShare = rawItemShare > 0 ? rawItemShare : 0;
 
       // Delivery split
       const totalDeliveryFee = parseFloat(order.deliveryFee || 0);
       const agentShare = order.deliveryTasks ? order.deliveryTasks.reduce((sum, t) => sum + parseFloat(t.agentEarnings || 0), 0) : 0;
-      const platformDeliveryShare = totalDeliveryFee - agentShare;
+      const rawDeliveryShare = totalDeliveryFee - agentShare;
+      const platformDeliveryShare = rawDeliveryShare > 0 ? rawDeliveryShare : 0;
 
-      totalItemSaleRevenue += platformItemShare;
+      if (rawItemShare < 0) totalOrderSubsidy += Math.abs(rawItemShare);
+      if (rawDeliveryShare < 0) totalOrderSubsidy += Math.abs(rawDeliveryShare);
+
+      totalOrderItemEstimate += platformItemShare;
       totalMarketerRevenue += marketerShare;
-      totalDeliveryRevenue += platformDeliveryShare;
+      totalOrderDeliveryEstimate += platformDeliveryShare;
       totalAgentRevenue += agentShare;
 
       return {
         id: order.id,
         orderNumber: order.orderNumber,
         createdAt: order.createdAt,
+        totalMarkup: Math.round(orderMarkup * 100) / 100,
         itemSaleRevenue: platformItemShare,
+        rawItemSaleDelta: rawItemShare,
         marketerRevenue: marketerShare,
+        totalDeliveryFee: Math.round(totalDeliveryFee * 100) / 100,
         deliveryRevenue: platformDeliveryShare,
+        rawDeliveryDelta: rawDeliveryShare,
         agentRevenue: agentShare,
         items: itemsDetail
       };
     });
 
+    const round2 = (v) => Math.round(Number(v || 0) * 100) / 100;
+    // Captured ledger values (so Sales + Logistics + Withdrawal Fees reconcile with PlatformWallet Total Earned)
+    const capturedItemSale = round2(capturedBySource.item_sale || 0);
+    const capturedDeliveryShare = round2(capturedBySource.delivery_share || 0);
+    const capturedWithdrawalFees = round2(capturedBySource.withdrawal_fee ?? rawWithdrawalFees);
+
     res.json({
       summary: {
-        itemSaleRevenue: totalItemSaleRevenue,
-        marketerRevenue: totalMarketerRevenue,
-        deliveryRevenue: totalDeliveryRevenue,
-        agentRevenue: totalAgentRevenue,
-        withdrawalFeeRevenue: totalWithdrawalFees
+        itemSaleRevenue: capturedItemSale,
+        deliveryRevenue: capturedDeliveryShare,
+        withdrawalFeeRevenue: capturedWithdrawalFees,
+        estimatedItemSaleRevenue: round2(totalOrderItemEstimate),
+        estimatedDeliveryRevenue: round2(totalOrderDeliveryEstimate),
+        marketerRevenue: round2(totalMarketerRevenue),
+        agentRevenue: round2(totalAgentRevenue),
+        orderSubsidyOrDiscount: round2(totalOrderSubsidy)
       },
       orders: formattedOrders,
       withdrawalTransactions
@@ -2796,21 +2846,92 @@ const getRevenueAnalytics = async (req, res) => {
 const getPlatformWalletDetails = async (req, res) => {
   try {
     const { PlatformWallet, PlatformTransaction } = require('../../../database/models.registry');
+    const { Op } = require('sequelize');
 
     // Find or create the main platform wallet
-    const [wallet, created] = await PlatformWallet.findOrCreate({
+    const [wallet] = await PlatformWallet.findOrCreate({
       where: { id: 1 },
       defaults: { balance: 0, totalEarned: 0, totalWithdrawn: 0 }
     });
 
-    const transactions = await PlatformTransaction.findAll({
-      where: { walletId: wallet.id },
-      order: [['createdAt', 'DESC']],
-      limit: 100 // pagination could be added later
-    });
+    const andClauses = [{ walletId: wallet.id }];
+    if (req.query.type && ['credit', 'debit'].includes(req.query.type)) {
+      andClauses.push({ type: req.query.type });
+    }
+    if (req.query.sourceType && req.query.sourceType !== 'all') {
+      andClauses.push({ sourceType: req.query.sourceType });
+    }
+    const dateBounds = {};
+    if (req.query.startDate && String(req.query.startDate).trim()) {
+      const s = new Date(`${String(req.query.startDate).trim()}T00:00:00.000`);
+      if (!Number.isNaN(s.getTime())) dateBounds[Op.gte] = s;
+    }
+    if (req.query.endDate && String(req.query.endDate).trim()) {
+      const e = new Date(`${String(req.query.endDate).trim()}T23:59:59.999`);
+      if (!Number.isNaN(e.getTime())) dateBounds[Op.lte] = e;
+    }
+    if (Object.getOwnPropertySymbols(dateBounds).length > 0) {
+      andClauses.push({ createdAt: dateBounds });
+    }
+    if (req.query.search && String(req.query.search).trim()) {
+      const likeTerm = `%${String(req.query.search).trim()}%`;
+      andClauses.push({
+        [Op.or]: [
+          { description: { [Op.like]: likeTerm } },
+          { referenceId: { [Op.like]: likeTerm } },
+          { sourceType: { [Op.like]: likeTerm } }
+        ]
+      });
+    }
+
+    const where = { [Op.and]: andClauses };
+    const limit = Math.min(500, Math.max(1, parseInt(req.query.limit, 10) || 200));
+    const offset = Math.max(0, parseInt(req.query.offset, 10) || 0);
+
+    const now = new Date();
+    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
+    const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
+    const startOfYear = new Date(now.getFullYear(), 0, 1, 0, 0, 0, 0);
+
+    const [
+      { count, rows: transactions },
+      filteredRows,
+      todayEarnedRaw,
+      monthEarnedRaw,
+      yearEarnedRaw
+    ] = await Promise.all([
+      PlatformTransaction.findAndCountAll({
+        where,
+        order: [['createdAt', 'DESC'], ['id', 'DESC']],
+        limit,
+        offset
+      }),
+      PlatformTransaction.findAll({ where, attributes: ['amount', 'type'], raw: true }),
+      PlatformTransaction.sum('amount', { where: { walletId: wallet.id, type: 'credit', createdAt: { [Op.gte]: startOfToday } } }),
+      PlatformTransaction.sum('amount', { where: { walletId: wallet.id, type: 'credit', createdAt: { [Op.gte]: startOfMonth } } }),
+      PlatformTransaction.sum('amount', { where: { walletId: wallet.id, type: 'credit', createdAt: { [Op.gte]: startOfYear } } })
+    ]);
+
+    let filteredCredits = 0;
+    let filteredDebits = 0;
+    for (const r of filteredRows) {
+      const amt = Number(r.amount || 0);
+      if (r.type === 'credit') filteredCredits += amt;
+      else if (r.type === 'debit') filteredDebits += amt;
+    }
 
     res.json({
       wallet,
+      total: count,
+      periodTotals: {
+        today: Number(todayEarnedRaw || 0),
+        month: Number(monthEarnedRaw || 0),
+        year: Number(yearEarnedRaw || 0),
+        filteredCredits,
+        filteredDebits,
+        filteredNet: filteredCredits - filteredDebits,
+        filteredCount: filteredRows.length
+      },
       transactions
     });
   } catch (error) {
@@ -2821,55 +2942,203 @@ const getPlatformWalletDetails = async (req, res) => {
 
 const withdrawPlatformFunds = async (req, res) => {
   try {
-    // Only super_admin can actually withdraw
-    if (req.user.role !== 'super_admin') {
+    const roleNorm = String(req.user?.role || '').toLowerCase();
+    const rolesArr = Array.isArray(req.user?.roles)
+      ? req.user.roles.map((r) => String(r || '').toLowerCase())
+      : [];
+    const isSuper =
+      (typeof User.isSuperAdmin === 'function' && User.isSuperAdmin(req.user)) ||
+      roleNorm === 'superadmin' ||
+      roleNorm === 'super_admin' ||
+      rolesArr.includes('superadmin') ||
+      rolesArr.includes('super_admin');
+
+    if (!isSuper) {
       return res.status(403).json({ message: 'Only Super Admin can withdraw platform funds' });
     }
 
-    const { amount, destination, reference, notes } = req.body;
+    const {
+      mode = 'external',
+      amount,
+      destination,
+      reference,
+      notes,
+      recipientIdentifier
+    } = req.body || {};
 
-    if (!amount || isNaN(amount) || amount <= 0) {
-      return res.status(400).json({ message: 'Valid amount is required' });
+    const numericAmount = Number(amount);
+    if (!numericAmount || Number.isNaN(numericAmount) || numericAmount <= 0) {
+      return res.status(400).json({ message: 'Valid positive amount is required' });
     }
-    if (!destination || !reference) {
-      return res.status(400).json({ message: 'Destination and Reference are required' });
+
+    const normalizedMode = String(mode || 'external').toLowerCase() === 'wallet' ? 'wallet' : 'external';
+    if (normalizedMode === 'external' && (!destination?.trim() || !reference?.trim())) {
+      return res.status(400).json({ message: 'Destination and Reference are required for external payouts' });
     }
 
-    const { PlatformWallet, PlatformTransaction, sequelize } = require('../../../database/models.registry');
+    const {
+      PlatformWallet,
+      PlatformTransaction,
+      Wallet: WalletModel,
+      Transaction: WalletTxModel,
+      User: UserModel,
+      sequelize: dbSequelize
+    } = require('../../../database/models.registry');
+    const { createNotification } = require('../../../utils/notificationHelpers');
 
-    const result = await sequelize.transaction(async (t) => {
-      const wallet = await PlatformWallet.findByPk(1, { transaction: t, lock: true });
-      if (!wallet) {
-        throw new Error('Platform wallet not found');
+    const httpError = (statusCode, msg) => {
+      const err = new Error(msg);
+      err.statusCode = statusCode;
+      return err;
+    };
+
+    const result = await dbSequelize.transaction(async (t) => {
+      const platformWallet = await PlatformWallet.findByPk(1, { transaction: t, lock: t.LOCK.UPDATE });
+      if (!platformWallet) {
+        throw httpError(404, 'Platform wallet not found');
       }
 
-      if (parseFloat(wallet.balance) < parseFloat(amount)) {
-        throw new Error('Insufficient platform funds');
+      const available = Number(platformWallet.balance || 0);
+      if (available < numericAmount) {
+        throw httpError(400, `Insufficient platform funds. Available: KES ${available.toLocaleString()}`);
       }
 
-      // Update wallet 
-      wallet.balance = parseFloat(wallet.balance) - parseFloat(amount);
-      wallet.totalWithdrawn = parseFloat(wallet.totalWithdrawn) + parseFloat(amount);
-      await wallet.save({ transaction: t });
+      let walletPayoutDetails = null;
+      const cleanRef = (reference && String(reference).trim()) || `TREASURY-${Date.now().toString().slice(-6)}`;
+      const cleanNotes = notes ? String(notes).trim() : '';
 
-      // Create transaction record
+      if (normalizedMode === 'wallet') {
+        let targetUserId = req.user.id;
+        const cleanIdentifier = recipientIdentifier ? String(recipientIdentifier).trim() : '';
+
+        if (cleanIdentifier) {
+          const upperCode = cleanIdentifier.toUpperCase();
+          const matchedWallet = await WalletModel.findOne({
+            where: { walletCode: upperCode },
+            transaction: t
+          });
+          if (matchedWallet) {
+            targetUserId = matchedWallet.userId;
+          } else if (cleanIdentifier.includes('@')) {
+            const matchedUser = await UserModel.findOne({
+              where: { email: cleanIdentifier.toLowerCase() },
+              attributes: ['id'],
+              transaction: t
+            });
+            if (!matchedUser) throw httpError(404, `Recipient not found for email: ${cleanIdentifier}`);
+            targetUserId = matchedUser.id;
+          } else if (/^\d+$/.test(cleanIdentifier)) {
+            targetUserId = Number(cleanIdentifier);
+          } else {
+            throw httpError(404, `No wallet found matching "${cleanIdentifier}"`);
+          }
+        }
+
+        const targetUser = await UserModel.findByPk(targetUserId, {
+          attributes: ['id', 'name', 'email'],
+          transaction: t
+        });
+        if (!targetUser) {
+          throw httpError(404, 'Target Main Wallet owner not found');
+        }
+
+        let targetWallet = await WalletModel.findOne({
+          where: { userId: targetUser.id },
+          transaction: t,
+          lock: t.LOCK.UPDATE
+        });
+        if (!targetWallet) {
+          targetWallet = await WalletModel.create(
+            { userId: targetUser.id, balance: 0, pendingBalance: 0, successBalance: 0 },
+            { transaction: t }
+          );
+        }
+        const walletCode = await WalletModel.ensureWalletCode(targetWallet, t);
+
+        await targetWallet.increment({ balance: numericAmount }, { transaction: t });
+        await targetWallet.reload({ transaction: t });
+
+        const customerTx = await WalletTxModel.create({
+          userId: targetUser.id,
+          amount: numericAmount,
+          type: 'credit',
+          status: 'completed',
+          walletType: 'customer',
+          description: `Platform Treasury Payout (${cleanRef})`,
+          note: cleanNotes || `Transferred from Platform Treasury by ${req.user.email}`,
+          metadata: JSON.stringify({
+            isPlatformWithdrawal: true,
+            reference: cleanRef,
+            requestedBy: req.user.email,
+            notes: cleanNotes || null
+          })
+        }, { transaction: t });
+
+        walletPayoutDetails = {
+          userId: targetUser.id,
+          name: targetUser.name,
+          email: targetUser.email,
+          walletCode,
+          newMainBalance: Number(targetWallet.balance || 0),
+          customerTxId: customerTx.id
+        };
+      }
+
+      platformWallet.balance = Math.round((available - numericAmount) * 100) / 100;
+      platformWallet.totalWithdrawn = Math.round((Number(platformWallet.totalWithdrawn || 0) + numericAmount) * 100) / 100;
+      await platformWallet.save({ transaction: t });
+
+      const descriptionText =
+        normalizedMode === 'wallet'
+          ? `Transferred to Main Wallet ${walletPayoutDetails.walletCode} (${walletPayoutDetails.email})`
+          : `Withdrawal to ${String(destination).trim()}`;
+
       const tx = await PlatformTransaction.create({
-        walletId: wallet.id,
-        amount: parseFloat(amount),
+        walletId: platformWallet.id,
+        amount: numericAmount,
         type: 'debit',
         sourceType: 'platform_withdrawal',
-        referenceId: reference,
-        description: `Withdrawal to ${destination}`,
-        metadata: { destination, notes, requestedBy: req.user.email }
+        referenceId: cleanRef,
+        description: descriptionText,
+        metadata: {
+          mode: normalizedMode,
+          destination: normalizedMode === 'wallet'
+            ? `Main Wallet ${walletPayoutDetails.walletCode}`
+            : String(destination).trim(),
+          recipientUserId: walletPayoutDetails?.userId || null,
+          recipientEmail: walletPayoutDetails?.email || null,
+          walletCode: walletPayoutDetails?.walletCode || null,
+          notes: cleanNotes || null,
+          requestedBy: req.user.email
+        }
       }, { transaction: t });
 
-      return { wallet, tx };
+      return { wallet: platformWallet, tx, walletPayout: walletPayoutDetails };
     });
 
-    res.json({ message: 'Platform funds withdrawn successfully', data: result });
+    if (result.walletPayout) {
+      try {
+        await createNotification(
+          result.walletPayout.userId,
+          '🏦 Platform Treasury Payout Received',
+          `KES ${numericAmount.toLocaleString('en-KE')} has been transferred from Platform Treasury into your Main Wallet (${result.walletPayout.walletCode}). New Main Wallet balance: KES ${result.walletPayout.newMainBalance.toLocaleString('en-KE')}.`,
+          'success',
+          '/customer/wallet'
+        );
+      } catch (notifyErr) {
+        console.error('Error sending treasury payout notification:', notifyErr.message);
+      }
+    }
+
+    res.json({
+      message: result.walletPayout
+        ? `KES ${numericAmount.toLocaleString('en-KE')} transferred to Main Wallet ${result.walletPayout.walletCode}`
+        : 'Platform funds withdrawn successfully',
+      data: result
+    });
   } catch (error) {
     console.error('Error withdrawing platform funds:', error);
-    res.status(500).json({ message: error.message || 'Error processing platform withdrawal' });
+    res.status(error.statusCode || 500).json({ message: error.message || 'Error processing platform withdrawal' });
   }
 };
 

@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { Link } from 'react-router-dom';
 import api from '../../../utils/api';
 import { getSocket } from '../../../shared/services/socket';
+import PeriodStatsAndRangeBar from '../components/PeriodStatsAndRangeBar';
 import {
   CheckCircle, XCircle, RefreshCw, AlertTriangle, User, ExternalLink,
   Clock, Wallet, History, Settings,
@@ -449,11 +450,15 @@ function PendingTab({ onCountChange }) {
 function HistoryTab() {
   const [rows, setRows] = useState([]);
   const [total, setTotal] = useState(0);
+  const [periodTotals, setPeriodTotals] = useState({
+    today: 0, month: 0, year: 0, filteredConfirmed: 0, filteredTotal: 0, filteredCount: 0
+  });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [statusFilter, setStatusFilter] = useState('all');
   const [search, setSearch] = useState('');
   const [searchInput, setSearchInput] = useState('');
+  const [dateRange, setDateRange] = useState({ startDate: '', endDate: '', preset: 'all' });
   const [page, setPage] = useState(0);
   const [expanded, setExpanded] = useState(null);
   const LIMIT = 20;
@@ -465,16 +470,19 @@ function HistoryTab() {
         limit: LIMIT,
         offset: page * LIMIT,
         ...(statusFilter !== 'all' && { status: statusFilter }),
-        ...(search && { search })
+        ...(search && { search }),
+        ...(dateRange.startDate && { startDate: dateRange.startDate }),
+        ...(dateRange.endDate && { endDate: dateRange.endDate })
       });
       const res = await api.get(`/wallet/deposit/history?${params}`);
       const data = res.data || res;
       setRows(data.data || []);
       setTotal(data.total || 0);
+      if (data.periodTotals) setPeriodTotals(data.periodTotals);
     } catch (err) {
       setError('Failed to load history. ' + (err?.response?.data?.error || err.message));
     } finally { setLoading(false); }
-  }, [statusFilter, search, page]);
+  }, [statusFilter, search, dateRange.startDate, dateRange.endDate, page]);
 
   useEffect(() => { fetchHistory(); }, [fetchHistory]);
 
@@ -482,6 +490,25 @@ function HistoryTab() {
 
   return (
     <div className="space-y-4">
+      <PeriodStatsAndRangeBar
+        todayAmount={periodTotals.today}
+        monthAmount={periodTotals.month}
+        yearAmount={periodTotals.year}
+        filteredAmount={statusFilter === 'cancelled' ? periodTotals.filteredTotal : periodTotals.filteredConfirmed}
+        todaySub="Confirmed today"
+        monthSub="Confirmed this month"
+        yearSub="Confirmed this year"
+        filteredTitle={statusFilter === 'cancelled' ? 'Filtered Rejected' : 'Filtered Confirmed'}
+        filteredSub={`${periodTotals.filteredCount || 0} matching record(s)`}
+        startDate={dateRange.startDate}
+        endDate={dateRange.endDate}
+        activePreset={dateRange.preset}
+        onRangeChange={(next) => {
+          setDateRange(next);
+          setPage(0);
+        }}
+      />
+
       {/* Filters */}
       <div className="flex flex-wrap gap-3 items-center">
         <div className="flex gap-1">
@@ -499,18 +526,18 @@ function HistoryTab() {
         <div className="flex gap-2 ml-auto">
           <input
             type="text"
-            placeholder="Search by name, email or phone..."
+            placeholder="Search name, email, phone, Wallet ID or ref..."
             value={searchInput}
             onChange={e => setSearchInput(e.target.value)}
             onKeyDown={e => { if (e.key === 'Enter') { setSearch(searchInput); setPage(0); } }}
-            className="border border-gray-200 rounded-lg px-3 py-1.5 text-sm w-56 focus:outline-none focus:ring-2 focus:ring-indigo-300"
+            className="border border-gray-200 rounded-lg px-3 py-1.5 text-sm w-64 focus:outline-none focus:ring-2 focus:ring-indigo-300"
           />
           <button onClick={() => { setSearch(searchInput); setPage(0); }}
             className="bg-indigo-600 text-white px-3 py-1.5 rounded-lg text-sm font-medium hover:bg-indigo-700 flex items-center gap-1">
             <Search size={13} /> Search
           </button>
-          {search && (
-            <button onClick={() => { setSearch(''); setSearchInput(''); setPage(0); }}
+          {(search || dateRange.startDate || dateRange.endDate) && (
+            <button onClick={() => { setSearch(''); setSearchInput(''); setDateRange({ startDate: '', endDate: '', preset: 'all' }); setPage(0); }}
               className="text-xs text-gray-500 hover:text-gray-700 flex items-center gap-1 px-2">
               <X size={13} /> Clear
             </button>
@@ -1056,40 +1083,44 @@ const TABS = [
   { id: 'methods', label: 'Deposit Methods', icon: Settings },
 ];
 
-export default function AdminDepositRequests() {
-  const [activeTab, setActiveTab] = useState('pending');
+export default function AdminDepositRequests({ embedded = false, initialTab = 'pending' }) {
+  const [activeTab, setActiveTab] = useState(
+    ['pending', 'history', 'methods'].includes(initialTab) ? initialTab : 'pending'
+  );
   const [pendingCount, setPendingCount] = useState(0);
 
   return (
-    <div className="max-w-5xl mx-auto p-4 space-y-5">
+    <div className={embedded ? 'space-y-4' : 'max-w-5xl mx-auto p-4 space-y-5'}>
       {/* Page Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <div className="flex items-center gap-2">
-            <Wallet size={22} className="text-emerald-600" />
-            <h2 className="text-xl font-bold text-gray-800">Deposit Management</h2>
+      {!embedded && (
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-2">
+              <Wallet size={22} className="text-emerald-600" />
+              <h2 className="text-xl font-bold text-gray-800">Deposit Management</h2>
+            </div>
+            <p className="text-sm text-gray-500 mt-0.5 ml-7">
+              Verify customer deposits, review history, and manage accepted deposit methods
+            </p>
           </div>
-          <p className="text-sm text-gray-500 mt-0.5 ml-7">
-            Verify customer deposits, review history, and manage accepted deposit methods
-          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              to="/dashboard/finance/wallets"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200 hover:bg-indigo-100 transition"
+            >
+              <ArrowLeft size={14} /> Back to Wallet Management
+            </Link>
+            <Link
+              to="/dashboard/finance/wallets?tab=withdrawals"
+              className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 transition"
+            >
+              Withdrawal Disbursements
+            </Link>
+          </div>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Link
-            to="/dashboard/finance/wallets"
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200 hover:bg-indigo-100 transition"
-          >
-            <ArrowLeft size={14} /> Back to Wallet Management
-          </Link>
-          <Link
-            to="/dashboard/finance/withdrawals"
-            className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 transition"
-          >
-            Withdrawal Disbursements
-          </Link>
-        </div>
-      </div>
+      )}
 
-      <StatsBar pending={pendingCount} />
+      {!embedded && <StatsBar pending={pendingCount} />}
 
       {/* Tabs */}
       <div className="flex gap-1 border-b border-gray-200">

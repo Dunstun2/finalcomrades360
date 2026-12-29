@@ -301,6 +301,40 @@ const settleDeliveryChargeForTask = async ({ DeliveryCharge = models.DeliveryCha
   return charge;
 };
 
+/**
+ * Credits the assigned Warehouse / Pickup Station Manager's Pending Balance
+ * when a task carrying a station handling fee is dispatched.
+ */
+const creditStationManagerPendingForCharge = async ({ charge, order, transaction }) => {
+  if (!charge || Number(charge.stationAmount || 0) <= 0 || !charge.stationId || !order) return false;
+  const { Warehouse, PickupStation } = models;
+  const { creditPending } = require('./walletHelpers');
+
+  let managerId = null;
+  let stationName = 'Station';
+  if (charge.stationType === 'warehouse' && Warehouse) {
+    const wh = await Warehouse.findByPk(charge.stationId, { attributes: ['id', 'managerId', 'name'], transaction });
+    managerId = wh?.managerId || null;
+    stationName = wh?.name || 'Warehouse';
+  } else if (charge.stationType === 'pickup_station' && PickupStation) {
+    const st = await PickupStation.findByPk(charge.stationId, { attributes: ['id', 'managerId', 'name'], transaction });
+    managerId = st?.managerId || null;
+    stationName = st?.name || 'Pickup Station';
+  }
+
+  if (!managerId) return false;
+
+  await creditPending(
+    managerId,
+    roundMoney(charge.stationAmount),
+    `Station Handling Fee for Order #${order.orderNumber} at ${stationName}`,
+    order.id,
+    transaction,
+    'station_manager'
+  );
+  return true;
+};
+
 module.exports = {
   SELLER_PAID_ROUTE_TYPES,
   CUSTOMER_PAID_ROUTE_TYPES,
@@ -308,5 +342,6 @@ module.exports = {
   getRoutePayer,
   upsertDeliveryChargeForTask,
   invoiceSellerChargeImmediately,
-  settleDeliveryChargeForTask
+  settleDeliveryChargeForTask,
+  creditStationManagerPendingForCharge
 };

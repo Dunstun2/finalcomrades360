@@ -138,23 +138,32 @@ const getSystemIncome = async (req, res) => {
 const getPendingPayouts = async (req, res) => {
     try {
         const { role } = req.query;
-        const includeWhere = {};
-        if (role && role !== 'all') {
-            includeWhere.role = role;
-        }
+        const txWhere = {
+            [Op.or]: [
+                { status: 'success' },
+                { type: 'debit', status: 'pending' }
+            ]
+        };
+
+        // Filter by Transaction.walletType when role is specified so multi-role earners
+        // (e.g., superadmin/seller who also earns as marketer or station_manager) appear accurately.
+        const roleFilterClauses = role && role !== 'all'
+            ? {
+                [Op.or]: [
+                    { walletType: role },
+                    { walletType: null, '$user.role$': role }
+                ]
+            }
+            : {};
 
         const transactions = await Transaction.findAll({
             where: {
-                [Op.or]: [
-                    { status: 'success' },
-                    { type: 'debit', status: 'pending' }
-                ]
+                [Op.and]: [txWhere, roleFilterClauses]
             },
             include: [{ 
                 model: User, 
                 as: 'user', 
-                attributes: ['id', 'name', 'role', 'phone'],
-                where: Object.keys(includeWhere).length > 0 ? includeWhere : undefined
+                attributes: ['id', 'name', 'role', 'phone']
             }],
             order: [['createdAt', 'DESC']]
         });

@@ -91,7 +91,7 @@ const renderFastFoodTable = (items, {
         {items.map((item) => {
           const isSelected = selectedIds.includes(item.id);
           const isPending = item.reviewStatus === 'pending';
-          const isSuspended = !item.isActive; // Suspended items have isActive = false
+          const isSuspended = item.status === 'suspended';
           const isHidden = !item.isActive;
 
           return (
@@ -138,7 +138,7 @@ const renderFastFoodTable = (items, {
                     {item.kitchenVendor || item.vendorDetail?.name || 'Main Kitchen'}
                   </div>
                   <div className="mt-1 flex items-center">
-                    <span className={`px-1.5 py-0.5 rounded text-[9px] font-black uppercase tracking-tighter ${item.vendorDetail?.role === 'super_admin'
+                    <span className={`px-1.5 py-0.5 rounded text-[9px] font-black uppercase tracking-tighter ${['super_admin', 'superadmin'].includes(String(item.vendorDetail?.role || '').toLowerCase())
                       ? 'bg-purple-600 text-white'
                       : 'bg-blue-100 text-blue-700'
                       }`}>
@@ -416,8 +416,10 @@ const renderFastFoodTable = (items, {
                       {isPrivileged && (
                         <button
                           onClick={() => {
-                            const newActive = isSuspended ? true : false;
-                            optimisticUpdate(item.id, { isActive: newActive }, `Item ${isSuspended ? 'Activated' : 'Suspended'}`);
+                            const updates = isSuspended
+                              ? { status: 'approved', isActive: true }
+                              : { status: 'suspended', isActive: false };
+                            optimisticUpdate(item.id, updates, `Item ${isSuspended ? 'Unsuspended' : 'Suspended'}`);
                           }}
                           className={`p-1.5 rounded-lg transition-all ${isSuspended ? 'text-green-600 hover:bg-green-600 hover:text-white' : 'text-red-500 hover:bg-red-500 hover:text-white'}`}
                           title={isSuspended ? "Unsuspend Item" : "Suspend Item"}
@@ -560,8 +562,8 @@ const renderFastFoodGrid = (items, {
         {/* Management Badges */}
         <div className="absolute top-2 left-2 z-10 flex flex-col space-y-1 text-white">
           {fastFood.reviewStatus === 'pending' && <span className="px-2 py-0.5 text-[10px] font-bold bg-amber-500 rounded-full shadow-sm animate-pulse">PENDING</span>}
-          {!fastFood.isActive && <span className="px-2 py-0.5 text-[10px] font-bold bg-red-600 rounded-full shadow-sm">SUSPENDED</span>}
-          {!fastFood.isActive && <span className="px-2 py-0.5 text-[10px] font-bold bg-gray-700 rounded-full shadow-sm border border-gray-600">HIDDEN</span>}
+          {fastFood.status === 'suspended' && <span className="px-2 py-0.5 text-[10px] font-bold bg-red-600 rounded-full shadow-sm">SUSPENDED</span>}
+          {!fastFood.isActive && fastFood.status !== 'suspended' && <span className="px-2 py-0.5 text-[10px] font-bold bg-gray-700 rounded-full shadow-sm border border-gray-600">HIDDEN</span>}
         </div>
 
         <FastFoodCard
@@ -676,13 +678,15 @@ const renderFastFoodGrid = (items, {
                       <button
                         onClick={(e) => {
                           e.stopPropagation();
-                          const isSuspended = !fastFood.isActive;
-                          const newActive = isSuspended ? true : false;
-                          optimisticUpdate(fastFood.id, { isActive: newActive }, `Item ${isSuspended ? 'Activated' : 'Suspended'}`);
+                          const isSuspended = fastFood.status === 'suspended';
+                          const updates = isSuspended
+                            ? { status: 'approved', isActive: true }
+                            : { status: 'suspended', isActive: false };
+                          optimisticUpdate(fastFood.id, updates, `Item ${isSuspended ? 'Unsuspended' : 'Suspended'}`);
                         }}
-                        className={`w-full px-1 py-1 text-[10px] sm:text-xs font-medium text-white rounded flex items-center justify-center transition-colors ${!fastFood.isActive ? 'bg-orange-500 hover:bg-orange-600' : 'bg-red-500 hover:bg-red-600'}`}
+                        className={`w-full px-1 py-1 text-[10px] sm:text-xs font-medium text-white rounded flex items-center justify-center transition-colors ${fastFood.status === 'suspended' ? 'bg-orange-500 hover:bg-orange-600' : 'bg-red-500 hover:bg-red-600'}`}
                       >
-                        <Ban size={14} className="mr-1" /> {!fastFood.isActive ? 'Activate' : 'Suspend'}
+                        <Ban size={14} className="mr-1" /> {fastFood.status === 'suspended' ? 'Activate' : 'Suspend'}
                       </button>
                     )}
 
@@ -786,7 +790,11 @@ const FastFoodManagement = () => {
   const navigate = useNavigate();
   const { toast } = useToast();
   const { user } = useAuth();
-  const isPrivileged = user?.role === 'admin' || user?.role === 'superadmin' || user?.role === 'super_admin';
+  const normRole = String(user?.role || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const normRoles = Array.isArray(user?.roles) ? user.roles.map(r => String(r || '').toLowerCase().replace(/[^a-z0-9]/g, '')) : [normRole];
+  const isSuperAdmin = normRole === 'superadmin' || normRoles.includes('superadmin');
+  const isPrivileged = isSuperAdmin || normRole === 'admin' || normRoles.includes('admin');
+  const lastVerifiedPasswordRef = useRef('');
 
   const [fastFoods, setFastFoods] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -867,12 +875,12 @@ const FastFoodManagement = () => {
     let requiresReason = false;
     let reasonLabel = 'Reason';
 
-    if (updates.isActive === false) {
+    if (updates.status === 'suspended') {
       actionDesc = `Suspend "${itemName}"`;
       requiresReason = true;
       reasonLabel = 'Reason for suspension';
-    } else if (updates.isActive === true) {
-      actionDesc = `Activate "${itemName}"`;
+    } else if (updates.status === 'approved' && updates.isActive === true) {
+      actionDesc = `Unsuspend "${itemName}"`;
     } else if (updates.isActive === false) {
       actionDesc = `Hide "${itemName}"`;
     } else if (updates.isActive === true) {
@@ -980,8 +988,6 @@ const FastFoodManagement = () => {
     try {
       setLoading(true);
 
-      const isPrivileged = user?.role === 'admin' || user?.role === 'superadmin' || user?.role === 'super_admin';
-
       let response;
       if (activeTab === 'deleted') {
         response = await fastFoodService.getDeletedFastFoods();
@@ -1040,8 +1046,8 @@ const FastFoodManagement = () => {
 
   const handleApproveChanges = async (item) => {
     try {
-      const reason = await requirePassword(`Approve changes to "${item.name}"`, false);
-      await fastFoodService.updateFastFood(item.id, { status: 'active', reviewStatus: 'approved' });
+      await requirePassword(`Approve changes to "${item.name}"`, false);
+      await fastFoodService.updateFastFood(item.id, { approved: true, status: 'approved', reviewStatus: 'approved', isActive: true });
       fetchFastFoods();
       setShowChangesDialog(false);
       setConfirmationDialog({
@@ -1051,7 +1057,7 @@ const FastFoodManagement = () => {
         message: `Changes to "${item.name}" have been approved and the item is now live.`
       });
     } catch (err) {
-      if (err && err.message) {
+      if (err && err.message && err.message !== 'Cancelled') {
         setConfirmationDialog({
           isOpen: true,
           success: false,
@@ -1065,7 +1071,7 @@ const FastFoodManagement = () => {
   const handleRejectChanges = async (item) => {
     try {
       const reason = await requirePassword(`Reject changes to "${item.name}"`, true, 'Reason for rejection');
-      await fastFoodService.updateFastFood(item.id, { status: 'rejected', reviewStatus: 'rejected', rejectionReason: reason });
+      await fastFoodService.updateFastFood(item.id, { reviewStatus: 'rejected', rejectionReason: reason });
       fetchFastFoods();
       setShowChangesDialog(false);
       setConfirmationDialog({
@@ -1075,7 +1081,7 @@ const FastFoodManagement = () => {
         message: `Changes to "${item.name}" have been rejected.`
       });
     } catch (err) {
-      if (err && err.message) {
+      if (err && err.message && err.message !== 'Cancelled') {
         setConfirmationDialog({
           isOpen: true,
           success: false,
@@ -1087,14 +1093,16 @@ const FastFoodManagement = () => {
   };
 
   const handleRestoreItem = async (item) => {
-    if (!window.confirm(`Are you sure you want to RESTORE "${item.name}"? It will be returned to the active menu immediately.`)) return;
     try {
+      await requirePassword(`Restore "${item.name}" from Recycle Bin`, false);
       setLoading(true);
-      await fastFoodService.restoreFastFood(item.id);
-      toast({ title: 'Restored', description: `"${item.name}" has been restored successfully.` });
+      await fastFoodService.restoreFastFood(item.id, lastVerifiedPasswordRef.current);
+      toast({ title: 'Restored', description: `"${item.name}" has been restored and moved to pending review.` });
       fetchFastFoods();
     } catch (err) {
-      toast({ variant: 'destructive', title: 'Restore Failed', description: err.message || 'Failed to restore item.' });
+      if (err?.message && err.message !== 'Cancelled') {
+        toast({ variant: 'destructive', title: 'Restore Failed', description: err.response?.data?.message || err.message || 'Failed to restore item.' });
+      }
     } finally {
       setLoading(false);
     }
@@ -1103,13 +1111,15 @@ const FastFoodManagement = () => {
   const handlePermanentDeleteItem = async (item) => {
     if (!window.confirm(`⚠️ PERMANENT DELETE: Are you sure you want to PURGE "${item.name}"? This action cannot be undone.`)) return;
     try {
-      const password = await requirePassword(`Permanently Purge "${item.name}"`, false);
+      await requirePassword(`Permanently Purge "${item.name}"`, false);
       setLoading(true);
-      await fastFoodService.permanentlyDeleteFastFood(item.id);
+      await fastFoodService.permanentlyDeleteFastFood(item.id, lastVerifiedPasswordRef.current);
       toast({ title: 'Purged', description: `"${item.name}" has been permanently removed.` });
       fetchFastFoods();
     } catch (err) {
-      if (err?.message) toast({ variant: 'destructive', title: 'Purge Failed', description: err.message });
+      if (err?.message && err.message !== 'Cancelled') {
+        toast({ variant: 'destructive', title: 'Purge Failed', description: err.response?.data?.message || err.message || 'Failed to purge item.' });
+      }
     } finally {
       setLoading(false);
     }
@@ -1129,8 +1139,6 @@ const FastFoodManagement = () => {
   const fetchReviews = async () => {
     setReviewsLoading(true);
     try {
-      const isPrivileged = user?.role === 'admin' || user?.role === 'superadmin' || user?.role === 'super_admin';
-
       let result;
       if (isPrivileged) {
         result = await reviewService.getAllReviews(); // Fetch all for admin
@@ -1196,9 +1204,9 @@ const FastFoodManagement = () => {
       // 3. Status Filter (Enhanced)
       let matchesStatus = true;
       if (statusFilter !== 'all') {
-        if (statusFilter === 'active') matchesStatus = fastFood.isActive && fastFood.approved;
+        if (statusFilter === 'active') matchesStatus = fastFood.isActive && fastFood.approved && fastFood.status !== 'suspended';
         else if (statusFilter === 'pending') matchesStatus = fastFood.reviewStatus === 'pending';
-        else if (statusFilter === 'suspended') matchesStatus = !fastFood.isActive;
+        else if (statusFilter === 'suspended') matchesStatus = fastFood.status === 'suspended';
         else if (statusFilter === 'hidden') matchesStatus = !fastFood.isActive;
         else if (statusFilter === 'available') matchesStatus = fastFoodService.getAvailabilityStatus(fastFood).isAvailable;
       }
@@ -1301,8 +1309,8 @@ const FastFoodManagement = () => {
     let updates = {};
     if (action === 'hide') updates = { isActive: false };
     else if (action === 'show') updates = { isActive: true };
-    else if (action === 'suspend') updates = { status: 'suspended' };
-    else if (action === 'unsuspend') updates = { status: 'active' };
+    else if (action === 'suspend') updates = { status: 'suspended', isActive: false };
+    else if (action === 'unsuspend') updates = { status: 'approved', isActive: true };
 
     console.log(`[OPTIMISTIC DEBUG] Bulk ${action} for ${selectedIds.length} items`, updates);
 
@@ -1510,7 +1518,7 @@ const FastFoodManagement = () => {
                 { id: 'approve', label: isPrivileged ? 'Review' : 'Pending', icon: <CheckCircle className="mr-1" size={14} /> },
                 { id: 'approved', label: isPrivileged ? 'Approved' : 'My Approved', icon: <CheckCircle2 className="mr-1" size={14} /> },
                 { id: 'deleted', label: 'Recycle Bin', icon: <Trash className="mr-1" size={14} /> },
-                ...(user?.role === 'superadmin' || user?.role === 'super_admin' ? [{ id: 'mine', label: 'Mine', icon: <Utensils className="mr-1" size={14} /> }] : []),
+                ...(isSuperAdmin ? [{ id: 'mine', label: 'Mine', icon: <Utensils className="mr-1" size={14} /> }] : []),
                 { id: 'reviews', label: 'Reviews', icon: <Star className="mr-1" size={14} /> }
               ].map(tab => (
                 <button
@@ -1543,7 +1551,7 @@ const FastFoodManagement = () => {
 
               {/* Action Buttons within scrollable area */}
               {/* Only Super Admin can see Hero Settings */}
-              {(user?.role === 'superadmin' || user?.role === 'super_admin') && (
+              {isSuperAdmin && (
                 <Button
                   onClick={() => {
                     const basePath = location.pathname.includes('/seller') ? '/seller/fast-food' : '/dashboard/fastfood';
@@ -1557,23 +1565,25 @@ const FastFoodManagement = () => {
                 </Button>
               )}
 
+              {isPrivileged && (
+                <>
+                  <button
+                    onClick={() => navigate('/dashboard/fastfood/batch-system')}
+                    className="flex items-center px-3 py-2 text-xs font-semibold rounded-lg text-blue-600 hover:bg-blue-50 border border-blue-200 whitespace-nowrap flex-shrink-0"
+                  >
+                    <List className="mr-1 h-3 w-3" />
+                    Batch
+                  </button>
 
-
-              <button
-                onClick={() => navigate('/dashboard/fastfood/batch-system')}
-                className="flex items-center px-3 py-2 text-xs font-semibold rounded-lg text-blue-600 hover:bg-blue-50 border border-blue-200 whitespace-nowrap flex-shrink-0"
-              >
-                <List className="mr-1 h-3 w-3" />
-                Batch
-              </button>
-
-              <button
-                onClick={() => navigate('/dashboard/fastfood/pickup-points')}
-                className="flex items-center px-3 py-2 text-xs font-semibold rounded-lg text-purple-600 hover:bg-purple-50 border border-purple-200 whitespace-nowrap flex-shrink-0"
-              >
-                <MapPin className="mr-1 h-3 w-3" />
-                Pickup
-              </button>
+                  <button
+                    onClick={() => navigate('/dashboard/fastfood/pickup-points')}
+                    className="flex items-center px-3 py-2 text-xs font-semibold rounded-lg text-purple-600 hover:bg-purple-50 border border-purple-200 whitespace-nowrap flex-shrink-0"
+                  >
+                    <MapPin className="mr-1 h-3 w-3" />
+                    Pickup
+                  </button>
+                </>
+              )}
 
               <button
                 onClick={() => navigate('/fastfood?tab=live', { state: { returnTo: location.pathname, returnLabel: 'Back to FastFood Management' } })}
@@ -2521,7 +2531,8 @@ const FastFoodManagement = () => {
               onCancel: null
             });
           }}
-          onConfirm={async (reason) => {
+          onConfirm={async (reason, password) => {
+            lastVerifiedPasswordRef.current = password || '';
             const confirmFn = passwordDialog.onConfirm;
             setPasswordDialog(prev => ({ ...prev, onCancel: null }));
             if (confirmFn) {

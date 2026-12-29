@@ -21,21 +21,139 @@ const {
   notifyAdminsWalletEvent
 } = require('../../../utils/notificationHelpers');
 
+const buildDateBounds = (startDate, endDate) => {
+  const bounds = {};
+  if (startDate && String(startDate).trim()) {
+    const s = new Date(`${String(startDate).trim()}T00:00:00.000`);
+    if (!Number.isNaN(s.getTime())) bounds[Op.gte] = s;
+  }
+  if (endDate && String(endDate).trim()) {
+    const e = new Date(`${String(endDate).trim()}T23:59:59.999`);
+    if (!Number.isNaN(e.getTime())) bounds[Op.lte] = e;
+  }
+  return Object.getOwnPropertySymbols(bounds).length > 0 ? bounds : null;
+};
+
+const getCalendarBoundaries = () => {
+  const now = new Date();
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
+  const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
+  const startOfYear = new Date(now.getFullYear(), 0, 1, 0, 0, 0, 0);
+  return { startOfToday, startOfMonth, startOfYear };
+};
+
+const buildWithdrawalBaseWhere = () => ({
+  type: 'debit',
+  [Op.or]: [
+    { description: { [Op.like]: '%Withdrawal%' } },
+    { description: { [Op.like]: '%Payout%' } },
+    { note: { [Op.like]: '%withdrawal%' } }
+  ]
+});
+
 // Admin endpoints for withdrawal management
 const getAdminWithdrawals = async (req, res) => {
   try {
-    const { status = 'pending', role, search, limit = 50, offset = 0 } = req.query;
+    const { status = 'pending', role, search, startDate, endDate, limit = 50, offset = 0 } = req.query;
 
-    const where = { type: 'debit', status };
-    if (role && role !== 'all') where.walletType = role;
+    const andClauses = [buildWithdrawalBaseWhere()];
+    if (status === 'history') {
+      andClauses.push({ status: { [Op.in]: ['completed', 'cancelled'] } });
+    } else if (status && status !== 'all') {
+      andClauses.push({ status });
+    }
+    if (role && role !== 'all') {
+      andClauses.push({ walletType: role });
+    }
+    const dateBounds = buildDateBounds(startDate, endDate);
+    if (dateBounds) {
+      andClauses.push({ createdAt: dateBounds });
+    }
 
-    const { count, rows } = await Transaction.findAndCountAll({
-      where,
-      include: [{ model: User, as: 'user', attributes: ['id', 'name', 'email', 'phone'] }],
-      order: [['createdAt', 'DESC']],
-      limit: parseInt(limit, 10),
-      offset: parseInt(offset, 10)
-    });
+    const parsedLimit = Math.min(200, Math.max(1, parseInt(limit, 10) || 50));
+    const parsedOffset = Math.max(0, parseInt(offset, 10) || 0);
+
+    if (search && String(search).trim()) {
+      const q = String(search).trim();
+      const likeTerm = `%${q}%`;
+      const [matchingUsers, matchingWallets] = await Promise.all([
+        User.findAll({
+          where: {
+            [Op.or]: [
+              { name: { [Op.like]: likeTerm } },
+              { email: { [Op.like]: likeTerm } },
+              { phone: { [Op.like]: likeTerm } }
+            ]
+          },
+          attributes: ['id'],
+          raw: true
+        }),
+        Wallet.findAll({
+          where: { walletCode: { [Op.like]: likeTerm } },
+          attributes: ['userId'],
+          raw: true
+        })
+      ]);
+      const searchUserIds = [...new Set([...matchingUsers.map(u => u.id), ...matchingWallets.map(w => w.userId)])];
+      andClauses.push({
+        [Op.or]: [
+          ...(searchUserIds.length > 0 ? [{ userId: { [Op.in]: searchUserIds } }] : []),
+          { description: { [Op.like]: likeTerm } },
+          { note: { [Op.like]: likeTerm } },
+          { metadata: { [Op.like]: likeTerm } }
+        ]
+      });
+    }
+
+    const where = { [Op.and]: andClauses };
+    const { startOfToday, startOfMonth, startOfYear } = getCalendarBoundaries();
+    const baseCompletedWhere = { [Op.and]: [buildWithdrawalBaseWhere(), { status: 'completed' }] };
+
+    const [
+      { count, rows },
+      filteredRows,
+      todayCompletedRows,
+      monthCompletedRows,
+      yearCompletedRows
+    ] = await Promise.all([
+      Transaction.findAndCountAll({
+        where,
+        include: [{ model: User, as: 'user', attributes: ['id', 'name', 'email', 'phone'] }],
+        order: [['createdAt', 'DESC']],
+        limit: parsedLimit,
+        offset: parsedOffset
+      }),
+      Transaction.findAll({ where, attributes: ['amount', 'fee', 'status'], raw: true }),
+      Transaction.findAll({
+        where: { [Op.and]: [baseCompletedWhere, { createdAt: { [Op.gte]: startOfToday } }] },
+        attributes: ['amount', 'fee'], raw: true
+      }),
+      Transaction.findAll({
+        where: { [Op.and]: [baseCompletedWhere, { createdAt: { [Op.gte]: startOfMonth } }] },
+        attributes: ['amount', 'fee'], raw: true
+      }),
+      Transaction.findAll({
+        where: { [Op.and]: [baseCompletedWhere, { createdAt: { [Op.gte]: startOfYear } }] },
+        attributes: ['amount', 'fee'], raw: true
+      })
+    ]);
+
+    const sumWithdrawalRows = (list) => list.reduce(
+      (acc, r) => {
+        const g = Number(r.amount || 0);
+        const f = Number(r.fee || 0);
+        acc.gross += g;
+        acc.fees += f;
+        acc.net += Math.max(0, g - f);
+        return acc;
+      },
+      { gross: 0, fees: 0, net: 0 }
+    );
+
+    const todayAgg = sumWithdrawalRows(todayCompletedRows);
+    const monthAgg = sumWithdrawalRows(monthCompletedRows);
+    const yearAgg = sumWithdrawalRows(yearCompletedRows);
+    const filteredAgg = sumWithdrawalRows(filteredRows);
 
     const userIds = [...new Set(rows.map(r => r.userId).filter(Boolean))];
     const wallets = userIds.length
@@ -43,7 +161,7 @@ const getAdminWithdrawals = async (req, res) => {
       : [];
     const walletCodeByUser = new Map(wallets.map(w => [w.userId, w.walletCode || null]));
 
-    let formatted = rows.map(tx => {
+    const formatted = rows.map(tx => {
       let meta = {};
       try { meta = JSON.parse(tx.metadata || '{}'); } catch (e) { }
 
@@ -67,25 +185,31 @@ const getAdminWithdrawals = async (req, res) => {
         payoutReference: meta.payoutReference || meta.confirmationReference || null,
         payoutProofUrl: meta.payoutProofUrl || meta.proofUrl || null,
         createdAt: tx.createdAt,
+        updatedAt: tx.updatedAt,
         metadata: meta
       };
     });
 
-    if (search && String(search).trim()) {
-      const q = String(search).trim().toLowerCase();
-      formatted = formatted.filter(item =>
-        String(item.userName || '').toLowerCase().includes(q) ||
-        String(item.userEmail || '').toLowerCase().includes(q) ||
-        String(item.userPhone || '').toLowerCase().includes(q) ||
-        String(item.walletId || '').toLowerCase().includes(q)
-      );
-    }
-
     res.json({
       success: true,
-      total: search ? formatted.length : count,
-      limit: parseInt(limit, 10),
-      offset: parseInt(offset, 10),
+      total: count,
+      limit: parsedLimit,
+      offset: parsedOffset,
+      periodTotals: {
+        today: todayAgg.gross,
+        todayFees: todayAgg.fees,
+        todayNet: todayAgg.net,
+        month: monthAgg.gross,
+        monthFees: monthAgg.fees,
+        monthNet: monthAgg.net,
+        year: yearAgg.gross,
+        yearFees: yearAgg.fees,
+        yearNet: yearAgg.net,
+        filteredTotal: filteredAgg.gross,
+        filteredFees: filteredAgg.fees,
+        filteredNet: filteredAgg.net,
+        filteredCount: filteredRows.length
+      },
       data: formatted
     });
   } catch (error) {
@@ -255,16 +379,17 @@ const rejectWithdrawal = async (req, res) => {
 
 const getAdminWithdrawalStats = async (req, res) => {
   try {
+    const baseWhere = buildWithdrawalBaseWhere();
     const stats = {
-      pending: await Transaction.count({ where: { type: 'debit', status: 'pending' } }),
-      completed: await Transaction.count({ where: { type: 'debit', status: 'completed' } }),
-      cancelled: await Transaction.count({ where: { type: 'debit', status: 'cancelled' } }),
+      pending: await Transaction.count({ where: { [Op.and]: [baseWhere, { status: 'pending' }] } }),
+      completed: await Transaction.count({ where: { [Op.and]: [baseWhere, { status: 'completed' }] } }),
+      cancelled: await Transaction.count({ where: { [Op.and]: [baseWhere, { status: 'cancelled' }] } }),
       totalPendingAmount: 0,
       avgProcessingTime: 0
     };
 
     const pendingTxs = await Transaction.findAll({
-      where: { type: 'debit', status: 'pending' },
+      where: { [Op.and]: [baseWhere, { status: 'pending' }] },
       attributes: ['amount']
     });
 
@@ -945,47 +1070,96 @@ const rejectDeposit = async (req, res) => {
  */
 const getDepositHistory = async (req, res) => {
   try {
-    const { status, search, limit = 50, offset = 0 } = req.query;
+    const { status, search, startDate, endDate, limit = 50, offset = 0 } = req.query;
 
-    const where = { type: 'credit', walletType: 'customer' };
+    const andClauses = [{ type: 'credit', walletType: 'customer' }];
 
-    // Status filter — if none provided, return everything that isn't pending_deposit
     if (status && status !== 'all') {
-      where.status = status;
+      andClauses.push({ status });
     } else {
-      const { Op } = require('sequelize');
-      where.status = { [Op.in]: ['completed', 'cancelled'] };
+      andClauses.push({ status: { [Op.in]: ['completed', 'cancelled'] } });
     }
 
-    const includeClause = [{
-      model: User,
-      as: 'user',
-      attributes: ['id', 'name', 'email', 'phone'],
-      ...(search ? {
-        where: {
-          [require('sequelize').Op.or]: [
-            { name: { [require('sequelize').Op.like]: `%${search}%` } },
-            { email: { [require('sequelize').Op.like]: `%${search}%` } },
-            { phone: { [require('sequelize').Op.like]: `%${search}%` } }
-          ]
-        },
-        required: true
-      } : {})
-    }];
+    const dateBounds = buildDateBounds(startDate, endDate);
+    if (dateBounds) {
+      andClauses.push({ createdAt: dateBounds });
+    }
 
-    const { count, rows } = await Transaction.findAndCountAll({
-      where,
-      include: includeClause,
-      order: [['createdAt', 'DESC']],
-      limit: parseInt(limit),
-      offset: parseInt(offset)
-    });
+    if (search && String(search).trim()) {
+      const likeTerm = `%${String(search).trim()}%`;
+      const [matchingUsers, matchingWallets] = await Promise.all([
+        User.findAll({
+          where: {
+            [Op.or]: [
+              { name: { [Op.like]: likeTerm } },
+              { email: { [Op.like]: likeTerm } },
+              { phone: { [Op.like]: likeTerm } }
+            ]
+          },
+          attributes: ['id'],
+          raw: true
+        }),
+        Wallet.findAll({
+          where: { walletCode: { [Op.like]: likeTerm } },
+          attributes: ['userId'],
+          raw: true
+        })
+      ]);
+      const searchUserIds = [...new Set([...matchingUsers.map(u => u.id), ...matchingWallets.map(w => w.userId)])];
+      andClauses.push({
+        [Op.or]: [
+          ...(searchUserIds.length > 0 ? [{ userId: { [Op.in]: searchUserIds } }] : []),
+          { description: { [Op.like]: likeTerm } },
+          { note: { [Op.like]: likeTerm } },
+          { metadata: { [Op.like]: likeTerm } }
+        ]
+      });
+    }
+
+    const where = { [Op.and]: andClauses };
+    const parsedLimit = Math.min(200, Math.max(1, parseInt(limit, 10) || 50));
+    const parsedOffset = Math.max(0, parseInt(offset, 10) || 0);
+    const { startOfToday, startOfMonth, startOfYear } = getCalendarBoundaries();
+    const confirmedBaseWhere = { type: 'credit', walletType: 'customer', status: 'completed' };
+
+    const [
+      { count, rows },
+      filteredRows,
+      todayTotalRaw,
+      monthTotalRaw,
+      yearTotalRaw
+    ] = await Promise.all([
+      Transaction.findAndCountAll({
+        where,
+        include: [{ model: User, as: 'user', attributes: ['id', 'name', 'email', 'phone'] }],
+        order: [['createdAt', 'DESC']],
+        limit: parsedLimit,
+        offset: parsedOffset
+      }),
+      Transaction.findAll({ where, attributes: ['amount', 'status'], raw: true }),
+      Transaction.sum('amount', { where: { ...confirmedBaseWhere, createdAt: { [Op.gte]: startOfToday } } }),
+      Transaction.sum('amount', { where: { ...confirmedBaseWhere, createdAt: { [Op.gte]: startOfMonth } } }),
+      Transaction.sum('amount', { where: { ...confirmedBaseWhere, createdAt: { [Op.gte]: startOfYear } } })
+    ]);
+
+    const filteredConfirmed = filteredRows
+      .filter(r => r.status === 'completed')
+      .reduce((sum, r) => sum + Number(r.amount || 0), 0);
+    const filteredTotal = filteredRows.reduce((sum, r) => sum + Number(r.amount || 0), 0);
 
     res.json({
       success: true,
       total: count,
-      limit: parseInt(limit),
-      offset: parseInt(offset),
+      limit: parsedLimit,
+      offset: parsedOffset,
+      periodTotals: {
+        today: Number(todayTotalRaw || 0),
+        month: Number(monthTotalRaw || 0),
+        year: Number(yearTotalRaw || 0),
+        filteredTotal,
+        filteredConfirmed,
+        filteredCount: filteredRows.length
+      },
       data: rows.map(tx => {
         let meta = {};
         try { meta = JSON.parse(tx.metadata || '{}'); } catch (e) { }
@@ -1399,8 +1573,8 @@ const getAdminWallets = async (req, res) => {
       Wallet.sum('balance'),
       Transaction.sum('amount', { where: { status: 'pending_deposit', walletType: 'customer' } }),
       Transaction.count({ where: { status: 'pending_deposit', walletType: 'customer' } }),
-      Transaction.sum('amount', { where: { type: 'debit', status: 'pending' } }),
-      Transaction.count({ where: { type: 'debit', status: 'pending' } })
+      Transaction.sum('amount', { where: { [Op.and]: [buildWithdrawalBaseWhere(), { status: 'pending' }] } }),
+      Transaction.count({ where: { [Op.and]: [buildWithdrawalBaseWhere(), { status: 'pending' }] } })
     ]);
 
     const pageUserIds = users.map(u => u.id);

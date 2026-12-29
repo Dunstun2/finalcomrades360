@@ -1,13 +1,19 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { Link } from 'react-router-dom';
+import { useSearchParams } from 'react-router-dom';
 import api from '@/shared/services/api';
+import { useAuth } from '@/contexts/AuthContext';
 import { getSocket } from '@/shared/services/socket';
 import { toast } from 'react-toastify';
 import {
   Wallet, Search, RefreshCw, Eye, PlusCircle, MinusCircle,
   Copy, Check, Clock, ArrowUpRight, ArrowDownLeft, X,
-  ChevronLeft, ChevronRight, ShieldCheck, Building2
+  ChevronLeft, ChevronRight, ShieldCheck, Building2, Banknote,
+  ArrowDownCircle, Award
 } from 'lucide-react';
+import AdminDepositRequests from './AdminDepositRequests';
+import AdminWithdrawalProcessing from './AdminWithdrawalProcessing';
+import PendingPayouts from './PendingPayouts';
+import PeriodStatsAndRangeBar from '../components/PeriodStatsAndRangeBar';
 
 function fmt(n) {
   return Number(n || 0).toLocaleString('en-KE', { maximumFractionDigits: 2 });
@@ -30,7 +36,30 @@ const ROLE_LABELS = {
   customer: 'Main Wallet'
 };
 
+const MAIN_TABS = [
+  { id: 'wallets', label: 'User Wallets', icon: Wallet },
+  { id: 'deposits', label: 'Deposits', icon: ArrowDownCircle },
+  { id: 'withdrawals', label: 'Withdrawals', icon: Banknote },
+  { id: 'verification', label: 'Earning Verification', icon: Award },
+  { id: 'treasury', label: 'Platform Treasury', icon: Building2 }
+];
+
+const TREASURY_SOURCE_LABELS = {
+  withdrawal_fee: 'Withdrawal Fee',
+  delivery_share: 'Delivery Margin',
+  item_sale: 'Item Sale Markup',
+  platform_withdrawal: 'Treasury Withdrawal'
+};
+
 export default function AdminWalletManagement() {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const urlTab = searchParams.get('tab');
+  const activeTab = MAIN_TABS.some(t => t.id === urlTab) ? urlTab : 'wallets';
+
+  const setActiveTab = (tabId, extraParams = {}) => {
+    setSearchParams({ tab: tabId, ...extraParams });
+  };
+
   const [wallets, setWallets] = useState([]);
   const [summary, setSummary] = useState({
     totalWallets: 0,
@@ -41,6 +70,15 @@ export default function AdminWalletManagement() {
     pendingWithdrawalsCount: 0
   });
   const [platformWallet, setPlatformWallet] = useState(null);
+  const [platformTransactions, setPlatformTransactions] = useState([]);
+  const [platformPeriodTotals, setPlatformPeriodTotals] = useState({
+    today: 0, month: 0, year: 0, filteredCredits: 0, filteredDebits: 0, filteredNet: 0, filteredCount: 0
+  });
+  const [treasuryTypeFilter, setTreasuryTypeFilter] = useState('all');
+  const [treasurySourceFilter, setTreasurySourceFilter] = useState('all');
+  const [treasurySearchInput, setTreasurySearchInput] = useState('');
+  const [treasurySearch, setTreasurySearch] = useState('');
+  const [treasuryRange, setTreasuryRange] = useState({ startDate: '', endDate: '', preset: 'all' });
   const [searchInput, setSearchInput] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [page, setPage] = useState(1);
@@ -60,25 +98,107 @@ export default function AdminWalletManagement() {
   const [adjustReason, setAdjustReason] = useState('');
   const [adjustSubmitting, setAdjustSubmitting] = useState(false);
 
+  // Treasury withdrawal modal (Super Admin only)
+  const { user: authUser } = useAuth();
+  const roleNorm = String(authUser?.role || '').toLowerCase();
+  const rolesNorm = Array.isArray(authUser?.roles) ? authUser.roles.map(r => String(r || '').toLowerCase()) : [];
+  const isSuperAdmin =
+    roleNorm === 'superadmin' ||
+    roleNorm === 'super_admin' ||
+    rolesNorm.includes('superadmin') ||
+    rolesNorm.includes('super_admin');
+
+  const [treasuryModalOpen, setTreasuryModalOpen] = useState(false);
+  const [treasuryWithdrawMode, setTreasuryWithdrawMode] = useState('wallet'); // 'wallet' | 'external'
+  const [treasuryAmount, setTreasuryAmount] = useState('');
+  const [treasuryRecipient, setTreasuryRecipient] = useState('');
+  const [treasuryDestination, setTreasuryDestination] = useState('');
+  const [treasuryReference, setTreasuryReference] = useState('');
+  const [treasuryNotes, setTreasuryNotes] = useState('');
+  const [treasurySubmitting, setTreasurySubmitting] = useState(false);
+
+  const openTreasuryWithdraw = () => {
+    setTreasuryWithdrawMode('wallet');
+    setTreasuryAmount('');
+    setTreasuryRecipient('');
+    setTreasuryDestination('');
+    setTreasuryReference('');
+    setTreasuryNotes('');
+    setTreasuryModalOpen(true);
+  };
+
+  const handleTreasuryWithdrawSubmit = async (e) => {
+    e.preventDefault();
+    const numeric = Number(treasuryAmount);
+    if (!numeric || Number.isNaN(numeric) || numeric <= 0) {
+      toast.error('Enter a valid positive amount');
+      return;
+    }
+    if (numeric > Number(platformWallet?.balance || 0)) {
+      toast.error(`Amount exceeds available Platform Treasury balance (KES ${fmt(platformWallet?.balance)})`);
+      return;
+    }
+    if (treasuryWithdrawMode === 'external' && (!treasuryDestination.trim() || !treasuryReference.trim())) {
+      toast.error('Destination account and reference number are required');
+      return;
+    }
+
+    setTreasurySubmitting(true);
+    try {
+      const res = await api.post('/finance/platform-wallet/withdraw', {
+        mode: treasuryWithdrawMode,
+        amount: numeric,
+        recipientIdentifier: treasuryWithdrawMode === 'wallet' ? treasuryRecipient.trim() : undefined,
+        destination: treasuryWithdrawMode === 'external' ? treasuryDestination.trim() : undefined,
+        reference: treasuryWithdrawMode === 'external' ? treasuryReference.trim() : undefined,
+        notes: treasuryNotes.trim() || undefined
+      });
+      toast.success(res.data?.message || 'Platform Treasury withdrawal completed');
+      setTreasuryModalOpen(false);
+      await fetchWallets();
+    } catch (err) {
+      toast.error(err.response?.data?.message || err.response?.data?.error || 'Treasury withdrawal failed');
+    } finally {
+      setTreasurySubmitting(false);
+    }
+  };
+
+  const fetchTreasury = useCallback(async () => {
+    try {
+      const platformRes = await api.get('/finance/platform-wallet', {
+        params: {
+          limit: 500,
+          type: treasuryTypeFilter !== 'all' ? treasuryTypeFilter : undefined,
+          sourceType: treasurySourceFilter !== 'all' ? treasurySourceFilter : undefined,
+          search: treasurySearch.trim() || undefined,
+          startDate: treasuryRange.startDate || undefined,
+          endDate: treasuryRange.endDate || undefined
+        }
+      }).catch(() => null);
+      if (platformRes?.data?.wallet) setPlatformWallet(platformRes.data.wallet);
+      if (Array.isArray(platformRes?.data?.transactions)) setPlatformTransactions(platformRes.data.transactions);
+      if (platformRes?.data?.periodTotals) setPlatformPeriodTotals(platformRes.data.periodTotals);
+    } catch (_) { }
+  }, [treasuryTypeFilter, treasurySourceFilter, treasurySearch, treasuryRange.startDate, treasuryRange.endDate]);
+
   const fetchWallets = useCallback(async () => {
     setLoading(true);
     try {
-      const [walletsRes, platformRes] = await Promise.all([
+      const [walletsRes] = await Promise.all([
         api.get('/wallet/admin/wallets', {
           params: { search: searchQuery, page, limit: 20 }
         }),
-        api.get('/finance/platform-wallet').catch(() => null)
+        fetchTreasury()
       ]);
       setWallets(walletsRes.data?.wallets || []);
       if (walletsRes.data?.summary) setSummary(walletsRes.data.summary);
       if (walletsRes.data?.pagination) setPagination(walletsRes.data.pagination);
-      if (platformRes?.data?.wallet) setPlatformWallet(platformRes.data.wallet);
     } catch (err) {
       toast.error(err.response?.data?.error || 'Failed to load wallets');
     } finally {
       setLoading(false);
     }
-  }, [searchQuery, page]);
+  }, [searchQuery, page, fetchTreasury]);
 
   useEffect(() => {
     fetchWallets();
@@ -186,73 +306,306 @@ export default function AdminWalletManagement() {
             Wallet Management
           </h1>
           <p className="text-sm text-gray-500 mt-1">
-            Inspect user Wallet IDs, Main Wallet balances, role earnings, and adjust balances with full audit history.
+            Unified hub for user wallets, deposits, withdrawal disbursements & fee ranges, and partner earning verification.
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Link
-            to="/dashboard/finance/deposit-requests"
-            className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-amber-50 text-amber-700 border border-amber-200 hover:bg-amber-100 transition"
-          >
-            Deposit Requests ({summary.pendingDepositsCount})
-          </Link>
-          <Link
-            to="/dashboard/finance/withdrawals"
-            className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 transition"
-          >
-            Withdrawal Disbursements ({summary.pendingWithdrawalsCount})
-          </Link>
-          <Link
-            to="/dashboard/finance/withdrawals?tab=fees"
-            className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-orange-50 text-orange-700 border border-orange-200 hover:bg-orange-100 transition"
-          >
-            Withdrawal Fee Ranges
-          </Link>
-          <Link
-            to="/dashboard/finance/payouts?tab=audit"
-            className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-blue-50 text-blue-700 border border-blue-200 hover:bg-blue-100 transition"
-          >
-            Global Earning Verification
-          </Link>
-          <button
-            onClick={fetchWallets}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-white border border-gray-200 text-gray-700 hover:bg-gray-50"
-          >
-            <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
-            Refresh
-          </button>
-        </div>
+        <button
+          onClick={fetchWallets}
+          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-white border border-gray-200 text-gray-700 hover:bg-gray-50 w-fit"
+        >
+          <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
+          Refresh Summary
+        </button>
       </div>
 
-      {/* Summary Cards */}
+      {/* Summary Cards (clickable to jump straight to related tabs) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-white rounded-2xl border border-gray-200 p-4 shadow-sm">
+        <button
+          type="button"
+          onClick={() => setActiveTab('wallets')}
+          className={`text-left bg-white rounded-2xl border p-4 shadow-sm transition hover:shadow-md ${activeTab === 'wallets' ? 'border-indigo-400 ring-2 ring-indigo-100' : 'border-gray-200'}`}
+        >
           <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide">Total Main Wallets</p>
           <p className="text-2xl font-black text-gray-900 mt-1">KES {fmt(summary.totalMainBalance)}</p>
           <p className="text-xs text-gray-500 mt-1">{summary.totalWallets} active wallet accounts</p>
-        </div>
+        </button>
 
-        <div className="bg-white rounded-2xl border border-amber-200 p-4 shadow-sm">
+        <button
+          type="button"
+          onClick={() => setActiveTab('deposits')}
+          className={`text-left bg-white rounded-2xl border p-4 shadow-sm transition hover:shadow-md ${activeTab === 'deposits' ? 'border-amber-400 ring-2 ring-amber-100' : 'border-amber-200'}`}
+        >
           <p className="text-xs font-semibold text-amber-600 uppercase tracking-wide">Pending Deposits</p>
           <p className="text-2xl font-black text-amber-700 mt-1">KES {fmt(summary.totalPendingDeposits)}</p>
-          <p className="text-xs text-amber-600 mt-1">{summary.pendingDepositsCount} awaiting confirmation</p>
-        </div>
+          <p className="text-xs text-amber-600 mt-1">{summary.pendingDepositsCount} awaiting confirmation →</p>
+        </button>
 
-        <div className="bg-white rounded-2xl border border-emerald-200 p-4 shadow-sm">
+        <button
+          type="button"
+          onClick={() => setActiveTab('withdrawals')}
+          className={`text-left bg-white rounded-2xl border p-4 shadow-sm transition hover:shadow-md ${activeTab === 'withdrawals' ? 'border-emerald-400 ring-2 ring-emerald-100' : 'border-emerald-200'}`}
+        >
           <p className="text-xs font-semibold text-emerald-600 uppercase tracking-wide">Pending Withdrawals</p>
           <p className="text-2xl font-black text-emerald-700 mt-1">KES {fmt(summary.totalPendingWithdrawals)}</p>
-          <p className="text-xs text-emerald-600 mt-1">{summary.pendingWithdrawalsCount} awaiting disbursement</p>
-        </div>
+          <p className="text-xs text-emerald-600 mt-1">{summary.pendingWithdrawalsCount} awaiting disbursement →</p>
+        </button>
 
-        <div className="bg-white rounded-2xl border border-indigo-200 p-4 shadow-sm">
+        <button
+          type="button"
+          onClick={() => setActiveTab('treasury')}
+          className={`text-left bg-white rounded-2xl border p-4 shadow-sm transition hover:shadow-md ${activeTab === 'treasury' ? 'border-indigo-500 ring-2 ring-indigo-100' : 'border-indigo-200'}`}
+        >
           <div className="flex items-center justify-between">
             <p className="text-xs font-semibold text-indigo-600 uppercase tracking-wide">Platform Treasury</p>
             <Building2 size={15} className="text-indigo-500" />
           </div>
           <p className="text-2xl font-black text-indigo-700 mt-1">KES {fmt(platformWallet?.balance)}</p>
-          <p className="text-xs text-gray-500 mt-1">Earned: KES {fmt(platformWallet?.totalEarned)}</p>
-        </div>
+          <p className="text-xs text-gray-500 mt-1">
+            Earned: KES {fmt(platformWallet?.totalEarned)} · View ledger →
+          </p>
+        </button>
       </div>
+
+      {/* Main Workspace Tabs */}
+      <div className="flex flex-wrap gap-1.5 border-b border-gray-200 pb-2">
+        {MAIN_TABS.map((t) => {
+          const Icon = t.icon;
+          const badge =
+            t.id === 'deposits'
+              ? summary.pendingDepositsCount
+              : t.id === 'withdrawals'
+                ? summary.pendingWithdrawalsCount
+                : 0;
+          const isActive = activeTab === t.id;
+          return (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => setActiveTab(t.id)}
+              className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-semibold transition ${isActive
+                ? 'bg-indigo-600 text-white shadow-sm'
+                : 'bg-gray-100 text-gray-600 hover:bg-gray-200 hover:text-gray-900'
+                }`}
+            >
+              <Icon size={16} />
+              <span>{t.label}</span>
+              {badge > 0 && (
+                <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full min-w-[18px] text-center leading-none ${isActive ? 'bg-white text-indigo-700' : 'bg-red-500 text-white'}`}>
+                  {badge}
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </div>
+
+      {activeTab === 'deposits' && (
+        <div className="bg-white rounded-2xl border border-gray-200 shadow-sm p-4 md:p-5">
+          <AdminDepositRequests embedded />
+        </div>
+      )}
+
+      {activeTab === 'withdrawals' && (
+        <div className="bg-white rounded-2xl border border-gray-200 shadow-sm p-4 md:p-5">
+          <AdminWithdrawalProcessing hideHeader />
+        </div>
+      )}
+
+      {activeTab === 'verification' && (
+        <div className="bg-white rounded-2xl border border-gray-200 shadow-sm p-4 md:p-5">
+          <PendingPayouts embedded forceTab="audit" />
+        </div>
+      )}
+
+      {activeTab === 'treasury' && (
+          <div className="bg-white rounded-2xl border border-gray-200 shadow-sm p-4 md:p-5 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-gray-100 pb-4">
+              <div>
+                <h2 className="text-lg font-bold text-gray-900 flex items-center gap-2">
+                  <Building2 size={18} className="text-indigo-600" />
+                  Platform Treasury Transaction History
+                </h2>
+                <p className="text-xs text-gray-500 mt-0.5">
+                  Balance: <strong>KES {fmt(platformWallet?.balance)}</strong> · Total Earned:{' '}
+                  <strong className="text-emerald-700">KES {fmt(platformWallet?.totalEarned)}</strong> · Total Withdrawn:{' '}
+                  <strong className="text-red-600">KES {fmt(platformWallet?.totalWithdrawn)}</strong>
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {isSuperAdmin && Number(platformWallet?.balance || 0) > 0 && (
+                  <button
+                    type="button"
+                    onClick={openTreasuryWithdraw}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700 shadow-sm"
+                  >
+                    <ArrowUpRight size={14} /> Withdraw Funds
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={fetchWallets}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-gray-100 text-gray-700 hover:bg-gray-200 w-fit"
+                >
+                  <RefreshCw size={13} className={loading ? 'animate-spin' : ''} /> Refresh
+                </button>
+              </div>
+            </div>
+
+            <PeriodStatsAndRangeBar
+              todayAmount={platformPeriodTotals.today}
+              monthAmount={platformPeriodTotals.month}
+              yearAmount={platformPeriodTotals.year}
+              filteredAmount={treasuryTypeFilter === 'debit' ? platformPeriodTotals.filteredDebits : platformPeriodTotals.filteredCredits}
+              todaySub="Platform revenue today"
+              monthSub="Revenue this month"
+              yearSub="Revenue this year"
+              filteredTitle={treasuryTypeFilter === 'debit' ? 'Filtered Debits' : 'Filtered Earnings'}
+              filteredSub={`${platformPeriodTotals.filteredCount || 0} tx · Net: KES ${fmt(platformPeriodTotals.filteredNet)} · Debits: KES ${fmt(platformPeriodTotals.filteredDebits)}`}
+              startDate={treasuryRange.startDate}
+              endDate={treasuryRange.endDate}
+              activePreset={treasuryRange.preset}
+              onRangeChange={(next) => setTreasuryRange(next)}
+            />
+
+            {/* Filters & Search */}
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="flex gap-1 bg-gray-100 p-1 rounded-xl">
+                  {[
+                    { id: 'all', label: 'All' },
+                    { id: 'credit', label: 'Credits' },
+                    { id: 'debit', label: 'Debits' }
+                  ].map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setTreasuryTypeFilter(opt.id)}
+                      className={`text-xs px-3 py-1 rounded-lg font-semibold transition ${treasuryTypeFilter === opt.id
+                        ? 'bg-white text-indigo-700 shadow-sm'
+                        : 'text-gray-500 hover:text-gray-800'
+                        }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+
+                <select
+                  value={treasurySourceFilter}
+                  onChange={(e) => setTreasurySourceFilter(e.target.value)}
+                  className="text-xs border border-gray-200 rounded-xl px-3 py-1.5 bg-white font-medium text-gray-700 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                >
+                  <option value="all">All Sources</option>
+                  <option value="withdrawal_fee">Withdrawal Fees</option>
+                  <option value="delivery_share">Delivery Margin</option>
+                  <option value="item_sale">Item Sale Markup</option>
+                  <option value="platform_withdrawal">Treasury Withdrawals</option>
+                </select>
+              </div>
+
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  setTreasurySearch(treasurySearchInput.trim());
+                }}
+                className="flex items-center gap-2"
+              >
+                <div className="relative">
+                  <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
+                  <input
+                    type="text"
+                    value={treasurySearchInput}
+                    onChange={(e) => setTreasurySearchInput(e.target.value)}
+                    placeholder="Search reference or description..."
+                    className="pl-9 pr-3 py-1.5 text-sm border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500 w-64"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  className="px-3.5 py-1.5 rounded-xl bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700"
+                >
+                  Search
+                </button>
+                {(treasurySearch || treasuryRange.startDate || treasuryRange.endDate || treasuryTypeFilter !== 'all' || treasurySourceFilter !== 'all') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTreasurySearchInput('');
+                      setTreasurySearch('');
+                      setTreasuryTypeFilter('all');
+                      setTreasurySourceFilter('all');
+                      setTreasuryRange({ startDate: '', endDate: '', preset: 'all' });
+                    }}
+                    className="text-xs text-gray-500 hover:text-gray-700 inline-flex items-center gap-1 px-2"
+                  >
+                    <X size={13} /> Clear
+                  </button>
+                )}
+              </form>
+            </div>
+
+            {/* Treasury Transactions Table */}
+            <div className="overflow-x-auto border border-gray-200 rounded-xl">
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="bg-gray-50 border-b border-gray-200 text-xs font-semibold text-gray-500 uppercase tracking-wide">
+                    <th className="px-4 py-3 text-left">TX ID</th>
+                    <th className="px-4 py-3 text-left">Date & Time</th>
+                    <th className="px-4 py-3 text-left">Type</th>
+                    <th className="px-4 py-3 text-left">Source</th>
+                    <th className="px-4 py-3 text-left">Reference</th>
+                    <th className="px-4 py-3 text-left">Description</th>
+                    <th className="px-4 py-3 text-right">Amount (KES)</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-gray-100">
+                  {loading ? (
+                    <tr>
+                      <td colSpan={7} className="py-12 text-center text-gray-500">
+                        <RefreshCw size={18} className="animate-spin inline mr-2" /> Loading treasury history...
+                      </td>
+                    </tr>
+                  ) : platformTransactions.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="py-12 text-center text-gray-400">
+                        No Platform Treasury transactions found for the selected filters.
+                      </td>
+                    </tr>
+                  ) : (
+                    platformTransactions.map((tx) => (
+                      <tr key={tx.id} className="hover:bg-gray-50/80 transition">
+                        <td className="px-4 py-3 font-mono text-xs text-gray-500">#{tx.id}</td>
+                        <td className="px-4 py-3 text-xs text-gray-600 whitespace-nowrap">{fmtDate(tx.createdAt)}</td>
+                        <td className="px-4 py-3">
+                          <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold ${tx.type === 'credit'
+                            ? 'bg-emerald-100 text-emerald-700'
+                            : 'bg-red-100 text-red-700'
+                            }`}>
+                            {tx.type === 'credit' ? <ArrowDownLeft size={12} /> : <ArrowUpRight size={12} />}
+                            {tx.type === 'credit' ? 'Credit' : 'Debit'}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3">
+                          <span className="px-2 py-0.5 rounded-lg bg-indigo-50 text-indigo-700 text-xs font-semibold">
+                            {TREASURY_SOURCE_LABELS[tx.sourceType] || tx.sourceType || '—'}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3 font-mono text-xs text-gray-600">{tx.referenceId || '—'}</td>
+                        <td className="px-4 py-3 text-xs text-gray-700">{tx.description || '—'}</td>
+                        <td className={`px-4 py-3 text-right font-bold whitespace-nowrap ${tx.type === 'credit' ? 'text-emerald-700' : 'text-red-600'}`}>
+                          {tx.type === 'credit' ? '+' : '-'}KES {fmt(tx.amount)}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+      )}
+
+      {activeTab === 'wallets' && (
+        <>
 
       {/* Search Bar */}
       <form onSubmit={handleSearchSubmit} className="bg-white p-3 rounded-2xl border border-gray-200 shadow-sm flex flex-col sm:flex-row gap-2">
@@ -410,6 +763,8 @@ export default function AdminWalletManagement() {
           </div>
         </div>
       </div>
+        </>
+      )}
 
       {/* Inspect Wallet Modal */}
       {inspectData && (
@@ -594,6 +949,149 @@ export default function AdminWalletManagement() {
                     }`}
                 >
                   {adjustSubmitting ? 'Saving...' : `Confirm ${adjustType === 'credit' ? 'Credit' : 'Debit'}`}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Platform Treasury Withdraw Modal */}
+      {treasuryModalOpen && isSuperAdmin && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl w-full max-w-md shadow-2xl overflow-hidden">
+            <div className="p-5 border-b border-gray-200 flex items-center justify-between">
+              <div>
+                <h3 className="text-lg font-bold text-gray-900">Withdraw Platform Treasury</h3>
+                <p className="text-xs text-gray-500">
+                  Available Treasury Balance: <strong className="text-indigo-700">KES {fmt(platformWallet?.balance)}</strong>
+                </p>
+              </div>
+              <button onClick={() => setTreasuryModalOpen(false)} className="p-2 rounded-lg hover:bg-gray-100">
+                <X size={18} />
+              </button>
+            </div>
+
+            <form onSubmit={handleTreasuryWithdrawSubmit} className="p-5 space-y-4">
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setTreasuryWithdrawMode('wallet')}
+                  className={`py-2 px-3 rounded-xl text-xs font-semibold border transition ${treasuryWithdrawMode === 'wallet'
+                    ? 'bg-emerald-50 border-emerald-500 text-emerald-700'
+                    : 'bg-white border-gray-200 text-gray-600'
+                    }`}
+                >
+                  To Main Wallet
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTreasuryWithdrawMode('external')}
+                  className={`py-2 px-3 rounded-xl text-xs font-semibold border transition ${treasuryWithdrawMode === 'external'
+                    ? 'bg-indigo-50 border-indigo-500 text-indigo-700'
+                    : 'bg-white border-gray-200 text-gray-600'
+                    }`}
+                >
+                  External Payout
+                </button>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-gray-700 mb-1">Amount (KES)</label>
+                <div className="flex gap-2">
+                  <input
+                    type="number"
+                    min="1"
+                    max={Number(platformWallet?.balance || 0)}
+                    step="any"
+                    required
+                    value={treasuryAmount}
+                    onChange={(e) => setTreasuryAmount(e.target.value)}
+                    placeholder="e.g. 500"
+                    className="w-full px-3.5 py-2 border border-gray-300 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setTreasuryAmount(String(Number(platformWallet?.balance || 0)))}
+                    className="px-3 py-2 rounded-xl text-xs font-semibold bg-gray-100 hover:bg-gray-200 text-gray-700 shrink-0"
+                  >
+                    Max
+                  </button>
+                </div>
+              </div>
+
+              {treasuryWithdrawMode === 'wallet' ? (
+                <div>
+                  <label className="block text-xs font-semibold text-gray-700 mb-1">
+                    Recipient Wallet ID or Email (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={treasuryRecipient}
+                    onChange={(e) => setTreasuryRecipient(e.target.value)}
+                    placeholder="Leave blank to send to your own Main Wallet"
+                    className="w-full px-3.5 py-2 border border-gray-300 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                  <p className="text-[11px] text-gray-500 mt-1">
+                    From your Main Wallet (<span className="font-mono">/customer/wallet</span>), you can request M-Pesa, Paybill, or Bank withdrawal at any time.
+                  </p>
+                </div>
+              ) : (
+                <>
+                  <div>
+                    <label className="block text-xs font-semibold text-gray-700 mb-1">Destination Account</label>
+                    <input
+                      type="text"
+                      required
+                      value={treasuryDestination}
+                      onChange={(e) => setTreasuryDestination(e.target.value)}
+                      placeholder="e.g. M-Pesa 0712345678 / KCB Acc ..."
+                      className="w-full px-3.5 py-2 border border-gray-300 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-gray-700 mb-1">Transaction / Settlement Reference</label>
+                    <input
+                      type="text"
+                      required
+                      value={treasuryReference}
+                      onChange={(e) => setTreasuryReference(e.target.value)}
+                      placeholder="e.g. MPESA-REF1234"
+                      className="w-full px-3.5 py-2 border border-gray-300 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    />
+                  </div>
+                </>
+              )}
+
+              <div>
+                <label className="block text-xs font-semibold text-gray-700 mb-1">Notes (Optional)</label>
+                <textarea
+                  rows={2}
+                  value={treasuryNotes}
+                  onChange={(e) => setTreasuryNotes(e.target.value)}
+                  placeholder="e.g. Monthly revenue settlement"
+                  className="w-full px-3.5 py-2 border border-gray-300 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setTreasuryModalOpen(false)}
+                  className="px-4 py-2 rounded-xl text-sm font-medium bg-gray-100 text-gray-700 hover:bg-gray-200"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={treasurySubmitting}
+                  className="px-4 py-2 rounded-xl text-sm font-semibold text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50"
+                >
+                  {treasurySubmitting
+                    ? 'Processing...'
+                    : treasuryWithdrawMode === 'wallet'
+                      ? 'Transfer to Main Wallet'
+                      : 'Record Withdrawal'}
                 </button>
               </div>
             </form>

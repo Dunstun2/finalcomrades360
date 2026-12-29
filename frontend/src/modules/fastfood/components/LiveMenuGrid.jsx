@@ -12,9 +12,24 @@ const LiveMenuGrid = ({ items = [], searchTerm = "", navigate, counts = null }) 
 
     const [prepFilter, setPrepFilter] = useState('all'); // 'all' | 'ready' | 'made_to_order'
 
-    // Get Food & Drinks subcategories
-    const foodCategory = categories.find(cat => cat.name === 'Food & Drinks');
-    const subcategories = foodCategory?.subcategories || [];
+    // Aggregate Food categories & subcategories consistently with FastFood.jsx
+    const subcategories = useMemo(() => {
+        const foodCats = categories.filter(
+            cat => String(cat.taxonomyType) === 'fast_food' || cat.name === 'Food & Drinks' || cat.name === 'Fast Food'
+        );
+        const allSubs = [];
+        const seen = new Set();
+        foodCats.forEach(cat => {
+            const subs = cat.Subcategory || cat.subcategories || [];
+            subs.forEach(s => {
+                if (s && !seen.has(s.name)) {
+                    seen.add(s.name);
+                    allSubs.push(s);
+                }
+            });
+        });
+        return allSubs;
+    }, [categories]);
 
     // Filter Logic: OPEN/Live items + Category + Search
     const filteredItems = useMemo(() => {
@@ -26,24 +41,24 @@ const LiveMenuGrid = ({ items = [], searchTerm = "", navigate, counts = null }) 
             // Primary goal is "Live" = "Open Now"
             if (!isOpen) return false;
 
-            // Also check standard active status
-            // Relaxed: allow both 'active' and 'approved' statuses
             const status = item.status?.toLowerCase();
             const reviewStatus = item.reviewStatus?.toLowerCase();
             const isApproved = item.approved || status === 'approved' || status === 'active' || reviewStatus === 'approved' || reviewStatus === 'active';
 
-            if (!item.isActive || !isApproved) return false;
+            if (!item.isActive || item.status === 'suspended' || !isApproved) return false;
 
+            const selectedSubObj = subcategories.find(s => s.name === selectedCategory);
             const matchesCategory = selectedCategory === 'all' ||
                 item.category === selectedCategory ||
-                item.subcategory === selectedCategory;
+                item.subcategory === selectedCategory ||
+                (selectedSubObj && Number(item.subcategoryId) === Number(selectedSubObj.id));
 
             const matchesSearch = item.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
                 (item.kitchenVendor && item.kitchenVendor.toLowerCase().includes(searchTerm.toLowerCase()));
 
             return matchesCategory && matchesSearch;
         });
-    }, [items, selectedCategory, searchTerm]);
+    }, [items, selectedCategory, searchTerm, subcategories]);
 
     const readyItems = useMemo(() => {
         return filteredItems.filter(item =>
@@ -77,7 +92,7 @@ const LiveMenuGrid = ({ items = [], searchTerm = "", navigate, counts = null }) 
                         : 'bg-white text-gray-700 hover:bg-gray-100 border border-gray-200'
                         }`}
                 >
-                    <span>All Meals ({counts?.total ?? filteredItems.length})</span>
+                    <span>All Meals ({filteredItems.length})</span>
                 </button>
 
                 {/* Ready to Eat - Full words */}
@@ -91,7 +106,7 @@ const LiveMenuGrid = ({ items = [], searchTerm = "", navigate, counts = null }) 
                     title={prepFilter === 'ready' ? 'Click to show all meals' : 'Filter by Ready to Eat'}
                 >
                     <span className="shrink-0 text-xs sm:text-sm">⚡</span>
-                    <span className="whitespace-nowrap">Ready to Eat ({counts?.ready ?? readyItems.length})</span>
+                    <span className="whitespace-nowrap">Ready to Eat ({readyItems.length})</span>
                 </button>
 
                 {/* Prepared on Order - Full words */}
@@ -105,7 +120,7 @@ const LiveMenuGrid = ({ items = [], searchTerm = "", navigate, counts = null }) 
                     title={prepFilter === 'made_to_order' ? 'Click to show all meals' : 'Filter by Prepared on Order'}
                 >
                     <span className="shrink-0 text-xs sm:text-sm">👨‍🍳</span>
-                    <span className="whitespace-nowrap">Prepared on Order ({counts?.madeToOrder ?? madeToOrderItems.length})</span>
+                    <span className="whitespace-nowrap">Prepared on Order ({madeToOrderItems.length})</span>
                 </button>
             </div>
 
@@ -117,7 +132,7 @@ const LiveMenuGrid = ({ items = [], searchTerm = "", navigate, counts = null }) 
                         onClick={() => setPrepFilter('all')}
                         className="text-[11px] font-bold text-gray-600 hover:text-gray-900 bg-white hover:bg-gray-100 px-3 py-1 rounded-full flex items-center gap-1 transition-all shadow-sm border border-gray-200"
                     >
-                        <span>✕ Show all meals ({counts?.total ?? filteredItems.length})</span>
+                        <span>✕ Show all meals ({filteredItems.length})</span>
                     </button>
                 </div>
             )}

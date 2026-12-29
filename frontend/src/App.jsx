@@ -617,7 +617,6 @@ const AppContent = () => {
                   <Route path="fastfood/new" element={<FastFoodForm />} />
                   <Route path="fastfood/edit/:id" element={<FastFoodForm mode="edit" />} />
                   <Route path="fastfood/pickup-points" element={<FastFoodPickupPoints />} />
-                  <Route path="fastfood/edit/:id" element={<FastFoodForm mode="edit" />} />
                   <Route path="fastfood/form-test" element={<FastFoodFormTest />} />
                   <Route path="delivery/warehouses" element={<WarehouseManagement />} />
                   <Route path="delivery/pickup-stations" element={<PickupStationManagement />} />

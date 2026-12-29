@@ -12,9 +12,9 @@ const ROLE_TABS = [
     { id: 'service_provider', label: 'Service Providers' }
 ];
 
-const PendingPayouts = () => {
+const PendingPayouts = ({ embedded = false, forceTab = null }) => {
     const [searchParams, setSearchParams] = useSearchParams();
-    const activeTab = searchParams.get('tab') === 'audit' ? 'audit' : 'payouts';
+    const activeTab = forceTab || (searchParams.get('tab') === 'audit' ? 'audit' : 'payouts');
     const urlRole = searchParams.get('role');
     const [filterRole, setFilterRole] = useState(
         ROLE_TABS.some(t => t.id === urlRole) ? urlRole : 'all'
@@ -27,53 +27,55 @@ const PendingPayouts = () => {
     }, [urlRole]);
 
     return (
-        <div className="p-6 space-y-6 animate-fadeIn relative">
+        <div className={embedded ? 'space-y-4' : 'p-6 space-y-6 animate-fadeIn relative'}>
             {/* Header */}
-            <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-                <div className="flex items-center gap-4">
-                    <Link
-                        to="/dashboard/finance/wallets"
-                        className="inline-flex items-center gap-1.5 px-3 py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 rounded-xl text-xs font-semibold transition-colors"
-                        title="Back to Wallet Management"
-                    >
-                        <FaChevronRight className="rotate-180" size={11} />
-                        <span>Back to Wallet Management</span>
-                    </Link>
-                    <div>
-                        <h1 className="text-2xl font-bold text-gray-900 flex items-center gap-3">
-                            <span className={`p-2 rounded-xl transition-all ${activeTab === 'payouts' ? 'bg-emerald-100 text-emerald-600' : 'bg-blue-100 text-blue-600'}`}>
-                                {activeTab === 'payouts' ? <FaMoneyBillWave /> : <FaShieldAlt />}
-                            </span>
-                            {activeTab === 'payouts' ? 'Withdrawal Disbursements' : 'Global Earning Verification'}
-                        </h1>
-                        <p className="text-gray-500 mt-1 text-sm">
-                            {activeTab === 'payouts'
-                                ? 'Approve M-Pesa/bank withdrawals with receipt proof or reject and refund back to Main Wallet.'
-                                : 'Audit and verify partner earnings across sellers, marketers, delivery agents, and service providers.'}
-                        </p>
+            {!embedded && (
+                <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+                    <div className="flex items-center gap-4">
+                        <Link
+                            to="/dashboard/finance/wallets"
+                            className="inline-flex items-center gap-1.5 px-3 py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 rounded-xl text-xs font-semibold transition-colors"
+                            title="Back to Wallet Management"
+                        >
+                            <FaChevronRight className="rotate-180" size={11} />
+                            <span>Back to Wallet Management</span>
+                        </Link>
+                        <div>
+                            <h1 className="text-2xl font-bold text-gray-900 flex items-center gap-3">
+                                <span className={`p-2 rounded-xl transition-all ${activeTab === 'payouts' ? 'bg-emerald-100 text-emerald-600' : 'bg-blue-100 text-blue-600'}`}>
+                                    {activeTab === 'payouts' ? <FaMoneyBillWave /> : <FaShieldAlt />}
+                                </span>
+                                {activeTab === 'payouts' ? 'Withdrawal Disbursements' : 'Global Earning Verification'}
+                            </h1>
+                            <p className="text-gray-500 mt-1 text-sm">
+                                {activeTab === 'payouts'
+                                    ? 'Approve M-Pesa/bank withdrawals with receipt proof or reject and refund back to Main Wallet.'
+                                    : 'Audit and verify partner earnings across sellers, marketers, delivery agents, and service providers.'}
+                            </p>
+                        </div>
+                    </div>
+
+                    {/* Sub-Tab Toggle */}
+                    <div className="flex bg-gray-100 p-1 rounded-2xl shadow-sm border border-gray-200/50 w-fit">
+                        <button
+                            onClick={() => setSearchParams({ tab: 'audit', ...(filterRole !== 'all' ? { role: filterRole } : {}) })}
+                            className={`px-5 py-2 rounded-xl text-xs font-black uppercase tracking-widest transition-all ${
+                                activeTab === 'audit' ? 'bg-white text-blue-600 shadow-sm border border-gray-100' : 'text-gray-400 hover:text-gray-600'
+                            }`}
+                        >
+                            <span className="flex items-center gap-1.5"><FaCoins size={12} /> Earning Verification</span>
+                        </button>
+                        <button
+                            onClick={() => setSearchParams({ tab: 'payouts' })}
+                            className={`px-5 py-2 rounded-xl text-xs font-black uppercase tracking-widest transition-all ${
+                                activeTab === 'payouts' ? 'bg-white text-emerald-600 shadow-sm border border-gray-100' : 'text-gray-400 hover:text-gray-600'
+                            }`}
+                        >
+                            <span className="flex items-center gap-1.5"><FaMoneyBillWave size={12} /> Withdrawals</span>
+                        </button>
                     </div>
                 </div>
-
-                {/* Sub-Tab Toggle */}
-                <div className="flex bg-gray-100 p-1 rounded-2xl shadow-sm border border-gray-200/50 w-fit">
-                    <button
-                        onClick={() => setSearchParams({ tab: 'audit', ...(filterRole !== 'all' ? { role: filterRole } : {}) })}
-                        className={`px-5 py-2 rounded-xl text-xs font-black uppercase tracking-widest transition-all ${
-                            activeTab === 'audit' ? 'bg-white text-blue-600 shadow-sm border border-gray-100' : 'text-gray-400 hover:text-gray-600'
-                        }`}
-                    >
-                        <span className="flex items-center gap-1.5"><FaCoins size={12} /> Earning Verification</span>
-                    </button>
-                    <button
-                        onClick={() => setSearchParams({ tab: 'payouts' })}
-                        className={`px-5 py-2 rounded-xl text-xs font-black uppercase tracking-widest transition-all ${
-                            activeTab === 'payouts' ? 'bg-white text-emerald-600 shadow-sm border border-gray-100' : 'text-gray-400 hover:text-gray-600'
-                        }`}
-                    >
-                        <span className="flex items-center gap-1.5"><FaMoneyBillWave size={12} /> Withdrawals</span>
-                    </button>
-                </div>
-            </div>
+            )}
 
             {activeTab === 'payouts' ? (
                 <AdminWithdrawalProcessing hideHeader />

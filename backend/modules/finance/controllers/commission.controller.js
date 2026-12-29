@@ -1,7 +1,7 @@
-const { Commission, Order, OrderItem, User, Product, FastFood, Service, ReferralTracking } = require('../../../database/models.registry');
+const { Commission, Order, OrderItem, User, Product, FastFood, Service, ReferralTracking, Transaction, sequelize } = require('../../../database/models.registry');
 const { calculateItemCommission } = require('../../../utils/commissionUtils');
 const { Op } = require('sequelize');
-const { creditPending } = require('../../../utils/walletHelpers');
+const { creditPending, moveToSuccess, moveToPaid } = require('../../../utils/walletHelpers');
 
 // Admin: get all commissions with optional filters
 const getAllCommissions = async (req, res) => {
@@ -45,23 +45,58 @@ const getAllCommissions = async (req, res) => {
 
 // Admin/Finance: bulk pay all pending commissions for a single marketer (or all)
 const bulkPayCommissions = async (req, res) => {
+  const t = await sequelize.transaction();
   try {
-    const { marketerId } = req.body;
-    const where = { status: 'pending' };
+    const { marketerId } = req.body || {};
+    const where = { status: { [Op.in]: ['pending', 'success'] } };
     if (marketerId) where.marketerId = Number(marketerId);
 
-    const pending = await Commission.findAll({ where });
+    const pending = await Commission.findAll({
+      where,
+      include: [{ model: Order, attributes: ['orderNumber'] }],
+      transaction: t,
+      lock: t.LOCK.UPDATE
+    });
     if (pending.length === 0) {
+      await t.rollback();
       return res.json({ message: 'No pending commissions to pay.', count: 0 });
     }
 
-    await Commission.update(
-      { status: 'paid', paidAt: new Date() },
-      { where }
-    );
+    for (const comm of pending) {
+      if (comm.status === 'pending') {
+        await moveToSuccess(
+          comm.marketerId,
+          comm.commissionAmount,
+          comm.Order?.orderNumber || 'MANUAL',
+          'Commission Earning',
+          comm.orderId,
+          t,
+          'marketer'
+        );
+      }
 
+      const successTx = await Transaction.findOne({
+        where: {
+          userId: comm.marketerId,
+          orderId: comm.orderId,
+          type: 'credit',
+          walletType: 'marketer',
+          status: 'success'
+        },
+        transaction: t,
+        lock: t.LOCK.UPDATE
+      });
+      if (successTx) {
+        await moveToPaid(comm.marketerId, successTx.amount, successTx.id, t);
+      }
+
+      await comm.update({ status: 'paid', paidAt: new Date() }, { transaction: t });
+    }
+
+    await t.commit();
     res.json({ message: `${pending.length} commission(s) marked as paid.`, count: pending.length });
   } catch (error) {
+    if (!t.finished) await t.rollback();
     res.status(500).json({ error: error.message });
   }
 };
