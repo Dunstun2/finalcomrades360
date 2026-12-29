@@ -1,4 +1,4 @@
-﻿import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import subscriptionService from '@/shared/services/subscriptionService';
 import api from '@/shared/services/api';
 import { toast } from 'react-toastify';
@@ -257,6 +257,7 @@ export default function AdminPlanEditorModal({ plan, onClose, onSave, initialPac
                 <option value="service">Service</option>
                 <option value="laundry">Laundry</option>
                 <option value="delivery">Delivery</option>
+                <option value="premium_customer">Premium Customer</option>
               </select>
             </div>
 

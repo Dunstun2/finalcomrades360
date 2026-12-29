@@ -187,7 +187,7 @@ const subscriptionService = {
   },
 
   importBenefitPackage: async (packageData) => {
-    const response = await api.post('/subscriptions/benefit-packages/import', { packageData });
+    const response = await api.post('/subscriptions/benefit-packages/import', { package: packageData?.package || packageData });
     return response.data;
   },
 
@@ -198,9 +198,10 @@ const subscriptionService = {
     return response.data;
   },
 
-  applyBenefitTemplate: async (templateId, customizations = null) => {
+  applyBenefitTemplate: async (templateKey, packageId, customizations = null) => {
     const response = await api.post('/subscriptions/benefit-templates/apply', {
-      templateId,
+      templateKey,
+      packageId,
       customizations
     });
     return response.data;
@@ -228,9 +229,13 @@ const subscriptionService = {
   getSubscriptionBenefits: async (subscriptionId) => {
     const response = await api.get(`/subscriptions/${subscriptionId}/benefits`);
     // API returns { subscriptionId, planName, status, benefits: [...] }
-    // Extract the benefits array; fall back to empty array if not present
     const data = response.data;
     return Array.isArray(data) ? data : (data?.benefits || []);
+  },
+
+  getSubscriptionBenefitsDetails: async (subscriptionId) => {
+    const response = await api.get(`/subscriptions/${subscriptionId}/benefits`);
+    return response.data;
   },
 
   getSubscriptionInvoices: async (subscriptionId) => {

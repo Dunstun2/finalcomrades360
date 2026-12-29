@@ -172,14 +172,53 @@ const initSubscriptionCrons = () => {
     );
   });
 
-  // 3. Clean up and Expire past due subscriptions (Every hour)
+  // 3. Clean up and Expire past due & non-renewing (e.g. fastfood/meal) subscriptions (Every hour)
   cron.schedule('0 * * * *', async () => {
     await runWithLock(
-      'Grace Period Expiry Sweep',
+      'Grace & Non-Renewing Expiry Sweep',
       'cron_lock_grace_expiry_sweep',
       async () => {
         const now = new Date();
-        // Find all subscriptions in 'Grace' that are past their grace expiry
+
+        // 3a. Non-renewing subscriptions (including FastFood/Meal plans which do NOT renew):
+        // Transition directly from Active/Trial -> Expired once expiryDate has passed
+        // and no future MealOccurrence deliveries remain pending/scheduled.
+        const expiredNonRenewingSubs = await Subscription.findAll({
+          where: {
+            status: { [Op.in]: ['Active', 'Trial'] },
+            autoRenew: false,
+            expiryDate: { [Op.lt]: now }
+          },
+          include: [{ model: Plan, as: 'plan', required: false }]
+        });
+
+        const todayStr = now.toISOString().split('T')[0];
+        for (const sub of expiredNonRenewingSubs) {
+          const isMeal = !sub.planId || sub.plan?.type === 'meal';
+          if (isMeal) {
+            const futureOccCount = await MealOccurrence.count({
+              where: {
+                subscriptionId: sub.id,
+                status: 'scheduled',
+                date: { [Op.gte]: todayStr }
+              }
+            });
+            if (futureOccCount > 0) continue; // Wait until remaining future scheduled deliveries finish
+          }
+
+          await sequelize.transaction(async (t) => {
+            sub.status = 'Expired';
+            await sub.save({ transaction: t });
+
+            if (sub.plan?.type === 'seller' && sub.userId) {
+              const SellerSubscriptionService = require('../services/SellerSubscriptionService');
+              await SellerSubscriptionService.suspendSellerBenefits(sub.userId);
+            }
+          });
+          console.log(`[Subscription Cron] Non-renewing Sub #${sub.id} expired cleanly at ${sub.expiryDate?.toISOString?.() || sub.expiryDate}.`);
+        }
+
+        // 3b. Recurring subscriptions in Grace that have exceeded gracePeriodDays
         const expiredGraceSubs = await Subscription.findAll({
           where: {
             status: 'Grace',
@@ -189,10 +228,10 @@ const initSubscriptionCrons = () => {
         });
 
         for (const sub of expiredGraceSubs) {
-          if (sub.plan?.type === 'meal') {
-            console.log(`[Subscription Cron] Meal subscription #${sub.id} should not use grace; suspending immediately.`);
+          if (!sub.planId || sub.plan?.type === 'meal') {
+            console.log(`[Subscription Cron] Meal subscription #${sub.id} is non-renewing; expiring cleanly.`);
             await sequelize.transaction(async (t) => {
-              sub.status = 'Past Due';
+              sub.status = 'Expired';
               await sub.save({ transaction: t });
             });
             continue;

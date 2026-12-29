@@ -389,7 +389,7 @@ export default function GuestSubscriptionManager() {
                 {sub.cancellationReason && (
                   <p className="text-gray-500 text-xs mt-1">Reason: {sub.cancellationReason}</p>
                 )}
-                <button onClick={() => navigate('/subscriptions')} className="mt-3 text-blue-400 underline text-xs">
+                <button onClick={() => navigate('/meal-plans')} className="mt-3 text-blue-400 underline text-xs">
                   Browse New Plans
                 </button>
               </div>

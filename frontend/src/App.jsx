@@ -533,6 +533,8 @@ const AppContent = () => {
 
                 {/* Meal Plans — public, no login required (guests can browse & subscribe) */}
                 <Route path="/meal-plans" element={<CustomerMealPlans />} />
+                <Route path="/subscriptions" element={<Navigate to="/meal-plans" replace />} />
+                <Route path="/pricing" element={<Navigate to="/meal-plans" replace />} />
 
                 {/* Stored-Value Voucher System */}
                 <Route path="/vouchers" element={<VoucherMarketplace />} />
@@ -781,6 +783,7 @@ const AppContent = () => {
                   <Route path="my-subscription" element={<CustomerSubscriptions />} />
                   <Route path="my-plans" element={<CustomerSubscriptions />} />
                   <Route path="subscription-benefits" element={<SubscriptionBenefits />} />
+                  <Route path="subscription-benefits/:subscriptionId" element={<SubscriptionBenefits />} />
                   <Route path="address" element={<CustomerAddresses />} />
                   <Route path="settings" element={<AccountSettings />} />
                   <Route path="account-page" element={<AccountPage />} />

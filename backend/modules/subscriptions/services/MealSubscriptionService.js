@@ -315,10 +315,11 @@ class MealSubscriptionService {
             itemsData.push({ sched, fastFoodItem, basePrice });
 
             // Fast Food Delivery Fee Calculation prep
-            const vendorKey = fastFoodItem.sellerId || 'unknown';
+            const vendorKey = fastFoodItem.vendor || fastFoodItem.sellerId || 'unknown';
             vendorQuantities[vendorKey] = (vendorQuantities[vendorKey] || 0) + 1; // 1 qty per scheduled meal
             if (vendorBaseFees[vendorKey] === undefined) {
-              vendorBaseFees[vendorKey] = parseFloat(fastFoodItem.deliveryFee || fallbackDeliveryFee);
+              const resolvedFee = fastFoodItem.readyToOrderDeliveryFee ?? fastFoodItem.prepareOnOrderDeliveryFee ?? fastFoodItem.deliveryFee ?? fallbackDeliveryFee;
+              vendorBaseFees[vendorKey] = parseFloat(resolvedFee);
             }
           }
 
@@ -430,7 +431,7 @@ class MealSubscriptionService {
           const order = await Order.create({
             userId: sub.userId,
             subscriptionId: sub.id,
-            sellerId: itemsData[0]?.fastFoodItem?.sellerId || null,
+            sellerId: itemsData[0]?.fastFoodItem?.vendor || itemsData[0]?.fastFoodItem?.sellerId || null,
             items: itemsData.length,
             deliveryTimePreference: firstSched.preferredTime || null,
             estimatedDelivery: new Date(`${dateString}T${firstSched.preferredTime || '12:00'}:00`),
@@ -627,12 +628,14 @@ class MealSubscriptionService {
     const cutoffMinutes = configRecord ? parseInt(configRecord.value) : 40;
 
     const schedule = await MealSchedule.findByPk(occurrence.mealScheduleId);
-    const [hours, minutes] = schedule.preferredTime.split(':').map(Number);
-    const deliveryTime = new Date(occurrence.date);
-    deliveryTime.setHours(hours, minutes, 0, 0);
+    if (!schedule) throw new Error('Schedule not found');
 
-    const now = new Date();
-    const differenceMinutes = (deliveryTime.getTime() - now.getTime()) / (1000 * 60);
+    const [hours, minutes] = (occurrence.preferredTime || schedule.preferredTime || '12:00').split(':').map(Number);
+    const dateParts = String(occurrence.date).split('-').map(Number);
+    const deliveryTime = new Date(dateParts[0], dateParts[1] - 1, dateParts[2], hours, minutes, 0, 0);
+
+    const nairobiNow = this.getNairobiWallClockTime();
+    const differenceMinutes = (deliveryTime.getTime() - nairobiNow.getTime()) / (1000 * 60);
 
     if (differenceMinutes < cutoffMinutes) {
       throw new Error(`Cannot modify delivery address. Cutoff limit is ${cutoffMinutes} minutes before delivery.`);

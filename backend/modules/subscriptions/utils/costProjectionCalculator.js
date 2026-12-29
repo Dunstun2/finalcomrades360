@@ -11,6 +11,13 @@ const MEAL_ORDER = { breakfast: 0, lunch: 1, dinner: 2 };
 const FALLBACK_DELIVERY_FEE = 50;
 const INCREMENT_RATE = 0.55;
 
+function getFoodDeliveryFee(food) {
+  if (!food) return FALLBACK_DELIVERY_FEE;
+  const raw = food.readyToOrderDeliveryFee ?? food.prepareOnOrderDeliveryFee ?? food.deliveryFee;
+  const parsed = parseFloat(raw);
+  return Number.isFinite(parsed) ? parsed : FALLBACK_DELIVERY_FEE;
+}
+
 /**
  * Get customer-facing price from a FastFood item
  */
@@ -55,8 +62,8 @@ async function generateCostProjection(schedule, fastFoodItems, activeBenefits = 
       id: food.id,
       name: food.name,
       basePrice: getCustomerPrice(food),
-      deliveryFee: parseFloat(food.deliveryFee || FALLBACK_DELIVERY_FEE),
-      sellerId: food.sellerId || 'unknown'
+      deliveryFee: getFoodDeliveryFee(food),
+      sellerId: food.vendor || food.sellerId || 'unknown'
     };
   });
 
@@ -127,8 +134,8 @@ async function generateCostProjection(schedule, fastFoodItems, activeBenefits = 
             foodId: food.id,
             foodName: food.name,
             basePrice: getCustomerPrice(food),
-            sellerId: food.sellerId || 'unknown',
-            deliveryFee: parseFloat(food.deliveryFee || FALLBACK_DELIVERY_FEE)
+            sellerId: food.vendor || food.sellerId || 'unknown',
+            deliveryFee: getFoodDeliveryFee(food)
           });
         }
       }

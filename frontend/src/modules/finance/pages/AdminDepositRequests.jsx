@@ -570,7 +570,6 @@ function HistoryTab() {
                   <th className="px-4 py-3 text-left">Customer</th>
                   <th className="px-4 py-3 text-left">Amount</th>
                   <th className="px-4 py-3 text-left">Method</th>
-                  <th className="px-4 py-3 text-left">Reference</th>
                   <th className="px-4 py-3 text-left">Status</th>
                   <th className="px-4 py-3 text-left">Date</th>
                   <th className="px-4 py-3 text-center">Details</th>
@@ -590,7 +589,6 @@ function HistoryTab() {
                           {(row.paymentMethod || '—').replace(/_/g, ' ')}
                         </span>
                       </td>
-                      <td className="px-4 py-3 font-mono text-xs text-gray-600">{row.paymentReference || '—'}</td>
                       <td className="px-4 py-3">
                         <span className={`text-xs font-semibold px-2 py-0.5 rounded-full ${STATUS_STYLES[row.status] || 'bg-gray-100 text-gray-600'}`}>
                           {STATUS_LABELS[row.status] || row.status}
@@ -609,9 +607,12 @@ function HistoryTab() {
                     </tr>
                     {expanded === row.id && (
                       <tr>
-                        <td colSpan={7} className="px-4 pb-4 bg-indigo-50 border-b border-indigo-100">
+                        <td colSpan={6} className="px-4 pb-4 bg-indigo-50 border-b border-indigo-100">
                           <div className="text-xs space-y-1 mt-2 text-gray-600">
                             <p><span className="font-semibold">Email:</span> {row.userEmail || '—'}</p>
+                            {row.paymentReference && (
+                              <p><span className="font-semibold">Reference:</span> <span className="font-mono">{row.paymentReference}</span></p>
+                            )}
                             <p><span className="font-semibold">Note:</span> {row.note || '—'}</p>
                             <p><span className="font-semibold">Description:</span> {row.description || '—'}</p>
                             <p><span className="font-semibold">Requested at:</span> {fmtDate(row.requestedAt)}</p>

@@ -6,6 +6,7 @@ import BenefitPackagePoster from '@/shared/components/BenefitPackagePoster';
 export default function BenefitPackagesTable({ 
   packages, 
   onEdit, 
+  onDuplicate,
   onDelete, 
   loading 
 }) {
@@ -180,6 +181,15 @@ export default function BenefitPackagesTable({
                   >
                     Edit
                   </button>
+                  {onDuplicate && (
+                    <button
+                      onClick={() => onDuplicate(pkg)}
+                      className="text-emerald-600 hover:text-emerald-900 font-semibold"
+                      title="Duplicate package"
+                    >
+                      Duplicate
+                    </button>
+                  )}
                   <button
                     onClick={() => setPosterPkg(pkg)}
                     className="text-indigo-600 hover:text-indigo-900 font-semibold flex items-center gap-1"

@@ -271,65 +271,21 @@ const createProduct = async (req, res, next) => {
       return res.status(400).json({ code: 'INVALID_SELLER', message: 'Authenticated seller does not exist.' });
     }
 
-    // --- Subscription Limit Check: max_products ---
+    // --- Subscription Limit Check: max_products & max_categories (via shared service incl. BenefitPackage) ---
     if (!isAdmin && !isDraft) {
       try {
-        const activeSubs = await Subscription.findAll({
-          where: { userId: sellerId, status: ['Active', 'Trial'] },
-          include: [{ model: Plan, as: 'plan', include: [{ model: Benefit, as: 'benefits', include: [{ model: Feature, as: 'feature' }] }] }]
-        });
-
-        let maxProductsLimit = null; // null means unlimited (no subscription or no limit set)
-        for (const sub of activeSubs) {
-          if (sub.plan?.type !== 'seller') continue;
-          const maxProdBenefit = (sub.plan.benefits || []).find(b => b.feature?.code === 'max_products');
-          if (maxProdBenefit) {
-            const limitVal = maxProdBenefit.value?.limit;
-            if (limitVal && limitVal > 0) {
-              maxProductsLimit = Math.max(maxProductsLimit || 0, limitVal);
-            }
-          }
-        }
-
-        if (maxProductsLimit !== null) {
-          const currentCount = await Product.count({ where: { sellerId, status: { [Op.ne]: 'deleted' } } });
-          if (currentCount >= maxProductsLimit) {
-            return res.status(403).json({
-              code: 'PRODUCT_LIMIT_REACHED',
-              message: `Your subscription plan allows a maximum of ${maxProductsLimit} products. You currently have ${currentCount}. Please upgrade your plan to list more products.`
-            });
-          }
-        }
-        // --- Subscription Limit Check: max_categories ---
-        let maxCategoriesLimit = null;
-        for (const sub of activeSubs) {
-          if (sub.plan?.type !== 'seller') continue;
-          const maxCatBenefit = (sub.plan.benefits || []).find(b => b.feature?.code === 'max_categories');
-          if (maxCatBenefit) {
-            const limitVal = maxCatBenefit.value?.limit;
-            if (limitVal && limitVal > 0) {
-              maxCategoriesLimit = Math.max(maxCategoriesLimit || 0, limitVal);
-            }
-          }
-        }
-
-        if (maxCategoriesLimit !== null && categoryId) {
-          // Get distinct categoryIds seller has products in
-          const distinctCats = await Product.findAll({
-            where: { sellerId, status: { [Op.ne]: 'deleted' } },
-            attributes: [[sequelize.fn('DISTINCT', sequelize.col('categoryId')), 'categoryId']],
-            raw: true
-          });
-          const activeCategories = new Set(distinctCats.map(c => c.categoryId).filter(Boolean));
-
-          if (!activeCategories.has(Number(categoryId)) && activeCategories.size >= maxCategoriesLimit) {
-            return res.status(403).json({
-              code: 'CATEGORY_LIMIT_REACHED',
-              message: `Your subscription plan allows a maximum of ${maxCategoriesLimit} product categories. You are already listing items in ${activeCategories.size} categories. Please upgrade your plan.`
-            });
-          }
+        const SellerSubscriptionService = require('../../subscriptions/services/SellerSubscriptionService');
+        await SellerSubscriptionService.checkProductLimit(sellerId, 'product');
+        if (categoryId) {
+          await SellerSubscriptionService.checkCategoryLimit(sellerId, categoryId);
         }
       } catch (limitCheckErr) {
+        if (limitCheckErr.statusCode === 403) {
+          return res.status(403).json({
+            code: limitCheckErr.code || 'SUBSCRIPTION_LIMIT_REACHED',
+            message: limitCheckErr.message
+          });
+        }
         console.warn('[createProduct] Subscription limit checks failed (non-blocking):', limitCheckErr.message);
       }
     }
@@ -2819,35 +2775,14 @@ const toggleProductBoost = async (req, res) => {
     const newBoostedState = !currentBoosted;
 
     if (newBoostedState) {
-      // Check subscription quota
-      const activeSubs = await Subscription.findAll({
-        where: { userId: product.sellerId, status: ['Active', 'Trial'] },
-        include: [{ model: Plan, as: 'plan', include: [{ model: Benefit, as: 'benefits', include: [{ model: Feature, as: 'feature' }] }] }]
-      });
-
-      let boostLimit = null;
-      for (const sub of activeSubs) {
-        if (sub.plan?.type !== 'seller') continue;
-        const benefit = (sub.plan.benefits || []).find(b => b.feature?.code === 'boosted_products');
-        if (benefit) {
-          const val = benefit.value?.limit;
-          if (val && val > 0) {
-            boostLimit = Math.max(boostLimit || 0, val);
-          }
+      const SellerSubscriptionService = require('../../subscriptions/services/SellerSubscriptionService');
+      try {
+        await SellerSubscriptionService.checkBoostLimit(product.sellerId, { excludeProductId: product.id });
+      } catch (subErr) {
+        if (subErr.statusCode === 403) {
+          return res.status(403).json({ code: subErr.code, message: subErr.message });
         }
-      }
-
-      if (boostLimit === null) {
-        return res.status(403).json({ message: 'Your plan does not support boosting products. Please upgrade your subscription.' });
-      }
-
-      // Count boosted products (excluding this one if it is somehow already counted)
-      const count = await Product.count({ where: { sellerId: product.sellerId, isBoosted: true, id: { [Op.ne]: product.id } } });
-      const fastFoodCount = await FastFood.count({ where: { vendor: product.sellerId, isBoosted: true } });
-      const totalBoosted = count + fastFoodCount;
-
-      if (totalBoosted >= boostLimit) {
-        return res.status(403).json({ message: `Boosted product limit reached. Your plan allows boosting up to ${boostLimit} items. Currently boosted: ${totalBoosted}.` });
+        throw subErr;
       }
     }
 
@@ -2878,24 +2813,14 @@ const toggleProductFeature = async (req, res) => {
     const newFeaturedState = !currentFeatured;
 
     if (newFeaturedState) {
-      // Check if seller has featured_product benefit
-      const activeSubs = await Subscription.findAll({
-        where: { userId: product.sellerId, status: ['Active', 'Trial'] },
-        include: [{ model: Plan, as: 'plan', include: [{ model: Benefit, as: 'benefits', include: [{ model: Feature, as: 'feature' }] }] }]
-      });
-
-      let hasFeatureBenefit = false;
-      for (const sub of activeSubs) {
-        if (sub.plan?.type !== 'seller') continue;
-        const benefit = (sub.plan.benefits || []).some(b => b.feature?.code === 'featured_product');
-        if (benefit) {
-          hasFeatureBenefit = true;
-          break;
+      const SellerSubscriptionService = require('../../subscriptions/services/SellerSubscriptionService');
+      try {
+        await SellerSubscriptionService.checkFeatureAccess(product.sellerId);
+      } catch (subErr) {
+        if (subErr.statusCode === 403) {
+          return res.status(403).json({ code: subErr.code, message: subErr.message });
         }
-      }
-
-      if (!hasFeatureBenefit) {
-        return res.status(403).json({ message: 'Your plan does not support featuring products on the Hero banner. Please upgrade your subscription.' });
+        throw subErr;
       }
 
       // De-feature all other products and fastfoods for this seller

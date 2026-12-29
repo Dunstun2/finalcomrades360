@@ -320,44 +320,47 @@ router.get(['/payments/pending-verification', '/payments/pending'], adminOnly, a
     });
 
     // Also surface guest Pending subscriptions that don't have a payment Order yet
-    // (guests who subscribed but haven't uploaded proof — admin can contact them)
-    const coveredSubIds = new Set(pendingOrders.map(o => o.subscriptionId).filter(Boolean));
-    const guestPendingSubs = await Subscription.findAll({
-      where: {
-        status: 'Pending',
-        userId: null, // guest only
-        ...(coveredSubIds.size > 0 ? { id: { [Op.notIn]: Array.from(coveredSubIds) } } : {})
-      },
-      include: [
-        { model: Plan, as: 'plan', required: false },
-        { model: User, as: 'user', required: false }
-      ],
-      order: [['createdAt', 'DESC']]
-    });
+    // when viewing 'pending' or 'all' (never pollute 'rejected' / 'approved' views).
+    let guestSubItems = [];
+    if (!filterStatus || filterStatus === 'all' || filterStatus === 'pending') {
+      const coveredSubIds = new Set(pendingOrders.map(o => o.subscriptionId).filter(Boolean));
+      const guestPendingSubs = await Subscription.findAll({
+        where: {
+          status: 'Pending',
+          userId: null, // guest only
+          ...(coveredSubIds.size > 0 ? { id: { [Op.notIn]: Array.from(coveredSubIds) } } : {})
+        },
+        include: [
+          { model: Plan, as: 'plan', required: false },
+          { model: User, as: 'user', required: false }
+        ],
+        order: [['createdAt', 'DESC']]
+      });
 
-    const guestSubItems = guestPendingSubs.map(sub => ({
-      orderId: `sub-${sub.id}`,         // virtual ID so the frontend can distinguish
-      orderNumber: `GSUB-${sub.id}`,
-      subscriptionId: sub.id,
-      amount: sub.costProjectionSnapshot?.totals?.finalTotal
-        ? Math.round(sub.costProjectionSnapshot.totals.finalTotal)
-        : (sub.customPrice || sub.plan?.price || 0),
-      paymentSubType: 'Guest Subscription — Awaiting Payment Proof',
-      paymentProofUrl: null,
-      createdAt: sub.createdAt,
-      updatedAt: sub.updatedAt,
-      paymentVerificationStatus: 'pending',
-      paymentRejectionReason: null,
-      paymentVerifiedAt: null,
-      isResubmitted: false,
-      customerInfo: { name: sub.guestName, email: sub.guestEmail, phone: sub.guestPhone },
-      user: null,
-      planName: sub.plan?.name || 'Custom Meal Plan',
-      planDescription: sub.plan?.description || '',
-      subscriptionStatus: sub.status,
-      customerMessages: [],
-      latestMessage: null
-    }));
+      guestSubItems = guestPendingSubs.map(sub => ({
+        orderId: `sub-${sub.id}`,         // virtual ID so the frontend can distinguish
+        orderNumber: `GSUB-${sub.id}`,
+        subscriptionId: sub.id,
+        amount: sub.costProjectionSnapshot?.totals?.finalTotal
+          ? Math.round(sub.costProjectionSnapshot.totals.finalTotal)
+          : (sub.customPrice || sub.plan?.price || 0),
+        paymentSubType: 'Guest Subscription — Awaiting Payment Proof',
+        paymentProofUrl: null,
+        createdAt: sub.createdAt,
+        updatedAt: sub.updatedAt,
+        paymentVerificationStatus: 'pending',
+        paymentRejectionReason: null,
+        paymentVerifiedAt: null,
+        isResubmitted: false,
+        customerInfo: { name: sub.guestName, email: sub.guestEmail, phone: sub.guestPhone },
+        user: null,
+        planName: sub.plan?.name || 'Custom Meal Plan',
+        planDescription: sub.plan?.description || '',
+        subscriptionStatus: sub.status,
+        customerMessages: [],
+        latestMessage: null
+      }));
+    }
 
     res.json([...formattedOrders, ...guestSubItems]);
   } catch (error) {

@@ -44,46 +44,78 @@ class SubscriptionController {
 
   validatePlanBenefits(type, benefits = []) {
     const TYPE_ALLOWED_CATEGORIES = {
-      meal: ['Meal', 'Delivery', 'Finance', 'Support'],
-      seller: ['Visibility', 'Finance', 'Support', 'Limits', 'Analytics', 'Marketing', 'Delivery'],
-      service: ['Service', 'Support', 'Finance'],
-      laundry: ['Laundry', 'Delivery', 'Support', 'Finance'],
-      delivery: ['Delivery', 'Support', 'Finance']
+      meal: ['Meal', 'Delivery', 'Finance', 'Support', 'Communication', 'Orders'],
+      seller: [
+        'Visibility', 'Finance', 'Support', 'Limits', 'Analytics', 'Marketing',
+        'Delivery', 'Inventory', 'Integration', 'Security', 'Compliance',
+        'Branding', 'Data', 'Performance', 'Customization', 'Orders'
+      ],
+      service: ['Service', 'Support', 'Finance', 'Communication', 'Orders', 'Training'],
+      laundry: ['Laundry', 'Delivery', 'Support', 'Finance', 'Communication', 'Orders'],
+      delivery: ['Delivery', 'Support', 'Finance', 'Performance', 'Orders'],
+      premium_customer: ['Meal', 'Delivery', 'Finance', 'Support', 'Communication', 'Orders', 'Service', 'Laundry']
     };
 
     const FEATURE_ALLOWED_TYPES = {
-      free_delivery: ['meal', 'laundry', 'delivery', 'seller'],
-      reduced_delivery_fee: ['meal', 'laundry', 'delivery'],
-      free_meals: ['meal'],
-      meal_discount: ['meal'],
+      free_delivery: ['meal', 'laundry', 'delivery', 'seller', 'premium_customer'],
+      reduced_delivery_fee: ['meal', 'laundry', 'delivery', 'premium_customer'],
+      free_meals: ['meal', 'premium_customer'],
+      meal_discount: ['meal', 'premium_customer'],
       skip_meals: ['meal'],
-      seller_commission_discount: [],
+      meal_slots_included: ['meal'],
+      dietary_customization: ['meal'],
+      bonus_weekend_meal: ['meal'],
+      seller_commission_discount: ['seller'],
       free_laundry_kg: ['laundry'],
       laundry_discount: ['laundry'],
+      express_laundry: ['laundry'],
+      premium_fabric_care: ['laundry'],
       free_services: ['service'],
       service_discount: ['service'],
+      priority_booking: ['service'],
+      dedicated_provider: ['service'],
       featured_product: ['seller'],
       boosted_products: ['seller'],
+      sponsored_badge: ['seller'],
+      category_highlight: ['seller'],
       advanced_analytics: ['seller'],
-      priority_support: ['seller', 'meal', 'service', 'laundry', 'delivery'],
-      cashback_orders: ['meal', 'service', 'laundry', 'delivery'],
-      double_points: ['meal', 'service', 'laundry', 'delivery'],
+      analytics_tier: ['seller'],
+      priority_support: ['seller', 'meal', 'service', 'laundry', 'delivery', 'premium_customer'],
+      dedicated_account_manager: ['seller', 'service'],
+      support_hours: ['seller', 'service', 'delivery'],
+      cashback_orders: ['meal', 'service', 'laundry', 'delivery', 'premium_customer'],
+      double_points: ['meal', 'service', 'laundry', 'delivery', 'premium_customer'],
+      wallet_credit_grant: ['meal', 'seller', 'service', 'laundry', 'delivery', 'premium_customer'],
+      custom_finance_discount: ['seller', 'service', 'laundry', 'meal', 'delivery', 'premium_customer'],
       // Limits / Inventory Management
       max_products: ['seller'],
       max_categories: ['seller'],
       inventory_management: ['seller'],
+      daily_order_cap: ['seller', 'service'],
+      stock_alerts: ['seller'],
+      warehouse_tracking: ['seller'],
+      inventory_storage_quota: ['seller'],
       // Analytics & Reporting
       export_reports: ['seller'],
       realtime_analytics: ['seller'],
       // Delivery & Marketing
-      delivery_tracking: ['seller', 'meal'],
+      delivery_tracking: ['seller', 'meal', 'delivery'],
+      express_delivery_slots: ['meal', 'delivery'],
+      scheduled_delivery_window: ['meal', 'delivery'],
       free_delivery_promotions: ['seller'],
       marketing_items_limit: ['seller'],
+      homepage_banner_slot: ['seller'],
+      // Communication & Integration
+      sms_campaign_credits: ['seller', 'service'],
+      email_marketing_quota: ['seller', 'service'],
+      whatsapp_notifications: ['seller', 'meal', 'service'],
+      api_access_quota: ['seller'],
+      webhooks: ['seller'],
       // Financial Tools
       express_payout: ['seller', 'service', 'laundry'],
       invoice_generation: ['seller'],
       monthly_statements: ['seller'],
-      tax_reports: ['seller']
+      tax_reports: ['seller', 'service', 'laundry']
     };
 
     const allowedCategories = TYPE_ALLOWED_CATEGORIES[type] || [];
@@ -226,7 +258,17 @@ class SubscriptionController {
       console.log('🔍 [getPlans] returning plan count:', plans.length, 'Plans:', plans.map(p => ({ id: p.id, name: p.name, isVisible: p.isVisible, creatorId: p.creatorId })));
 
       // Hydrate templateSchedule entries with food item details
-      const plansJson = plans.map(p => p.toJSON());
+      const plansJson = plans.map(p => {
+        const json = p.toJSON();
+        if (typeof json.templateSchedule === 'string') {
+          try {
+            json.templateSchedule = JSON.parse(json.templateSchedule);
+          } catch (_) {
+            json.templateSchedule = [];
+          }
+        }
+        return json;
+      });
 
       const foodIdSet = new Set();
       plansJson.forEach(plan => {
@@ -244,9 +286,25 @@ class SubscriptionController {
       if (foodIdSet.size > 0) {
         const foodItems = await FastFood.findAll({
           where: { id: Array.from(foodIdSet) },
-          attributes: ['id', 'name', 'basePrice', 'displayPrice', 'discountPrice', 'deliveryFee', 'category', 'mainImage']
+          attributes: [
+            'id',
+            'name',
+            'basePrice',
+            'displayPrice',
+            'discountPrice',
+            'deliveryFeeType',
+            'prepareOnOrderDeliveryFee',
+            'readyToOrderDeliveryFee',
+            'vendor',
+            'category',
+            'mainImage'
+          ]
         });
-        const foodMap = Object.fromEntries(foodItems.map(f => [f.id, f.toJSON()]));
+        const foodMap = Object.fromEntries(foodItems.map(f => {
+          const item = f.toJSON();
+          item.deliveryFee = item.readyToOrderDeliveryFee ?? item.prepareOnOrderDeliveryFee ?? null;
+          return [item.id, item];
+        }));
 
         plansJson.forEach(plan => {
           if (Array.isArray(plan.templateSchedule)) {
@@ -570,8 +628,8 @@ class SubscriptionController {
         }
 
         // Reactivate seller benefits if it's a seller plan
-        if (plan?.type === 'seller') {
-          const { SellerSubscriptionService } = require('../services/SellerSubscriptionService');
+        if (plan?.type === 'seller' && sub.userId) {
+          const SellerSubscriptionService = require('../services/SellerSubscriptionService');
           await SellerSubscriptionService.reactivateSellerBenefits(sub.userId);
         }
       }
@@ -707,7 +765,9 @@ class SubscriptionController {
   async cancelGuest(req, res) {
     try {
       const { token } = req.params;
-      const sub = await SubscriptionEngine.cancel(req.params.id, null, token);
+      const reason = req.body?.reason || 'Guest requested cancellation';
+      const subRecord = await SubscriptionEngine.getByGuestToken(token);
+      const sub = await SubscriptionEngine.cancel(subRecord.id, null, token, reason, false, false);
       return res.status(200).json({ message: 'Subscription cancelled', subscription: sub });
     } catch (err) {
       return res.status(400).json({ error: err.message });
@@ -1076,13 +1136,23 @@ class SubscriptionController {
       const newPlan = await Plan.findByPk(newPlanId);
       if (!newPlan) return res.status(404).json({ error: 'Target plan not found' });
 
-      const oldPlanName = sub.plan?.name || `Plan #${sub.planId}`;
+      const oldPlanId = sub.planId;
+      const oldPlanName = sub.plan?.name || `Plan #${oldPlanId}`;
 
-      // Update subscription plan
-      await sub.update({
+      // Update subscription plan (fastfood/meal plans are never auto-renewed)
+      const migrationUpdate = {
         planId: newPlan.id,
         customPrice: newPlan.price
-      });
+      };
+      if (newPlan.type === 'meal') {
+        migrationUpdate.autoRenew = false;
+      }
+      await sub.update(migrationUpdate);
+
+      if (newPlan.type === 'seller' && sub.userId && ['Active', 'Trial'].includes(sub.status)) {
+        const SellerSubscriptionService = require('../services/SellerSubscriptionService');
+        await SellerSubscriptionService.reactivateSellerBenefits(sub.userId);
+      }
 
       // Audit log
       try {
@@ -1094,7 +1164,7 @@ class SubscriptionController {
           targetId: String(sub.id),
           targetName: `Subscription #${sub.id}`,
           details: {
-            fromPlanId: sub.planId,
+            fromPlanId: oldPlanId,
             fromPlanName: oldPlanName,
             toPlanId: newPlan.id,
             toPlanName: newPlan.name,
@@ -1394,7 +1464,7 @@ class SubscriptionController {
 
       const occurrenceWhere = { subscriptionId: id };
       if (startDate && endDate) {
-        occurrenceWhere.scheduledDate = {
+        occurrenceWhere.date = {
           [Op.between]: [startDate, endDate]
         };
       }
@@ -1893,15 +1963,18 @@ class SubscriptionController {
       // Get benefits from plan (custom overrides)
       if (sub.plan && sub.plan.benefits) {
         for (const planBenefit of sub.plan.benefits) {
-          const remaining = await this.getBenefitRemaining(sub.id, planBenefit.featureCode);
+          const usageStats = await this.getBenefitUsageStats(sub.id, planBenefit.featureCode, planBenefit);
           benefits.push({
             source: 'plan',
             featureCode: planBenefit.featureCode,
             featureName: planBenefit.feature?.name || planBenefit.featureCode,
+            description: planBenefit.description || planBenefit.feature?.description || '',
             category: planBenefit.feature?.category || 'Support',
             limitType: planBenefit.limitType,
             value: planBenefit.value,
-            remaining,
+            used: usageStats.used,
+            limit: usageStats.limit,
+            remaining: usageStats.remaining,
             isActive: true
           });
         }
@@ -1913,15 +1986,18 @@ class SubscriptionController {
           // Skip if already added from plan
           if (benefits.some(b => b.featureCode === pkgBenefit.featureCode)) continue;
 
-          const remaining = await this.getBenefitRemaining(sub.id, pkgBenefit.featureCode);
+          const usageStats = await this.getBenefitUsageStats(sub.id, pkgBenefit.featureCode, pkgBenefit);
           benefits.push({
             source: 'package',
             featureCode: pkgBenefit.featureCode,
             featureName: pkgBenefit.feature?.name || pkgBenefit.featureCode,
+            description: pkgBenefit.description || pkgBenefit.feature?.description || '',
             category: pkgBenefit.feature?.category || 'Support',
             limitType: pkgBenefit.limitType,
             value: pkgBenefit.value,
-            remaining,
+            used: usageStats.used,
+            limit: usageStats.limit,
+            remaining: usageStats.remaining,
             isActive: true
           });
         }
@@ -1940,17 +2016,35 @@ class SubscriptionController {
   }
 
   /**
-   * Helper to get remaining usage for a benefit
+   * Helper to get usage statistics (used, limit, remaining) for a benefit
    */
-  async getBenefitRemaining(subscriptionId, featureCode) {
+  async getBenefitUsageStats(subscriptionId, featureCode, benefitRecord = null) {
     const { SubscriptionUsage } = require('../../../database/models.registry');
     const usage = await SubscriptionUsage.findOne({
       where: { subscriptionId, featureCode }
     });
 
-    if (!usage) return null;
-    if (usage.quantityLimit === -1) return Infinity;
-    return Math.max(0, usage.quantityLimit - usage.quantityUsed);
+    const configuredLimit = benefitRecord?.value?.limit ?? benefitRecord?.value?.maxFreeDeliveries ?? null;
+    if (!usage) {
+      return {
+        used: 0,
+        limit: configuredLimit && Number(configuredLimit) > 0 ? Number(configuredLimit) : null,
+        remaining: configuredLimit && Number(configuredLimit) > 0 ? Number(configuredLimit) : null
+      };
+    }
+    if (usage.quantityLimit === -1) {
+      return { used: usage.quantityUsed || 0, limit: -1, remaining: Infinity };
+    }
+    return {
+      used: usage.quantityUsed || 0,
+      limit: usage.quantityLimit,
+      remaining: Math.max(0, usage.quantityLimit - usage.quantityUsed)
+    };
+  }
+
+  async getBenefitRemaining(subscriptionId, featureCode) {
+    const stats = await this.getBenefitUsageStats(subscriptionId, featureCode);
+    return stats.remaining;
   }
 
   // ==========================================
@@ -2112,7 +2206,8 @@ class SubscriptionController {
 
   async importBenefitPackage(req, res) {
     try {
-      const { package: pkgData } = req.body;
+      const raw = req.body.package || req.body.packageData?.package || req.body.packageData;
+      const pkgData = raw?.package || raw;
       if (!pkgData || !pkgData.name || !pkgData.type) {
         return res.status(400).json({ error: 'Invalid package data: name and type are required' });
       }
@@ -2162,7 +2257,8 @@ class SubscriptionController {
 
   async applyBenefitTemplate(req, res) {
     try {
-      const { templateKey, packageId } = req.body;
+      const templateKey = req.body.templateKey || req.body.templateId;
+      const packageId = req.body.packageId;
       if (!templateKey || !packageId) {
         return res.status(400).json({ error: 'templateKey and packageId are required' });
       }

@@ -325,7 +325,7 @@ export default function Navbar() {
       children: [
         { to: "/customer/meal-plans", label: "Meal Plans" },
         { to: "/customer/my-subscription", label: "My Subscription" },
-        { to: "/customer/subscriptions/create", label: "Create Meal Plan" },
+        { to: "/customer/meal-plans/create", label: "Create Meal Plan" },
       ]
     },
     { to: "/customer/vouchers", label: "My Vouchers" },

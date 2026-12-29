@@ -119,7 +119,7 @@ export default function AdminSubscriptions() {
     if (activeTab === 'subscribers') {
       fetchSubscribers();
     }
-  }, [subPage, subLimit, subStatus, subPlanType]);
+  }, [subPage, subLimit, subStatus, subPlanType, subStartDate, subEndDate]);
 
   // Poll pending verification count for badge
   useEffect(() => {
@@ -899,7 +899,7 @@ export default function AdminSubscriptions() {
                 </div>
                 <div className="flex justify-between text-xs text-gray-600 border-t pt-2">
                   <span>Type: <strong className="capitalize">{plan.type}</strong></span>
-                  <span>Price: <strong>KES {plan.price}</strong> / {plan.billingCycle}</span>
+                  <span>Price: <strong>KES {Number(plan.price || 0).toLocaleString()}</strong> · {plan.type === 'meal' || !plan.billingCycle ? 'One-Time' : plan.billingCycle}</span>
                 </div>
                 <div className="flex justify-end gap-3 text-xs font-semibold pt-1">
                   <button onClick={() => setPreviewPlan(plan)} className="text-indigo-600">👁️ Preview</button>
@@ -914,20 +914,23 @@ export default function AdminSubscriptions() {
         <BenefitPackagesTable
           packages={packages}
           onEdit={handleEditPackage}
+          onDuplicate={handleDuplicatePackage}
           onDelete={handleDeletePackage}
           loading={loading}
         />
       ) : (
-        /* SUBSCRIBERS TAB (Gaps #6, #8, #9, #10, #11, #12, #13, #14, #16, #19) */
+        /* SUBSCRIBERS TAB */
         <div className="space-y-4">
           {/* Status Metric Pills */}
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2">
             {[
               { label: 'All Subscribers', key: 'all', count: statusCounts.total, color: 'border-blue-200 bg-blue-50/50 text-blue-900' },
               { label: 'Active', key: 'Active', count: statusCounts.active, color: 'border-green-200 bg-green-50/50 text-green-900' },
-              { label: 'Pending Payment', key: 'Pending', count: statusCounts.pending, color: 'border-yellow-200 bg-yellow-50/50 text-yellow-900' },
+              { label: 'Trial', key: 'Trial', count: statusCounts.trial, color: 'border-sky-200 bg-sky-50/50 text-sky-900' },
+              { label: 'Pending', key: 'Pending', count: statusCounts.pending, color: 'border-yellow-200 bg-yellow-50/50 text-yellow-900' },
               { label: 'Past Due', key: 'Past Due', count: statusCounts.pastDue, color: 'border-orange-200 bg-orange-50/50 text-orange-900' },
               { label: 'Paused', key: 'Paused', count: statusCounts.paused, color: 'border-purple-200 bg-purple-50/50 text-purple-900' },
+              { label: 'Expired', key: 'Expired', count: statusCounts.expired, color: 'border-gray-200 bg-gray-50 text-gray-800' },
               { label: 'Cancelled', key: 'Cancelled', count: statusCounts.cancelled, color: 'border-red-200 bg-red-50/50 text-red-900' },
             ].map(pill => (
               <button
@@ -1084,7 +1087,7 @@ export default function AdminSubscriptions() {
                         <th className="px-6 py-3.5 text-left text-xs font-semibold text-gray-600 uppercase">Plan</th>
                         <th className="px-6 py-3.5 text-left text-xs font-semibold text-gray-600 uppercase">Status</th>
                         <th className="px-6 py-3.5 text-left text-xs font-semibold text-gray-600 uppercase">Amount</th>
-                        <th className="px-6 py-3.5 text-left text-xs font-semibold text-gray-600 uppercase">Expires At (Gap #14)</th>
+                        <th className="px-6 py-3.5 text-left text-xs font-semibold text-gray-600 uppercase">Expires At</th>
                         <th className="px-6 py-3.5 text-left text-xs font-semibold text-gray-600 uppercase">Started</th>
                         <th className="px-6 py-3.5 text-right text-xs font-semibold text-gray-600 uppercase">Actions</th>
                       </tr>
@@ -1306,7 +1309,9 @@ export default function AdminSubscriptions() {
               <div className="p-4 bg-white/5 rounded-2xl border border-white/10">
                 <div className="flex items-baseline gap-1">
                   <span className="text-3xl font-extrabold text-white">KES {Number(previewPlan.price || 0).toLocaleString()}</span>
-                  <span className="text-xs text-gray-400">/{previewPlan.billingCycle}</span>
+                  <span className="text-xs text-gray-400">
+                    {previewPlan.type === 'meal' || !previewPlan.billingCycle ? '· One-Time' : `/${previewPlan.billingCycle}`}
+                  </span>
                 </div>
                 {previewPlan.trialPeriodDays > 0 && (
                   <p className="text-emerald-400 text-xs font-bold mt-1">
@@ -1318,18 +1323,21 @@ export default function AdminSubscriptions() {
               <div>
                 <h4 className="text-xs font-bold uppercase tracking-wider text-gray-400 mb-2">Included Benefits</h4>
                 <div className="space-y-2 max-h-48 overflow-y-auto">
-                  {previewPlan.benefits && previewPlan.benefits.length > 0 ? (
-                    previewPlan.benefits.map((b, idx) => (
-                      <div key={idx} className="flex items-start gap-2 text-xs text-gray-200">
-                        <span className="text-green-400">✓</span>
-                        <div>
-                          <strong>{b.feature?.name || b.featureCode}</strong>: {b.description || 'Benefit enabled'}
+                  {(() => {
+                    const list = previewPlan.benefits?.length ? previewPlan.benefits : (previewPlan.benefitPackage?.benefits || []);
+                    return list.length > 0 ? (
+                      list.map((b, idx) => (
+                        <div key={idx} className="flex items-start gap-2 text-xs text-gray-200">
+                          <span className="text-green-400">✓</span>
+                          <div>
+                            <strong>{b.feature?.name || b.featureName || b.featureCode}</strong>: {b.description || b.feature?.description || 'Benefit enabled'}
+                          </div>
                         </div>
-                      </div>
-                    ))
-                  ) : (
-                    <p className="text-xs text-gray-500 italic">Standard features bundled with plan.</p>
-                  )}
+                      ))
+                    ) : (
+                      <p className="text-xs text-gray-500 italic">Standard features bundled with plan.</p>
+                    );
+                  })()}
                 </div>
               </div>
 
@@ -1384,27 +1392,27 @@ export default function AdminSubscriptions() {
                   onClick={() => setActiveModalTab('benefits')}
                   className={`py-3 border-b-2 ${activeModalTab === 'benefits' ? 'border-blue-600 text-blue-600' : 'border-transparent text-gray-500 hover:text-gray-700'}`}
                 >
-                  Active Benefits & Usage (Gap #16)
+                  Active Benefits & Usage
                 </button>
                 <button
                   onClick={() => setActiveModalTab('invoices')}
                   className={`py-3 border-b-2 ${activeModalTab === 'invoices' ? 'border-blue-600 text-blue-600' : 'border-transparent text-gray-500 hover:text-gray-700'}`}
                 >
-                  Invoice History (Gap #10)
+                  Invoice History
                 </button>
                 {selectedSubscription.plan?.type === 'meal' && (
                   <button
                     onClick={() => setActiveModalTab('occurrences')}
                     className={`py-3 border-b-2 ${activeModalTab === 'occurrences' ? 'border-blue-600 text-blue-600' : 'border-transparent text-gray-500 hover:text-gray-700'}`}
                   >
-                    Meal Delivery Schedule (Gap #8)
+                    Meal Delivery Schedule
                   </button>
                 )}
                 <button
                   onClick={() => setActiveModalTab('override')}
                   className={`py-3 border-b-2 ${activeModalTab === 'override' ? 'border-blue-600 text-blue-600' : 'border-transparent text-gray-500 hover:text-gray-700'}`}
                 >
-                  Status Override & Migration (Gaps #9, #11)
+                  Status Override & Migration
                 </button>
                 <button
                   onClick={() => setActiveModalTab('messages')}
@@ -1664,7 +1672,13 @@ export default function AdminSubscriptions() {
                             <p className="text-xs text-gray-500 mt-1">{b.description || b.customerDescription || 'Benefit enabled'}</p>
                             <div className="mt-3 pt-3 border-t border-gray-100 text-xs flex justify-between text-gray-700">
                               <span>Type: <strong className="capitalize">{b.limitType || 'Allowance'}</strong></span>
-                              <span>Limit: <strong>{b.value?.limit ?? b.remaining ?? 'Unlimited'}</strong></span>
+                              <span>
+                                Used: <strong>{b.used ?? 0}</strong> /{' '}
+                                <strong>{b.limit === -1 || b.limit === null ? (b.value?.limit ?? 'Unlimited') : b.limit}</strong>
+                                {b.remaining !== null && b.remaining !== undefined && b.remaining !== Infinity && (
+                                  <span className="text-emerald-700 ml-1">({b.remaining} left)</span>
+                                )}
+                              </span>
                             </div>
                           </div>
                         ))
@@ -1797,11 +1811,11 @@ export default function AdminSubscriptions() {
                               <td className="px-4 py-3 whitespace-nowrap">
                                 {occ.order?.orderNumber ? (
                                   <a
-                                    href={`/admin/orders?search=${encodeURIComponent(occ.order.orderNumber)}`}
+                                    href={`/dashboard/orders?search=${encodeURIComponent(occ.order.orderNumber)}`}
                                     target="_blank"
                                     rel="noopener noreferrer"
                                     className="inline-flex items-center gap-1 font-mono font-bold text-blue-700 hover:text-blue-900 hover:underline bg-blue-50 px-2 py-0.5 rounded border border-blue-200"
-                                    title="View in Admin Orders"
+                                    title="View in Dashboard Orders"
                                   >
                                     <span>📦</span> {occ.order.orderNumber}
                                   </a>
@@ -1881,7 +1895,7 @@ export default function AdminSubscriptions() {
                 <div className="space-y-6">
                   {/* Manual Status Override Form */}
                   <div className="p-4 bg-gray-50 border border-gray-200 rounded-xl space-y-4">
-                    <h4 className="text-sm font-bold text-gray-900">Manual Status & Expiry Override (Gap #9)</h4>
+                    <h4 className="text-sm font-bold text-gray-900">Manual Status & Expiry Override</h4>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                       <div>
                         <label className="block text-xs font-medium text-gray-700 mb-1">Set Subscription Status</label>
@@ -1932,9 +1946,9 @@ export default function AdminSubscriptions() {
                     </button>
                   </div>
 
-                  {/* Plan Migration Form (Gap #11) */}
+                  {/* Plan Migration Form */}
                   <div className="p-4 bg-purple-50 border border-purple-200 rounded-xl space-y-4">
-                    <h4 className="text-sm font-bold text-purple-900">Migrate Subscriber to Another Plan (Gap #11)</h4>
+                    <h4 className="text-sm font-bold text-purple-900">Migrate Subscriber to Another Plan</h4>
                     <p className="text-xs text-purple-700">
                       Instantly upgrades or migrates this subscriber to any published plan without re-registering.
                     </p>

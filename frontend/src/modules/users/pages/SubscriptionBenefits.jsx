@@ -17,7 +17,18 @@ export default function SubscriptionBenefits() {
   const fetchBenefits = async () => {
     try {
       setLoading(true);
-      const data = await subscriptionService.getSubscriptionBenefits(subscriptionId);
+      let targetSubId = subscriptionId;
+      if (!targetSubId) {
+        const mySubs = await subscriptionService.getMySubscriptions();
+        const list = Array.isArray(mySubs) ? mySubs : [];
+        const preferred = list.find(s => ['Active', 'Trial', 'Grace'].includes(s.status)) || list[0];
+        if (!preferred) {
+          setBenefits({ planName: 'No Subscription Found', status: 'Inactive', benefits: [] });
+          return;
+        }
+        targetSubId = preferred.id;
+      }
+      const data = await subscriptionService.getSubscriptionBenefitsDetails(targetSubId);
       setBenefits(data);
     } catch (err) {
       toast.error('Failed to load subscription benefits');

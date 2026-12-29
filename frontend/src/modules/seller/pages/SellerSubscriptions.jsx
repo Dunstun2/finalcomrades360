@@ -29,6 +29,12 @@ export default function SellerSubscriptions() {
   const [upgrading, setUpgrading]               = useState(false);
   const [loadingPlans, setLoadingPlans]         = useState(false);
 
+  // Cancel modal state (backend requires password verification)
+  const [cancelTargetId, setCancelTargetId]     = useState(null);
+  const [cancelPassword, setCancelPassword]     = useState('');
+  const [cancelReason, setCancelReason]         = useState('Seller requested cancellation');
+  const [cancelling, setCancelling]             = useState(false);
+
   useEffect(() => {
     fetchSubscriptions();
   }, []);
@@ -45,17 +51,33 @@ export default function SellerSubscriptions() {
     }
   };
 
-  const handleCancel = async (subId) => {
-    if (!window.confirm(
-      'Are you sure you want to cancel your seller subscription? ' +
-      'Your listings may be hidden at the end of the billing cycle.'
-    )) return;
+  const handleCancel = (subId) => {
+    setCancelTargetId(subId);
+    setCancelPassword('');
+    setCancelReason('Seller requested cancellation');
+  };
+
+  const handleConfirmCancel = async (e) => {
+    e.preventDefault();
+    if (!cancelTargetId) return;
+    if (!cancelPassword) {
+      toast.error('Please enter your password to confirm cancellation');
+      return;
+    }
+    setCancelling(true);
     try {
-      await subscriptionService.cancel(subId);
+      await subscriptionService.cancel(cancelTargetId, {
+        password: cancelPassword,
+        reason: cancelReason.trim() || 'Seller requested cancellation'
+      });
       toast.success('Subscription cancelled');
+      setCancelTargetId(null);
+      setCancelPassword('');
       fetchSubscriptions();
     } catch (err) {
       toast.error(err.response?.data?.error || 'Failed to cancel');
+    } finally {
+      setCancelling(false);
     }
   };
 
@@ -189,7 +211,7 @@ export default function SellerSubscriptions() {
                         )}
                       </div>
                       <div className="flex flex-wrap gap-2">
-                        {(sub.plan?.benefits || sub.plan?.benefitPackage?.benefits || []).map((b, idx) => (
+                        {((sub.plan?.benefits?.length ? sub.plan.benefits : sub.plan?.benefitPackage?.benefits) || []).map((b, idx) => (
                           <span
                             key={idx}
                             className="text-xs bg-blue-100 text-blue-800 px-2.5 py-1 rounded-full font-medium"
@@ -224,6 +246,49 @@ export default function SellerSubscriptions() {
               </div>
             );
           })}
+        </div>
+      )}
+
+      {/* ── Cancel Confirmation Modal ── */}
+      {cancelTargetId && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 px-4">
+          <form onSubmit={handleConfirmCancel} className="bg-white rounded-xl shadow-xl w-full max-w-md p-6 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-lg font-bold text-gray-900">Cancel Seller Subscription</h3>
+              <button type="button" onClick={() => setCancelTargetId(null)} className="text-gray-400 hover:text-gray-600 text-xl leading-none">×</button>
+            </div>
+            <p className="text-xs text-gray-600">
+              Cancelling turns off auto-renewal and suspends seller plan benefits immediately. Enter your account password to confirm.
+            </p>
+            <div>
+              <label className="block text-xs font-semibold text-gray-700 mb-1">Reason</label>
+              <input
+                type="text"
+                value={cancelReason}
+                onChange={(e) => setCancelReason(e.target.value)}
+                className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-gray-700 mb-1">Account Password *</label>
+              <input
+                type="password"
+                required
+                value={cancelPassword}
+                onChange={(e) => setCancelPassword(e.target.value)}
+                placeholder="Enter your password"
+                className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" onClick={() => setCancelTargetId(null)} className="px-4 py-2 border border-gray-300 rounded-md text-sm text-gray-700 hover:bg-gray-50">
+                Keep Plan
+              </button>
+              <button type="submit" disabled={cancelling} className="px-4 py-2 bg-red-600 text-white rounded-md text-sm font-semibold hover:bg-red-700 disabled:opacity-50">
+                {cancelling ? 'Cancelling…' : 'Confirm Cancellation'}
+              </button>
+            </div>
+          </form>
         </div>
       )}
 

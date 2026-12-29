@@ -17,17 +17,18 @@ export default function SellerAnalytics() {
       const data = await subscriptionService.getMySubscriptions();
       const activeSubs = data.filter(s => s.status === 'Active' || s.status === 'Trial');
       let unlocked = false;
-      
+
       for (const sub of activeSubs) {
-        if (sub.plan && sub.plan.benefits) {
-          const hasAnalytics = sub.plan.benefits.some(b => b.feature?.code === 'advanced_analytics');
-          if (hasAnalytics) {
-            unlocked = true;
-            break;
-          }
+        const directBenefits = sub.plan?.benefits || [];
+        const packageBenefits = sub.plan?.benefitPackage?.benefits || [];
+        const merged = [...directBenefits, ...packageBenefits];
+        const hasAnalytics = merged.some(b => (b.feature?.code || b.featureCode) === 'advanced_analytics');
+        if (hasAnalytics) {
+          unlocked = true;
+          break;
         }
       }
-      
+
       setHasAccess(unlocked);
     } catch (err) {
       toast.error('Failed to verify access');
@@ -47,7 +48,7 @@ export default function SellerAnalytics() {
           <p className="text-gray-600 mb-6">
             Upgrade your seller subscription to unlock a premium dashboard showing customer graphs, visitor counts, traffic sources, and advanced sales metrics.
           </p>
-          <a href="/pricing" className="inline-block bg-blue-600 hover:bg-blue-700 text-white font-medium py-2 px-6 rounded-lg transition-colors">
+          <a href="/seller/subscriptions" className="inline-block bg-blue-600 hover:bg-blue-700 text-white font-medium py-2 px-6 rounded-lg transition-colors">
             View Plans
           </a>
         </div>

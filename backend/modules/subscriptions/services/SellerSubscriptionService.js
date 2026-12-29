@@ -25,33 +25,43 @@ class SellerSubscriptionService {
 
   /**
    * @private
-   * Traverses all active seller subscriptions for a user and finds the
-   * maximum numeric `limit` value for a given featureCode.
-   * Returns the limit (number) or null if the feature is not part of any plan.
+   * Resolves all active benefits (both plan-level overrides and inherited benefitPackage benefits)
+   * across a seller's active subscriptions for a given featureCode.
    */
-  async _resolveNumericLimit(userId, featureCode) {
+  async _getActiveSellerBenefits(userId, featureCode) {
     const activeSubs = await Subscription.findAll({
       where: { userId, status: ['Active', 'Trial'] },
       include: [{
         model: Plan,
         as: 'plan',
-        include: [{
-          model: Benefit,
-          as: 'benefits',
-          include: [{ model: Feature, as: 'feature' }]
-        }]
+        include: [
+          { model: Benefit, as: 'benefits', include: [{ model: Feature, as: 'feature' }] }
+        ]
       }]
     });
 
-    let limit = null;
+    const matches = [];
     for (const sub of activeSubs) {
       if (sub.plan?.type !== 'seller') continue;
-      const benefit = (sub.plan.benefits || []).find(b => b.feature?.code === featureCode);
-      if (benefit) {
-        const val = benefit.value?.limit;
-        if (val && val > 0) {
-          limit = Math.max(limit || 0, val);
-        }
+      const resolved = await BenefitService.getActiveBenefit(sub, featureCode);
+      if (resolved) matches.push(resolved);
+    }
+    return matches;
+  }
+
+  /**
+   * @private
+   * Traverses all active seller subscriptions for a user and finds the
+   * maximum numeric `limit` value for a given featureCode (including BenefitPackage benefits).
+   * Returns the limit (number) or null if the feature is not part of any plan.
+   */
+  async _resolveNumericLimit(userId, featureCode) {
+    const matched = await this._getActiveSellerBenefits(userId, featureCode);
+    let limit = null;
+    for (const benefit of matched) {
+      const val = benefit.value?.limit;
+      if (val && val > 0) {
+        limit = Math.max(limit || 0, val);
       }
     }
     return limit;
@@ -60,28 +70,16 @@ class SellerSubscriptionService {
   /**
    * @private
    * Returns true if any active seller subscription contains the given feature
-   * (regardless of limitType / value).
+   * (including BenefitPackage benefits).
    */
   async _hasBooleanFeature(userId, featureCode) {
-    const activeSubs = await Subscription.findAll({
-      where: { userId, status: ['Active', 'Trial'] },
-      include: [{
-        model: Plan,
-        as: 'plan',
-        include: [{
-          model: Benefit,
-          as: 'benefits',
-          include: [{ model: Feature, as: 'feature' }]
-        }]
-      }]
+    const matched = await this._getActiveSellerBenefits(userId, featureCode);
+    return matched.some(b => {
+      if (b.limitType === 'boolean') {
+        return b.value?.enabled !== false;
+      }
+      return true;
     });
-
-    for (const sub of activeSubs) {
-      if (sub.plan?.type !== 'seller') continue;
-      const found = (sub.plan.benefits || []).some(b => b.feature?.code === featureCode);
-      if (found) return true;
-    }
-    return false;
   }
 
   // ─── Public quota helpers ─────────────────────────────────────────────────

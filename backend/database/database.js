@@ -364,15 +364,21 @@ const testConnection = async () => {
       console.warn('⚠️ Warning: Could not seed roles:', roleErr.message);
     }
 
-    // Self-healing: Add firstPublishedAt column to Plan table if missing
+    // Self-healing: Add missing Plan columns (firstPublishedAt, creatorId, benefitPackageId) if missing
     try {
-      await sequelize.query(`ALTER TABLE Plan ADD COLUMN firstPublishedAt DATETIME NULL DEFAULT NULL`)
-        .catch(err => {
-          // Column already exists — safe to ignore
-          if (!err.message?.includes('duplicate column') && !err.message?.includes('already exists')) {
-            console.warn('⚠️ Could not add firstPublishedAt to Plan:', err.message);
-          }
-        });
+      const planColDefs = [
+        { name: 'firstPublishedAt', sql: 'DATETIME NULL DEFAULT NULL' },
+        { name: 'creatorId', sql: 'INT NULL DEFAULT NULL' },
+        { name: 'benefitPackageId', sql: 'INT NULL DEFAULT NULL' }
+      ];
+      for (const col of planColDefs) {
+        await sequelize.query(`ALTER TABLE Plan ADD COLUMN ${col.name} ${col.sql}`)
+          .catch(err => {
+            if (!err.message?.includes('duplicate column') && !err.message?.includes('already exists') && !err.message?.includes('Duplicate column')) {
+              console.warn(`⚠️ Could not add ${col.name} to Plan:`, err.message);
+            }
+          });
+      }
     } catch (planColErr) {
       // safe
     }
