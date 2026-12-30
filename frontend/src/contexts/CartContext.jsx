@@ -25,12 +25,33 @@ const CartContext = createContext({
   updatingItems: new Set()
 });
 
+const getInitialGuestCartState = () => {
+  if (typeof window === 'undefined') {
+    return { items: [], summary: { itemCount: 0, subtotal: 0, deliveryFee: 0, total: 0 } };
+  }
+  try {
+    if (localStorage.getItem('token')) {
+      return { items: [], summary: { itemCount: 0, subtotal: 0, deliveryFee: 0, total: 0 } };
+    }
+    const mode = localStorage.getItem('marketing_mode') === 'true' ? 'marketing' : 'personal';
+    const raw = localStorage.getItem(`cartState_${mode}`);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && Array.isArray(parsed.items)) {
+        return parsed;
+      }
+    }
+  } catch (_) { }
+  return { items: [], summary: { itemCount: 0, subtotal: 0, deliveryFee: 0, total: 0 } };
+};
+
 export function CartProvider({ children }) {
   const { user } = useAuth();
   const { toast } = useToast();
-  const [count, setCount] = useState(0);
-  const [cart, setCart] = useState({ items: [], summary: { itemCount: 0, subtotal: 0, deliveryFee: 0, total: 0 } });
-  const [loading, setLoading] = useState(false);
+  const initialCartState = useMemo(() => getInitialGuestCartState(), []);
+  const [count, setCount] = useState(() => initialCartState.summary?.itemCount || initialCartState.items?.length || 0);
+  const [cart, setCart] = useState(initialCartState);
+  const [loading, setLoading] = useState(() => Boolean(typeof window !== 'undefined' && localStorage.getItem('token')));
   const [addingToCart, setAddingToCart] = useState(new Set()); // Track which products are being added
   const [updatingItems, setUpdatingItems] = useState(new Set()); // NEW: Track which items are being updated
   const [variantConflictDialog, setVariantConflictDialog] = useState({

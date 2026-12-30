@@ -200,7 +200,7 @@ const requestPhoneVerificationOtp = async (req, res, next) => {
         await Otp.destroy({ where: { phone: normalizedPhone } });
 
         // Create new OTP
-        await Otp.create({
+        const createdOtp = await Otp.create({
             phone: normalizedPhone,
             email: targetEmail,
             otp,
@@ -214,12 +214,23 @@ const requestPhoneVerificationOtp = async (req, res, next) => {
             { otp: cleanOtp }
         );
 
-        if (cleanMethod === 'email') {
-            console.log(`[Verification] 📧 Sending OTP ${otp} for phone ${normalizedPhone} via EMAIL to ${targetEmail}`);
-            await sendEmail(targetEmail, 'Your Comrades360 Phone Verification Code', message);
-        } else {
-            console.log(`[Verification] 🚀 Sending OTP ${otp} to ${normalizedPhone} via ${cleanMethod}`);
-            await sendMessage(normalizedPhone, message, cleanMethod);
+        try {
+            if (cleanMethod === 'email') {
+                console.log(`[Verification] 📧 Sending OTP ${otp} for phone ${normalizedPhone} via EMAIL to ${targetEmail}`);
+                await sendEmail(targetEmail, 'Your Comrades360 Phone Verification Code', message);
+            } else {
+                console.log(`[Verification] 🚀 Sending OTP ${otp} to ${normalizedPhone} via ${cleanMethod}`);
+                await sendMessage(normalizedPhone, message, cleanMethod);
+            }
+        } catch (sendErr) {
+            await createdOtp.destroy().catch(() => { });
+            console.error(`[Verification] ❌ Send via ${cleanMethod} failed:`, sendErr.message);
+            return res.status(503).json({
+                success: false,
+                message: cleanMethod === 'email'
+                    ? 'Email delivery failed on the server. Please try WhatsApp or SMS instead.'
+                    : `Failed to send code via ${cleanMethod.toUpperCase()}. Please try another method.`
+            });
         }
 
         if (socketId || normalizedPhone) {
@@ -352,7 +363,7 @@ const requestGuestPhoneOtp = async (req, res, next) => {
         await Otp.destroy({ where: { phone: normalizedPhone } });
 
         // Create new OTP
-        await Otp.create({
+        const createdOtp = await Otp.create({
             phone: normalizedPhone,
             email: targetEmail,
             otp,
@@ -381,8 +392,18 @@ const requestGuestPhoneOtp = async (req, res, next) => {
                 await sendMessage(normalizedPhone, message, cleanMethod);
             }
         } catch (sendErr) {
+            // Remove undelivered OTP so retry doesn't reuse a code that was never sent
+            await createdOtp.destroy().catch(() => { });
             const errMsg = sendErr.message || '';
             console.error(`[GuestVerification] ❌ Message dispatch failed: ${errMsg}`);
+
+            if (cleanMethod === 'email') {
+                return res.status(503).json({
+                    success: false,
+                    message: 'Email delivery failed on the server. Please try WhatsApp or SMS instead.',
+                    code: 'EMAIL_SEND_FAILED'
+                });
+            }
 
             // WhatsApp not ready — return a clear 503 so the frontend can show a proper message
             if (errMsg.includes('not ready') || errMsg.includes('QR code') || errMsg.includes('WhatsApp Dispatch Failed')) {
@@ -492,69 +513,69 @@ const rejectNationalId = async (req, res, next) => {
             await user.recalculateIsVerified();
         }
 
-    res.status(200).json({ message: 'National ID rejected successfully' });
-  } catch (error) {
-    next(error);
-  }
+        res.status(200).json({ message: 'National ID rejected successfully' });
+    } catch (error) {
+        next(error);
+    }
 };
 
 /**
  * Check if a phone number exists in the system
  */
 const checkPhoneStatus = async (req, res, next) => {
-  try {
-    const { phone } = req.query;
-    if (!phone) return res.status(400).json({ message: 'Phone number is required' });
+    try {
+        const { phone } = req.query;
+        if (!phone) return res.status(400).json({ message: 'Phone number is required' });
 
-    const normalizedPhone = normalizeKenyanPhone(phone);
-    if (!normalizedPhone) return res.status(400).json({ message: 'Invalid phone format' });
+        const normalizedPhone = normalizeKenyanPhone(phone);
+        if (!normalizedPhone) return res.status(400).json({ message: 'Invalid phone format' });
 
-    // Check if the phone is verified by a registered user
-    const user = await User.findOne({ where: { phone: normalizedPhone } });
-    let isVerified = false;
+        // Check if the phone is verified by a registered user
+        const user = await User.findOne({ where: { phone: normalizedPhone } });
+        let isVerified = false;
 
-    if (user && user.phoneVerified) {
-        isVerified = true;
-    } else {
-        // Check if it's in the standalone VerifiedContact table
-        const verifiedContact = await VerifiedContact.findOne({ where: { phone: normalizedPhone } });
-        if (verifiedContact) {
+        if (user && user.phoneVerified) {
+            isVerified = true;
+        } else {
+            // Check if it's in the standalone VerifiedContact table
+            const verifiedContact = await VerifiedContact.findOne({ where: { phone: normalizedPhone } });
+            if (verifiedContact) {
+                isVerified = true;
+            }
+        }
+
+        // Check if there is an active, unexpired OTP for this phone (helpful on mobile tab reloads)
+        const activeOtp = await Otp.findOne({
+            where: { phone: normalizedPhone },
+            order: [['createdAt', 'DESC']]
+        });
+        const now = new Date();
+        const hasValidVerifiedOtp = Boolean(activeOtp && activeOtp.isVerified && activeOtp.expiresAt > now);
+        const hasActiveOtp = Boolean(activeOtp && !activeOtp.isVerified && activeOtp.expiresAt > now);
+        if (hasValidVerifiedOtp) {
             isVerified = true;
         }
-    }
-    
-    // Check if there is an active, unexpired OTP for this phone (helpful on mobile tab reloads)
-    const activeOtp = await Otp.findOne({
-        where: { phone: normalizedPhone },
-        order: [['createdAt', 'DESC']]
-    });
-    const now = new Date();
-    const hasValidVerifiedOtp = Boolean(activeOtp && activeOtp.isVerified && activeOtp.expiresAt > now);
-    const hasActiveOtp = Boolean(activeOtp && !activeOtp.isVerified && activeOtp.expiresAt > now);
-    if (hasValidVerifiedOtp) {
-        isVerified = true;
-    }
 
-    res.json({
-      success: true,
-      exists: !!user,
-      isVerified,
-      hasActiveOtp,
-      otpExpiresAt: hasActiveOtp ? activeOtp.expiresAt : null,
-      phone: normalizedPhone
-    });
-  } catch (error) {
-    next(error);
-  }
+        res.json({
+            success: true,
+            exists: !!user,
+            isVerified,
+            hasActiveOtp,
+            otpExpiresAt: hasActiveOtp ? activeOtp.expiresAt : null,
+            phone: normalizedPhone
+        });
+    } catch (error) {
+        next(error);
+    }
 };
 
 module.exports = {
-  getVerificationStatus,
-  requestPhoneVerificationOtp,
-  verifyPhoneOtp,
-  requestGuestPhoneOtp,
-  verifyGuestPhoneOtp,
-  approveNationalId,
-  rejectNationalId,
-  checkPhoneStatus
+    getVerificationStatus,
+    requestPhoneVerificationOtp,
+    verifyPhoneOtp,
+    requestGuestPhoneOtp,
+    verifyGuestPhoneOtp,
+    approveNationalId,
+    rejectNationalId,
+    checkPhoneStatus
 };
