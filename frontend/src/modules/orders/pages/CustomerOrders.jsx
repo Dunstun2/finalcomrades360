@@ -1,6 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { FaBox, FaTruck, FaCheckCircle, FaClock, FaMapMarkerAlt, FaCreditCard, FaEye, FaTimes, FaEdit, FaMotorcycle, FaStore, FaHistory, FaUndo, FaUserTie, FaStar } from 'react-icons/fa';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { Navigate, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import api from '@/shared/services/api';
 import { getSocket, joinUserRoom } from '@/shared/services/socket';
 import { useAuth } from '@/contexts/AuthContext';
@@ -52,7 +52,9 @@ export default function CustomerOrders() {
   const { user } = useAuth();
   const { toast } = useToast();
   const navigate = useNavigate();
+  const location = useLocation();
   const [searchParams] = useSearchParams();
+  const autoOpenedReviewRef = useRef(false);
   const [orders, setOrders] = useState([]);
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState('all');
@@ -273,8 +275,10 @@ export default function CustomerOrders() {
         });
       }
       setMyReviewsByKey(nextMap);
+      return nextMap;
     } catch (err) {
       console.error('Failed to load customer reviews:', err);
+      return {};
     }
   };
 
@@ -305,7 +309,8 @@ export default function CustomerOrders() {
     return list;
   };
 
-  const openReviewModal = (order, targetItem = null) => {
+  const openReviewModal = (order, targetItem = null, reviewsMapOverride = null) => {
+    const reviewsMap = reviewsMapOverride || myReviewsByKey;
     const reviewable = getReviewableItemsForOrder(order);
     if (reviewable.length === 0) {
       toast({
@@ -316,9 +321,9 @@ export default function CustomerOrders() {
       return;
     }
     const targetKey = targetItem ? getItemReviewKey(targetItem) : null;
-    const firstUnreviewed = reviewable.find((entry) => !myReviewsByKey[entry.key]);
+    const firstUnreviewed = reviewable.find((entry) => !reviewsMap[entry.key]);
     const activeKey = targetKey || firstUnreviewed?.key || reviewable[0].key;
-    const existing = myReviewsByKey[activeKey];
+    const existing = reviewsMap[activeKey];
     setReviewModal({
       open: true,
       order,
@@ -390,7 +395,7 @@ export default function CustomerOrders() {
   const loadOrders = async (showLoading = true) => {
     try {
       if (showLoading) setLoading(true);
-      const [response] = await Promise.all([
+      const [response, latestReviewsMap] = await Promise.all([
         api.get('/orders/my'),
         loadMyReviews()
       ]);
@@ -463,6 +468,7 @@ export default function CustomerOrders() {
       setOrders(finalOrders);
 
       const targetOrderNumber = searchParams.get('orderNumber');
+      const wantsReview = ['1', 'true'].includes(String(searchParams.get('review') || '').toLowerCase());
       if (targetOrderNumber) {
         const matched = finalOrders.find(o =>
           o.orderNumber === targetOrderNumber ||
@@ -471,6 +477,11 @@ export default function CustomerOrders() {
         );
         if (matched) {
           setSelectedOrder(matched);
+          const isDelivered = ['delivered', 'completed'].includes(String(matched.status || '').toLowerCase());
+          if (wantsReview && isDelivered && !autoOpenedReviewRef.current && getReviewableItemsForOrder(matched).length > 0) {
+            autoOpenedReviewRef.current = true;
+            openReviewModal(matched, null, latestReviewsMap);
+          }
         }
       }
     } catch (error) {
@@ -617,6 +628,10 @@ export default function CustomerOrders() {
       const filterOption = filterOptions.find(opt => opt.key === filter);
       return filterOption && filterOption.statuses ? filterOption.statuses.includes(order.status) : true;
     });
+
+  if (!user) {
+    return <Navigate to="/login" state={{ from: location }} replace />;
+  }
 
   return (
     <div className="space-y-4 sm:space-y-6">

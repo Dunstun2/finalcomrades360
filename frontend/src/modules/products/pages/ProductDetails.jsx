@@ -1024,7 +1024,17 @@ export default function ProductDetails() {
         )}
       </div>
       <Footer />
-      <ProductInquiryModal product={product} isOpen={inquiryModalOpen} onClose={() => setInquiryModalOpen(false)} />
+      <ProductInquiryModal
+        product={product}
+        isOpen={inquiryModalOpen}
+        onClose={() => setInquiryModalOpen(false)}
+        onSuccess={() => {
+          toast({
+            title: 'Inquiry sent',
+            description: 'Your inquiry has been sent to Admin. Our support team will respond shortly.'
+          });
+        }}
+      />
     </div>
   );
 }

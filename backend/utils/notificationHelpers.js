@@ -114,6 +114,12 @@ async function sendCustomerNotificationAcrossChannels(templateKey, data, custome
             message += `\n\n🔍 Track your order: ${data.trackUrl}`;
         }
 
+        // --- Review Link Guarantee ---
+        // Always include the review & rating link even if a saved DB template omits {reviewUrl}.
+        if (data.reviewUrl && !message.includes(data.reviewUrl)) {
+            message += `\n\n⭐ Rate & review your items:\n${data.reviewUrl}`;
+        }
+
         // --- Quick Accept Link Guarantee ---
         // Same as above, ensure agents always get the quick accept link even if the DB template is outdated.
         if (data.quickAcceptUrl && !message.includes(data.quickAcceptUrl)) {
@@ -1054,25 +1060,32 @@ async function notifyUserIdStatusUpdate(user, action, rejectionReason = null) {
  * Send a thank you message to customer after delivery
  */
 async function notifyCustomerOrderThankYou(order, type = 'all') {
-    const name = order.User?.name || order.customerName || 'Customer';
+    const name = order.User?.name || order.user?.name || order.customerName || 'Customer';
     const orderNumber = order.orderNumber;
+    const reviewUrl = `${siteUrl}/customer/orders?orderNumber=${encodeURIComponent(orderNumber)}&review=1`;
 
     let suffix = '';
     if (type === 'fastfood') suffix = ' Hope you enjoyed your meal! 🍔';
     if (type === 'product') suffix = ' We hope you love your new purchase! 🛍️';
 
-    const defaultTemplate = `Hello {name}, thank you for shopping with Comrades360! 🌟\n\nYour order #{orderNumber} has been delivered.${suffix}\n\nWe value your support and look forward to serving you again soon!`;
+    const defaultTemplate = `Hello {name}, thank you for shopping with Comrades360! 🌟\n\nYour order #{orderNumber} has been delivered.${suffix}\n\n⭐ Rate & review your items:\n{reviewUrl}\n\nWe value your support and look forward to serving you again soon!`;
 
     await sendCustomerNotificationAcrossChannels('orderThankYou', {
         name,
         orderNumber,
         suffix,
+        reviewUrl,
         title: 'Thank You for Your Order! 🌟',
         type: 'success',
         defaultTemplate,
-        phone: order.customerPhone,
-        email: order.customerEmail
-    }, { id: order.userId, name, phone: order.customerPhone, email: order.customerEmail }, order);
+        phone: order.customerPhone || order.user?.phone || order.User?.phone,
+        email: order.customerEmail || order.user?.email || order.User?.email
+    }, {
+        id: order.userId,
+        name,
+        phone: order.customerPhone || order.user?.phone || order.User?.phone,
+        email: order.customerEmail || order.user?.email || order.User?.email
+    }, order);
 }
 
 /**

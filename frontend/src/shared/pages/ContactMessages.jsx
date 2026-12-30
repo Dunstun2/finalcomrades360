@@ -103,8 +103,8 @@ const ContactMessages = () => {
   return (
     <div className="p-6">
       <div className="mb-6">
-        <h1 className="text-2xl font-bold text-gray-900 mb-2">Contact Messages</h1>
-        <p className="text-gray-600">Manage general inquiries from the public Contact Us form</p>
+        <h1 className="text-2xl font-bold text-gray-900 mb-2">Contact Messages &amp; Item Inquiries</h1>
+        <p className="text-gray-600">Manage inquiries from the Contact Us form as well as Product and Fast Food detail pages</p>
       </div>
 
       {/* Filters */}

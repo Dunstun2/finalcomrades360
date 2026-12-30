@@ -90,3 +90,21 @@ export const getPhoneMaxLength = (value) => {
     if (value.startsWith('0')) return 10;
     return 13; // default to allow typing + prefix
 };
+
+/**
+ * Extracts clean contact defaults (name, email, phone) for inquiry forms from an authenticated user,
+ * skipping synthetic placeholder email/phone values.
+ */
+export const getUserInquiryDefaults = (user) => {
+    if (!user) return { name: '', email: '', phone: '' };
+    const name = String(user.name || user.username || '').trim();
+    const rawEmail = String(user.email || '').trim();
+    const email = (!rawEmail || rawEmail.startsWith('noemail_') || rawEmail.startsWith('placeholder-') || !rawEmail.includes('@'))
+        ? ''
+        : rawEmail;
+    const rawPhone = String(user.phone || user.businessPhone || '').trim();
+    const phone = (!rawPhone || rawPhone.startsWith('nophone_') || rawPhone.startsWith('placeholder-') || rawPhone === 'System')
+        ? ''
+        : formatKenyanPhoneInput(rawPhone);
+    return { name, email, phone };
+};

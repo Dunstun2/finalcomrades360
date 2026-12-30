@@ -107,9 +107,17 @@ const MarketingNotifications = () => {
             <p className="text-sm text-gray-500">Engage customers after successful delivery</p>
           </div>
         </div>
-        <div className="flex bg-blue-50 text-blue-700 px-4 py-2 rounded-xl text-xs font-bold items-center gap-2">
-          <FaCalendarDay />
-          Automated daily at 12:00 AM
+        <div className="flex flex-wrap items-center gap-2">
+          <Link
+            to="/dashboard/reviews"
+            className="px-3.5 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-bold transition-colors"
+          >
+            Moderate Reviews →
+          </Link>
+          <div className="flex bg-blue-50 text-blue-700 px-4 py-2 rounded-xl text-xs font-bold items-center gap-2">
+            <FaCalendarDay />
+            Automated daily at 12:00 AM
+          </div>
         </div>
       </div>
 
@@ -167,19 +175,21 @@ const MarketingNotifications = () => {
               Message Preview
             </h3>
             <div className="bg-gray-50 rounded-2xl p-4 text-sm text-gray-600 whitespace-pre-line border border-gray-100 leading-relaxed">
-              Hello [Customer Name], thank you for shopping with Comrades360! 🌟
-
+              Hello [Customer Name], thank you for shopping with Comrades360! 🌟{'\n\n'}
               Your order #[Order Number] has been delivered.
               {filter === 'fastfood' ? ' Hope you enjoyed your meal! 🍔' : filter === 'product' ? ' We hope you love your new purchase! 🛍️' : ' [We hope you love your new purchase! 🛍️ / Hope you enjoyed your meal! 🍔]'}
-
-              We value your support and look forward to serving you again soon!
+              {'\n\n'}⭐ Rate &amp; review your items:{'\n'}
+              <span className="text-blue-600 underline break-all">
+                {`${window.location.origin}/customer/orders?orderNumber=[Order Number]&review=1`}
+              </span>
+              {'\n\n'}We value your support and look forward to serving you again soon!
             </div>
           </div>
 
           <div className="bg-amber-50 rounded-2xl p-5 border border-amber-100">
             <h4 className="text-[11px] font-black text-amber-600 uppercase tracking-widest mb-2">Pro Tip</h4>
             <p className="text-xs text-amber-700 leading-relaxed">
-              Manual triggers are great for early engagement, but the system will automatically process all remaining delivered orders at 12:00 AM tonight.
+              Manual triggers are great for early engagement, and the system automatically sends this message (with each order's review &amp; rating link) at 12:00 AM nightly. You can customize the template under <Link to="/dashboard/settings/platform" className="font-bold underline">System Settings</Link> and approve submitted reviews in <Link to="/dashboard/reviews" className="font-bold underline">Reviews &amp; Ratings</Link>.
             </p>
           </div>
         </div>

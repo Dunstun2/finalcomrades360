@@ -1,9 +1,11 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { X, Send, MessageCircle, Phone, Mail } from 'lucide-react';
 import api from '@/shared/services/api';
-import { formatKenyanPhoneInput, validateKenyanPhone, PHONE_VALIDATION_ERROR } from '@/utils/validation';
+import { useAuth } from '@/contexts/AuthContext';
+import { formatKenyanPhoneInput, validateKenyanPhone, PHONE_VALIDATION_ERROR, getUserInquiryDefaults } from '@/utils/validation';
 
 const ProductInquiryModal = ({ product, isOpen, onClose, onSuccess }) => {
+  const { user } = useAuth();
   const [formData, setFormData] = useState({
     name: '',
     email: '',
@@ -13,6 +15,18 @@ const ProductInquiryModal = ({ product, isOpen, onClose, onSuccess }) => {
   });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setError('');
+    const defaults = getUserInquiryDefaults(user);
+    setFormData((prev) => ({
+      ...prev,
+      name: prev.name || defaults.name,
+      email: prev.email || defaults.email,
+      phone: prev.phone || defaults.phone
+    }));
+  }, [isOpen, user]);
 
   const handleChange = (e) => {
     const { name, value } = e.target;
@@ -38,16 +52,19 @@ const ProductInquiryModal = ({ product, isOpen, onClose, onSuccess }) => {
         ...formData,
         productId: product?.id,
         productName: product?.name,
-        inquiryType: 'product_inquiry'
+        itemId: product?.id,
+        itemName: product?.name,
+        itemType: 'product',
+        inquiryType: 'product_inquiry',
+        recipient: 'admin'
       };
 
       await api.post('/support/inquiries', inquiryData);
       
       onSuccess?.(inquiryData);
+      const defaults = getUserInquiryDefaults(user);
       setFormData({
-        name: '',
-        email: '',
-        phone: '',
+        ...defaults,
         subject: '',
         message: ''
       });

@@ -114,6 +114,36 @@ router.get('/admin/all', auth, adminOnly, async (req, res) => {
   }
 });
 
+// @route   PUT api/contact/admin/:id
+// @desc    Update contact message status/response (Admin)
+// @access  Admin
+router.put('/admin/:id', auth, adminOnly, async (req, res) => {
+  try {
+    const { status, adminResponse } = req.body;
+    const message = await ContactMessage.findByPk(req.params.id);
+
+    if (!message) {
+      return res.status(404).json({ message: 'Message not found' });
+    }
+
+    if (status) message.status = status;
+    if (adminResponse !== undefined) {
+      message.adminResponse = adminResponse;
+      message.respondedAt = new Date();
+    }
+    await message.save();
+
+    res.json({
+      success: true,
+      message: 'Message updated successfully',
+      data: message
+    });
+  } catch (error) {
+    console.error('[contact] Admin update error:', error);
+    res.status(500).json({ message: 'Server error' });
+  }
+});
+
 // @route   PUT api/contact/admin/:id/reply
 // @desc    Respond to a contact message (Admin)
 // @access  Admin
