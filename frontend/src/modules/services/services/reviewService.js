@@ -22,6 +22,17 @@ export const reviewService = {
         }
     },
 
+    // Get current customer's submitted fastfood reviews
+    getMyReviews: async () => {
+        try {
+            const response = await api.get('/fastfood/reviews/my');
+            return response.data;
+        } catch (error) {
+            console.error('Get my fastfood reviews error:', error);
+            return { success: false, data: [] };
+        }
+    },
+
     // Vendor: Get my reviews
     getVendorReviews: async (vendorId = 'me') => {
         try {
@@ -81,6 +92,16 @@ export const reviewService = {
             return response.data;
         } catch (error) {
             console.error('Get public product reviews error:', error);
+            return { success: false, data: [] };
+        }
+    },
+
+    getMyProductReviews: async () => {
+        try {
+            const response = await api.get('/products/reviews/my');
+            return response.data;
+        } catch (error) {
+            console.error('Get my product reviews error:', error);
             return { success: false, data: [] };
         }
     },

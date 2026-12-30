@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   Clock,
+  Eye,
   Heart,
   List,
   MapPin,
@@ -127,11 +128,6 @@ const FastFoodDetails = () => {
   const initialPrepChoice = location.state?.preparationChoice || null;
   const [selectedPrepChoice, setSelectedPrepChoice] = useState(initialPrepChoice);
   const preparationChoice = selectedPrepChoice;
-
-  // Customer review submission state
-  const [reviewRating, setReviewRating] = useState(5);
-  const [reviewComment, setReviewComment] = useState('');
-  const [submittingReview, setSubmittingReview] = useState(false);
 
   const [item, setItem] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -433,6 +429,16 @@ const FastFoodDetails = () => {
   const reviews = useMemo(() => (Array.isArray(item?.reviews) ? item.reviews : []), [item?.reviews]);
   const visibleReviews = useMemo(() => reviews.slice(0, visibleReviewsCount), [reviews, visibleReviewsCount]);
   const hasMoreReviews = visibleReviewsCount < reviews.length;
+  const ratingCount = Number(item?.ratings?.count ?? reviews.length ?? 0);
+  const ratingAverage = useMemo(() => {
+    const storedAvg = Number(item?.ratings?.average || 0);
+    if (Number.isFinite(storedAvg) && storedAvg > 0) return storedAvg;
+    if (reviews.length === 0) return 0;
+    return reviews.reduce((sum, r) => sum + toNumber(r.rating, 0), 0) / reviews.length;
+  }, [item?.ratings?.average, reviews]);
+  const hasRatingSummary = ratingCount > 0 && ratingAverage > 0;
+  const viewCount = Number(item?.viewCount || 0);
+  const hasViewCount = viewCount > 0;
 
   const schedule = useMemo(() => {
     const parsed = parseJsonSafe(item?.availabilityDays, item?.availabilityDays);
@@ -1042,33 +1048,6 @@ const FastFoodDetails = () => {
     return rawPrep !== 'ready' && rawPrep !== 'ready_to_order' && rawPrep !== 'ready_food' && Number(item?.readyQuantity || 0) > 0;
   })();
 
-  const handleReviewSubmit = async (e) => {
-    e.preventDefault();
-    if (!user) {
-      toast({ title: 'Login Required', description: 'Please log in to submit a review.', variant: 'destructive' });
-      return;
-    }
-    if (!reviewComment.trim()) {
-      toast({ title: 'Comment Required', description: 'Please write a brief review comment.', variant: 'destructive' });
-      return;
-    }
-    try {
-      setSubmittingReview(true);
-      await fastFoodService.addReview(item.id, { rating: reviewRating, comment: reviewComment.trim() });
-      setReviewComment('');
-      setReviewRating(5);
-      toast({ title: 'Review Submitted', description: 'Thank you! Your review will appear once approved.' });
-    } catch (err) {
-      toast({
-        title: 'Failed to Submit Review',
-        description: err.response?.data?.message || err.message || 'Could not submit review.',
-        variant: 'destructive'
-      });
-    } finally {
-      setSubmittingReview(false);
-    }
-  };
-
   return (
     <div className="min-h-screen bg-gradient-to-b from-amber-50 via-white to-orange-50 pt-4">
       <SEO
@@ -1365,6 +1344,25 @@ const FastFoodDetails = () => {
                     )}
                   </h1>
                   {item.shortDescription && <p className="w-full text-orange-700 font-semibold mt-1">{item.shortDescription}</p>}
+                  {(hasRatingSummary || hasViewCount) && (
+                    <div className="flex flex-wrap items-center gap-3 mt-2.5">
+                      {hasRatingSummary && (
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-50 text-amber-800 border border-amber-200 text-xs font-bold">
+                          <Star className="h-3.5 w-3.5 fill-amber-400 text-amber-400" />
+                          <span>{ratingAverage.toFixed(1)}</span>
+                          <span className="text-amber-600/80 font-semibold">
+                            ({ratingCount} {ratingCount === 1 ? 'review' : 'reviews'})
+                          </span>
+                        </span>
+                      )}
+                      {hasViewCount && (
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-gray-100 text-gray-700 text-xs font-semibold">
+                          <Eye className="h-3.5 w-3.5 text-gray-500" />
+                          <span>{viewCount.toLocaleString()} {viewCount === 1 ? 'view' : 'views'}</span>
+                        </span>
+                      )}
+                    </div>
+                  )}
                 </div>
                 <div className="hidden">
                   {/* Buttons moved to top */}
@@ -1599,84 +1597,6 @@ const FastFoodDetails = () => {
             </div>
           </div>
         </div>
-
-
-        {/* Reviews & Submit Review Section */}
-        <div className="max-w-6xl mx-auto w-full px-3 md:px-0 mt-8 space-y-6">
-          <h2 className="text-2xl md:text-3xl font-black text-center uppercase tracking-tight">Reviews &amp; Ratings</h2>
-
-          {user && (
-            <form onSubmit={handleReviewSubmit} className="bg-white rounded-3xl border border-orange-100 p-5 md:p-6 shadow-sm space-y-4">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <h3 className="text-sm font-black uppercase tracking-wider text-gray-800">Leave a Review</h3>
-                <div className="flex items-center gap-1.5">
-                  {[1, 2, 3, 4, 5].map((star) => (
-                    <button
-                      key={star}
-                      type="button"
-                      onClick={() => setReviewRating(star)}
-                      className="p-1 transition-transform hover:scale-110"
-                      aria-label={`Rate ${star} stars`}
-                    >
-                      <Star className={`h-5 w-5 ${star <= reviewRating ? 'fill-amber-400 text-amber-400' : 'text-gray-300'}`} />
-                    </button>
-                  ))}
-                  <span className="ml-2 text-xs font-bold text-gray-600">{reviewRating}/5</span>
-                </div>
-              </div>
-              <textarea
-                rows={2}
-                value={reviewComment}
-                onChange={(e) => setReviewComment(e.target.value)}
-                placeholder="Share how the meal tasted and how fast delivery was..."
-                className="w-full px-4 py-2.5 text-sm border border-gray-200 rounded-2xl focus:outline-none focus:ring-2 focus:ring-orange-500"
-              />
-              <div className="flex justify-end">
-                <button
-                  type="submit"
-                  disabled={submittingReview}
-                  className="px-5 py-2 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-xs font-black uppercase tracking-wider disabled:opacity-50"
-                >
-                  {submittingReview ? 'Submitting...' : 'Submit Review'}
-                </button>
-              </div>
-            </form>
-          )}
-
-          {reviews.length > 0 && (
-            <section>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {visibleReviews.map((review, index) => (
-                  <div key={`${review.id || index}`} className="p-6 bg-white rounded-3xl border border-gray-100 shadow-sm hover:shadow-md transition-shadow">
-                    <div className="flex items-center justify-between gap-3">
-                      <div>
-                        <p className="font-black text-gray-900">{review.userName || review.customerName || 'Verified Buyer'}</p>
-                        <p className="text-[10px] uppercase font-black text-gray-400 tracking-widest">{review.createdAt ? new Date(review.createdAt).toLocaleDateString() : 'Recent review'}</p>
-                      </div>
-                      <div className="flex gap-0.5 text-amber-400">
-                        {[...Array(5)].map((_, starIndex) => (
-                          <Star key={`${index}-${starIndex}`} className={`h-3.5 w-3.5 ${starIndex < toNumber(review.rating, 0) ? 'fill-current' : 'opacity-20'}`} />
-                        ))}
-                      </div>
-                    </div>
-                    <p className="mt-4 text-sm text-gray-600 leading-relaxed italic">"{review.comment || review.text || 'No comment provided.'}"</p>
-                  </div>
-                ))}
-              </div>
-
-              {hasMoreReviews && (
-                <div className="flex justify-center mt-8">
-                  <button
-                    onClick={() => setVisibleReviewsCount((count) => count + 4)}
-                    className="h-11 px-8 rounded-2xl bg-orange-600 text-white hover:bg-orange-700 font-black text-xs uppercase tracking-widest shadow-lg shadow-orange-100 transition-all"
-                  >
-                    Load More Reviews
-                  </button>
-                </div>
-              )}
-            </section>
-          )}
-        </div>
       </div>
 
       {/* More From This Seller Section (Outside main card for full width) */}
@@ -1785,6 +1705,53 @@ const FastFoodDetails = () => {
         </div>
       )}
 
+      {/* Reviews & Ratings Section (display-only when reviews are available, below More From This Seller) */}
+      {reviews.length > 0 && (
+        <div className="max-w-6xl mx-auto w-full px-3 md:px-6 lg:px-12 mt-10 mb-12 space-y-6">
+          <div className="text-center space-y-2">
+            <h2 className="text-2xl md:text-3xl font-black uppercase tracking-tight">Reviews &amp; Ratings</h2>
+            {hasRatingSummary && (
+              <div className="inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-amber-50 border border-amber-200 text-xs font-bold text-amber-900">
+                <Star className="h-4 w-4 fill-amber-400 text-amber-400" />
+                <span>{ratingAverage.toFixed(1)} / 5</span>
+                <span className="text-amber-700">({ratingCount} {ratingCount === 1 ? 'review' : 'reviews'})</span>
+              </div>
+            )}
+          </div>
+
+          <section>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {visibleReviews.map((review, index) => (
+                <div key={`${review.id || index}`} className="p-6 bg-white rounded-3xl border border-gray-100 shadow-sm hover:shadow-md transition-shadow">
+                  <div className="flex items-center justify-between gap-3">
+                    <div>
+                      <p className="font-black text-gray-900">{review.userName || review.customerName || 'Verified Buyer'}</p>
+                      <p className="text-[10px] uppercase font-black text-gray-400 tracking-widest">{review.createdAt ? new Date(review.createdAt).toLocaleDateString() : 'Recent review'}</p>
+                    </div>
+                    <div className="flex gap-0.5 text-amber-400">
+                      {[...Array(5)].map((_, starIndex) => (
+                        <Star key={`${index}-${starIndex}`} className={`h-3.5 w-3.5 ${starIndex < toNumber(review.rating, 0) ? 'fill-current' : 'opacity-20'}`} />
+                      ))}
+                    </div>
+                  </div>
+                  <p className="mt-4 text-sm text-gray-600 leading-relaxed italic">"{review.comment || review.text || 'No comment provided.'}"</p>
+                </div>
+              ))}
+            </div>
+
+            {hasMoreReviews && (
+              <div className="flex justify-center mt-8">
+                <button
+                  onClick={() => setVisibleReviewsCount((count) => count + 4)}
+                  className="h-11 px-8 rounded-2xl bg-orange-600 text-white hover:bg-orange-700 font-black text-xs uppercase tracking-widest shadow-lg shadow-orange-100 transition-all"
+                >
+                  Load More Reviews
+                </button>
+              </div>
+            )}
+          </section>
+        </div>
+      )}
 
       <Footer />
 

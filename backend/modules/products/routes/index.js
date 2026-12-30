@@ -6,6 +6,7 @@ const { uploadProductMedia } = require('../../../config/multer');
 const { compressUploadedImages } = require('../../../utils/imageCompression');
 const {
   createReview,
+  getMyReviews,
   getPublicReviews,
   getVendorReviews,
   getAllReviews,
@@ -155,6 +156,9 @@ router.delete('/:id', auth, deleteProduct);
 // --- REVIEWS ---
 // Public: Get approved reviews for a product
 router.get('/reviews/item/:productId', getPublicReviews);
+
+// Protected: Get reviews submitted by the current user
+router.get('/reviews/my', auth, getMyReviews);
 
 // Protected: Submit a review for a product
 router.post('/reviews', auth, createReview);

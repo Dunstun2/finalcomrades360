@@ -1,7 +1,7 @@
 const { Op } = require('sequelize');
 const path = require('path');
 const { v4: uuidv4 } = require('uuid');
-const { Product, ProductReview, User, Category, Subcategory, ProductDeletionRequest, sequelize } = require('../../../database/models.registry');
+const { Product, ProductReview, ProductView, User, Category, Subcategory, ProductDeletionRequest, sequelize } = require('../../../database/models.registry');
 const { Subscription, Plan, Benefit, Feature } = require('../../../database/models.registry');
 const relatedProductsModule = require('../../relatedProducts');
 const { validateAndNormalizeImages, validateImageFile, generateUniqueFilename, cleanupOrphanedImages, ensureImagesExist, optimizeImage } = require('../../../utils/imageValidation');
@@ -1320,21 +1320,27 @@ const getProductById = async (req, res) => {
       }
     };
 
-    // Load approved product reviews for public display
+    // Load approved product reviews and view count for public display
     let serializedReviews = [];
+    let recordedViewsCount = 0;
     try {
-      const approvedReviews = await ProductReview.findAll({
-        where: { productId: pid, status: 'approved' },
-        include: [{ model: User, attributes: ['id', 'username', 'profileImage'] }],
-        order: [['createdAt', 'DESC']]
-      });
+      const [approvedReviews, viewRowsCount] = await Promise.all([
+        ProductReview.findAll({
+          where: { productId: pid, status: 'approved' },
+          include: [{ model: User, as: 'user', attributes: ['id', 'name', 'username', 'profileImage'] }],
+          order: [['createdAt', 'DESC']]
+        }),
+        ProductView ? ProductView.count({ where: { productId: pid } }).catch(() => 0) : Promise.resolve(0)
+      ]);
+      recordedViewsCount = Number(viewRowsCount || 0);
       serializedReviews = approvedReviews.map((review) => {
         const data = review.get({ plain: true });
+        const author = review.user || review.User || data.user || data.User || null;
         return {
           ...data,
-          userName: review.User?.username || data.userName || null,
-          userEmail: review.User?.email || data.userEmail || null,
-          profileImage: review.User?.profileImage || null
+          userName: author?.name || author?.username || data.userName || null,
+          userEmail: author?.email || data.userEmail || null,
+          profileImage: author?.profileImage || null
         };
       });
     } catch (reviewError) {
@@ -1428,6 +1434,7 @@ const getProductById = async (req, res) => {
       variants: tags?.variants || (Array.isArray(plain.variants) ? plain.variants : []),
       tags: tags || {},
       reviews: serializedReviews,
+      viewCount: Math.max(Number(plain.viewCount || 0), recordedViewsCount),
       category,
       subcategory,
       categoryId,

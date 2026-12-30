@@ -1,4 +1,4 @@
-const { FastFood, FastFoodReview, User, Category, Subcategory, Cart, DeletedFastFood, sequelize } = require('../../../database/models.registry');
+const { FastFood, FastFoodReview, ProductView, User, Category, Subcategory, Cart, DeletedFastFood, sequelize } = require('../../../database/models.registry');
 const { Subscription, Plan, Benefit, Feature } = require('../../../database/models.registry');
 const cacheService = require('../../../scripts/services/cacheService');
 
@@ -488,7 +488,7 @@ exports.getFastFoodById = async (req, res) => {
             return res.status(404).json({ success: false, message: 'Fast food item not found or not currently active' });
         }
 
-        const [vendorFeesMap, approvedReviews] = await Promise.all([
+        const [vendorFeesMap, approvedReviews, recordedViewsCount] = await Promise.all([
             getVendorFastFoodFeesMap(),
             FastFoodReview
                 ? FastFoodReview.findAll({
@@ -497,13 +497,17 @@ exports.getFastFoodById = async (req, res) => {
                     order: [['createdAt', 'DESC']],
                     limit: 50
                 }).catch(() => [])
-                : Promise.resolve([])
+                : Promise.resolve([]),
+            ProductView
+                ? ProductView.count({ where: { fastFoodId: fastFood.id } }).catch(() => 0)
+                : Promise.resolve(0)
         ]);
 
         const plainFastFood = applyVendorFastFoodFeesToItem(
             fastFood.get ? fastFood.get({ plain: true }) : { ...fastFood },
             vendorFeesMap
         );
+        plainFastFood.viewCount = Number(recordedViewsCount || 0);
         plainFastFood.reviews = (approvedReviews || []).map((r) => {
             const raw = r.get ? r.get({ plain: true }) : r;
             return {

@@ -1,9 +1,11 @@
 import React, { useEffect, useState } from 'react';
-import { FaBox, FaTruck, FaCheckCircle, FaClock, FaMapMarkerAlt, FaCreditCard, FaEye, FaTimes, FaEdit, FaMotorcycle, FaStore, FaHistory, FaUndo, FaUserTie } from 'react-icons/fa';
+import { FaBox, FaTruck, FaCheckCircle, FaClock, FaMapMarkerAlt, FaCreditCard, FaEye, FaTimes, FaEdit, FaMotorcycle, FaStore, FaHistory, FaUndo, FaUserTie, FaStar } from 'react-icons/fa';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import api from '@/shared/services/api';
 import { getSocket, joinUserRoom } from '@/shared/services/socket';
 import { useAuth } from '@/contexts/AuthContext';
+import { reviewService } from '@/modules/services/services/reviewService';
+import { useToast } from '@/shared/components/use-toast';
 import { resolveImageUrl, FALLBACK_IMAGE } from '@/utils/imageUtils';
 import { formatPrice } from '@/utils/currency';
 import { recursiveParse, ensureArray, normalizeIngredient } from '@/utils/parsingUtils';
@@ -48,12 +50,23 @@ const hasActiveFinalCustomerTask = (order) => {
 
 export default function CustomerOrders() {
   const { user } = useAuth();
+  const { toast } = useToast();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const [orders, setOrders] = useState([]);
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState('all');
   const [selectedOrder, setSelectedOrder] = useState(null);
+  const [myReviewsByKey, setMyReviewsByKey] = useState({});
+  const [reviewModal, setReviewModal] = useState({
+    open: false,
+    order: null,
+    items: [],
+    activeKey: null,
+    rating: 5,
+    comment: '',
+    submitting: false
+  });
 
   // Helper function to extract image from order item based on type
   const getOrderItemImage = (item) => {
@@ -242,10 +255,145 @@ export default function CustomerOrders() {
   }, []);
 
 
+  const loadMyReviews = async () => {
+    try {
+      const [prodRes, foodRes] = await Promise.all([
+        reviewService.getMyProductReviews(),
+        reviewService.getMyReviews()
+      ]);
+      const nextMap = {};
+      if (prodRes?.success && Array.isArray(prodRes.data)) {
+        prodRes.data.forEach((r) => {
+          if (r.productId) nextMap[`product:${r.productId}`] = r;
+        });
+      }
+      if (foodRes?.success && Array.isArray(foodRes.data)) {
+        foodRes.data.forEach((r) => {
+          if (r.fastFoodId) nextMap[`fastfood:${r.fastFoodId}`] = r;
+        });
+      }
+      setMyReviewsByKey(nextMap);
+    } catch (err) {
+      console.error('Failed to load customer reviews:', err);
+    }
+  };
+
+  const getItemReviewKey = (item) => {
+    if (item?.fastFoodId || item?.itemType === 'fastfood') {
+      const id = item.fastFoodId || item.FastFood?.id || item.fastFood?.id;
+      return id ? `fastfood:${id}` : null;
+    }
+    if (item?.productId || item?.Product?.id || item?.product?.id) {
+      const id = item.productId || item.Product?.id || item.product?.id;
+      return id ? `product:${id}` : null;
+    }
+    return null;
+  };
+
+  const getReviewableItemsForOrder = (order) => {
+    const rawItems = order?.isGroup
+      ? (order.orders || []).reduce((acc, o) => [...acc, ...(o.OrderItems || [])], [])
+      : (order?.OrderItems || []);
+    const seen = new Set();
+    const list = [];
+    for (const item of rawItems) {
+      const key = getItemReviewKey(item);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      list.push({ item, key });
+    }
+    return list;
+  };
+
+  const openReviewModal = (order, targetItem = null) => {
+    const reviewable = getReviewableItemsForOrder(order);
+    if (reviewable.length === 0) {
+      toast({
+        title: 'No Reviewable Items',
+        description: 'This order does not contain any product or fast-food items eligible for rating.',
+        variant: 'destructive'
+      });
+      return;
+    }
+    const targetKey = targetItem ? getItemReviewKey(targetItem) : null;
+    const firstUnreviewed = reviewable.find((entry) => !myReviewsByKey[entry.key]);
+    const activeKey = targetKey || firstUnreviewed?.key || reviewable[0].key;
+    const existing = myReviewsByKey[activeKey];
+    setReviewModal({
+      open: true,
+      order,
+      items: reviewable,
+      activeKey,
+      rating: existing?.rating ? Number(existing.rating) : 5,
+      comment: existing?.comment || '',
+      submitting: false
+    });
+  };
+
+  const selectReviewModalItem = (key) => {
+    const existing = myReviewsByKey[key];
+    setReviewModal((prev) => ({
+      ...prev,
+      activeKey: key,
+      rating: existing?.rating ? Number(existing.rating) : 5,
+      comment: existing?.comment || ''
+    }));
+  };
+
+  const handleSubmitReview = async (e) => {
+    e.preventDefault();
+    const activeEntry = reviewModal.items.find((entry) => entry.key === reviewModal.activeKey);
+    if (!activeEntry) return;
+    const { item, key } = activeEntry;
+    const [itemType, rawId] = key.split(':');
+    const numericId = Number(rawId);
+
+    try {
+      setReviewModal((prev) => ({ ...prev, submitting: true }));
+      const orderId = item.orderId || (!reviewModal.order?.isGroup ? reviewModal.order?.id : undefined);
+      let res;
+      if (itemType === 'fastfood') {
+        res = await reviewService.createReview({
+          fastFoodId: numericId,
+          orderId,
+          rating: reviewModal.rating,
+          comment: reviewModal.comment
+        });
+      } else {
+        res = await reviewService.createProductReview({
+          productId: numericId,
+          orderId,
+          rating: reviewModal.rating,
+          comment: reviewModal.comment
+        });
+      }
+      if (res?.data) {
+        setMyReviewsByKey((prev) => ({ ...prev, [key]: res.data }));
+      } else {
+        await loadMyReviews();
+      }
+      toast({
+        title: 'Thank you for your feedback!',
+        description: res?.message || 'Your rating and review were submitted for approval.'
+      });
+      setReviewModal((prev) => ({ ...prev, open: false, submitting: false }));
+    } catch (err) {
+      toast({
+        title: 'Review Submission Failed',
+        description: err?.message || err?.response?.data?.message || 'Unable to submit review.',
+        variant: 'destructive'
+      });
+      setReviewModal((prev) => ({ ...prev, submitting: false }));
+    }
+  };
+
   const loadOrders = async (showLoading = true) => {
     try {
       if (showLoading) setLoading(true);
-      const response = await api.get('/orders/my');
+      const [response] = await Promise.all([
+        api.get('/orders/my'),
+        loadMyReviews()
+      ]);
       console.log('🔍 Loaded orders:', response.data);
 
       // Group orders by checkoutGroupId
@@ -538,18 +686,28 @@ export default function CustomerOrders() {
                               </span>
                             )}
                           </div>
-                          {/* Track Order button for eligible statuses */}
-                          {!['cancelled', 'failed', 'returned', 'delivered', 'completed'].includes(String(order.status || '').toLowerCase()) && (
-                            <button
-                              className="ml-2 px-2 py-1 text-[10px] sm:text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 rounded transition-colors uppercase tracking-wider"
-                              onClick={e => {
-                                e.stopPropagation();
-                                navigate(`/customer/orders/${order.id}/track`);
-                              }}
-                            >
-                              Track Order
-                            </button>
-                          )}
+                            {!['cancelled', 'failed', 'returned', 'delivered', 'completed'].includes(String(order.status || '').toLowerCase()) && (
+                              <button
+                                className="ml-2 px-2 py-1 text-[10px] sm:text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 rounded transition-colors uppercase tracking-wider"
+                                onClick={e => {
+                                  e.stopPropagation();
+                                  navigate(`/customer/orders/${order.id}/track`);
+                                }}
+                              >
+                                Track Order
+                              </button>
+                            )}
+                            {['delivered', 'completed'].includes(String(order.status || '').toLowerCase()) && getReviewableItemsForOrder(order).length > 0 && (
+                              <button
+                                className="ml-2 inline-flex items-center gap-1 px-2.5 py-1 text-[10px] sm:text-xs font-bold text-amber-800 bg-amber-100 hover:bg-amber-200 border border-amber-200 rounded transition-colors uppercase tracking-wider"
+                                onClick={e => {
+                                  e.stopPropagation();
+                                  openReviewModal(order);
+                                }}
+                              >
+                                <FaStar className="text-amber-500 h-3 w-3" /> Rate &amp; Review
+                              </button>
+                            )}
                         </div>
                         <div className="flex items-center gap-2 mt-1">
                           <p className="text-[10px] sm:text-xs text-gray-500 font-bold uppercase tracking-wider">
@@ -709,14 +867,24 @@ export default function CustomerOrders() {
                             ) : (
                               <>
                                 {(order.status === 'delivered' || order.status === 'completed') ? (
-                                  (!order.returnStatus || order.returnStatus === 'none' || order.returnStatus === 'rejected') && (
-                                    <button
-                                      onClick={(e) => { e.stopPropagation(); navigate(`/customer/orders/${order.id}/return`); }}
-                                      className="flex items-center gap-1.5 px-3 py-1.5 text-[10px] font-bold text-orange-600 bg-orange-100 hover:bg-orange-200 rounded-lg transition-colors uppercase tracking-wider"
-                                    >
-                                      <FaUndo /> Initiate Return
-                                    </button>
-                                  )
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    {getReviewableItemsForOrder(order).length > 0 && (
+                                      <button
+                                        onClick={(e) => { e.stopPropagation(); openReviewModal(order); }}
+                                        className="flex items-center gap-1.5 px-3 py-1.5 text-[10px] font-bold text-amber-800 bg-amber-100 hover:bg-amber-200 rounded-lg transition-colors uppercase tracking-wider"
+                                      >
+                                        <FaStar className="text-amber-500" /> Rate &amp; Review Items
+                                      </button>
+                                    )}
+                                    {(!order.returnStatus || order.returnStatus === 'none' || order.returnStatus === 'rejected') && (
+                                      <button
+                                        onClick={(e) => { e.stopPropagation(); navigate(`/customer/orders/${order.id}/return`); }}
+                                        className="flex items-center gap-1.5 px-3 py-1.5 text-[10px] font-bold text-orange-600 bg-orange-100 hover:bg-orange-200 rounded-lg transition-colors uppercase tracking-wider"
+                                      >
+                                        <FaUndo /> Initiate Return
+                                      </button>
+                                    )}
+                                  </div>
                                 ) : (
                                   <div className="flex items-center gap-2 text-[9px] sm:text-[10px] text-blue-600 font-bold uppercase tracking-wider bg-blue-100/50 px-3 py-1.5 rounded-full">
                                     <span className="relative flex h-2 w-2">
@@ -970,6 +1138,29 @@ export default function CustomerOrders() {
                                     </div>
 
                                     <div className="flex items-center justify-between w-full sm:w-auto sm:ml-auto gap-4 pt-2 sm:pt-0 border-t sm:border-0 border-gray-100">
+                                      {['delivered', 'completed'].includes(String(order.status || '').toLowerCase()) && getItemReviewKey(item) && (() => {
+                                        const reviewKey = getItemReviewKey(item);
+                                        const existingReview = myReviewsByKey[reviewKey];
+                                        return existingReview ? (
+                                          <button
+                                            type="button"
+                                            onClick={(e) => { e.stopPropagation(); openReviewModal(order, item); }}
+                                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-800 text-[10px] font-bold uppercase tracking-wider transition-colors"
+                                          >
+                                            <FaStar className="text-amber-500" />
+                                            <span>{existingReview.rating}/5 · {existingReview.status}</span>
+                                          </button>
+                                        ) : (
+                                          <button
+                                            type="button"
+                                            onClick={(e) => { e.stopPropagation(); openReviewModal(order, item); }}
+                                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 border border-blue-200 text-blue-700 text-[10px] font-bold uppercase tracking-wider transition-colors"
+                                          >
+                                            <FaStar className="text-amber-500" />
+                                            <span>Rate Item</span>
+                                          </button>
+                                        );
+                                      })()}
                                       <div className="flex flex-col sm:items-end">
                                         <p className="text-xs sm:text-sm font-black text-gray-900 tracking-tight">{formatPrice(item.price * item.quantity)}</p>
                                         <p className="text-[8px] sm:text-[10px] text-gray-400 font-bold uppercase tracking-widest">{formatPrice(item.price)} × {item.quantity}</p>
@@ -1043,6 +1234,145 @@ export default function CustomerOrders() {
               </div>
             );
           })}
+        </div>
+      )}
+
+      {/* Post-Delivery Rate & Review Modal */}
+      {reviewModal.open && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4"
+          onClick={() => !reviewModal.submitting && setReviewModal((prev) => ({ ...prev, open: false }))}
+        >
+          <div
+            className="w-full max-w-lg rounded-2xl bg-white shadow-2xl border border-gray-100 overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between px-5 py-4 border-b border-gray-100 bg-gray-50/70">
+              <div>
+                <h3 className="text-base font-black text-gray-900 uppercase tracking-tight">Rate &amp; Review Delivered Items</h3>
+                <p className="text-xs text-gray-500">Order #{reviewModal.order?.orderNumber}</p>
+              </div>
+              <button
+                type="button"
+                disabled={reviewModal.submitting}
+                onClick={() => setReviewModal((prev) => ({ ...prev, open: false }))}
+                className="p-1.5 rounded-lg text-gray-400 hover:text-gray-700 hover:bg-gray-100"
+              >
+                <FaTimes />
+              </button>
+            </div>
+
+            <form onSubmit={handleSubmitReview} className="p-5 space-y-4">
+              {reviewModal.items.length > 1 && (
+                <div>
+                  <label className="block text-[10px] font-black text-gray-400 uppercase tracking-widest mb-2">
+                    Select Item to Rate
+                  </label>
+                  <div className="flex flex-wrap gap-2">
+                    {reviewModal.items.map(({ item, key }) => {
+                      const label = item.itemLabel || item.name || item.Product?.name || item.FastFood?.name || 'Item';
+                      const isActive = reviewModal.activeKey === key;
+                      const alreadyRated = Boolean(myReviewsByKey[key]);
+                      return (
+                        <button
+                          key={key}
+                          type="button"
+                          onClick={() => selectReviewModalItem(key)}
+                          className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all flex items-center gap-1.5 ${isActive
+                            ? 'bg-amber-50 border-amber-400 text-amber-900 shadow-xs'
+                            : 'bg-white border-gray-200 text-gray-600 hover:border-gray-300'
+                            }`}
+                        >
+                          <span>{label}</span>
+                          {alreadyRated && <FaStar className="text-amber-500 h-3 w-3" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {(() => {
+                const activeEntry = reviewModal.items.find((entry) => entry.key === reviewModal.activeKey);
+                const activeItem = activeEntry?.item;
+                const existing = reviewModal.activeKey ? myReviewsByKey[reviewModal.activeKey] : null;
+                if (!activeItem) return null;
+                return (
+                  <div className="flex items-center gap-3 p-3 rounded-xl bg-gray-50 border border-gray-100">
+                    <img
+                      src={resolveImageUrl(getOrderItemImage(activeItem))}
+                      alt={activeItem.name}
+                      className="w-12 h-12 rounded-lg object-cover bg-gray-200 flex-shrink-0"
+                      onError={(e) => { e.currentTarget.src = FALLBACK_IMAGE; }}
+                    />
+                    <div className="min-w-0 flex-1">
+                      <p className="text-sm font-black text-gray-900 truncate">
+                        {activeItem.itemLabel || activeItem.name || activeItem.Product?.name || activeItem.FastFood?.name}
+                      </p>
+                      {existing ? (
+                        <p className="text-[11px] font-semibold text-amber-700">
+                          Previous rating: {existing.rating}/5 ({existing.status}) — submitting updates it
+                        </p>
+                      ) : (
+                        <p className="text-[11px] text-gray-500">Verified delivered purchase</p>
+                      )}
+                    </div>
+                  </div>
+                );
+              })()}
+
+              <div>
+                <label className="block text-[10px] font-black text-gray-400 uppercase tracking-widest mb-2">
+                  Your Rating
+                </label>
+                <div className="flex items-center gap-2">
+                  {[1, 2, 3, 4, 5].map((star) => (
+                    <button
+                      key={star}
+                      type="button"
+                      onClick={() => setReviewModal((prev) => ({ ...prev, rating: star }))}
+                      className="p-1.5 rounded-lg hover:bg-amber-50 transition-transform hover:scale-110"
+                      aria-label={`Rate ${star} stars`}
+                    >
+                      <FaStar className={`h-6 w-6 ${star <= reviewModal.rating ? 'text-amber-400' : 'text-gray-200'}`} />
+                    </button>
+                  ))}
+                  <span className="ml-2 text-sm font-black text-gray-700">{reviewModal.rating} / 5</span>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-black text-gray-400 uppercase tracking-widest mb-1.5">
+                  Written Review (Optional)
+                </label>
+                <textarea
+                  rows={3}
+                  value={reviewModal.comment}
+                  onChange={(e) => setReviewModal((prev) => ({ ...prev, comment: e.target.value }))}
+                  placeholder="Share your experience with item quality, taste, or packaging..."
+                  className="w-full px-3.5 py-2.5 text-sm border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-amber-500"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  disabled={reviewModal.submitting}
+                  onClick={() => setReviewModal((prev) => ({ ...prev, open: false }))}
+                  className="px-4 py-2 rounded-xl text-xs font-bold text-gray-600 bg-gray-100 hover:bg-gray-200"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={reviewModal.submitting}
+                  className="px-5 py-2 rounded-xl text-xs font-black uppercase tracking-wider text-white bg-amber-500 hover:bg-amber-600 disabled:opacity-50"
+                >
+                  {reviewModal.submitting ? 'Submitting...' : 'Submit Review'}
+                </button>
+              </div>
+            </form>
+          </div>
         </div>
       )}
     </div>

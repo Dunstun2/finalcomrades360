@@ -1,38 +1,110 @@
 const { ProductReview, User, Product } = require('../../../database/models.registry');
+const {
+  hasDeliveredOrderForItem,
+  recalculateProductRating
+} = require('../../../utils/reviewHelpers');
 
 const serializeReview = (review) => {
   const plain = review.get ? review.get({ plain: true }) : review;
+  const author = review.user || review.User || plain.user || plain.User || null;
+  const targetProduct = review.product || review.Product || plain.product || plain.Product || null;
+
   return {
     ...plain,
     itemType: 'product',
-    userName: review.User?.username || plain.userName || null,
-    userEmail: review.User?.email || plain.userEmail || null,
-    itemName: review.Product?.name || plain.itemName || null
+    userName: author?.name || author?.username || plain.userName || null,
+    userEmail: author?.email || plain.userEmail || null,
+    profileImage: author?.profileImage || plain.profileImage || null,
+    itemName: targetProduct?.name || plain.itemName || null,
+    sellerId: targetProduct?.sellerId || plain.sellerId || null
   };
 };
 
 exports.createReview = async (req, res) => {
   try {
-    const productId = req.body.productId || req.params.id;
-    const { rating, comment } = req.body;
+    const productId = Number(req.body.productId || req.params.id);
+    const { rating, comment, orderId } = req.body;
     const userId = req.user.id;
+    const numericRating = Number(rating);
 
-    if (!productId || !rating) {
-      return res.status(400).json({ success: false, message: 'Rating and Product ID are required.' });
+    if (!Number.isFinite(productId) || productId <= 0 || !Number.isFinite(numericRating) || numericRating < 1 || numericRating > 5) {
+      return res.status(400).json({ success: false, message: 'Valid rating (1-5) and Product ID are required.' });
+    }
+
+    const product = await Product.findByPk(productId, { attributes: ['id', 'name'] });
+    if (!product) {
+      return res.status(404).json({ success: false, message: 'Product not found.' });
+    }
+
+    const deliveredEligible = await hasDeliveredOrderForItem({
+      userId,
+      itemType: 'product',
+      itemId: productId,
+      orderId
+    });
+
+    if (!deliveredEligible) {
+      return res.status(403).json({
+        success: false,
+        message: 'You can only review products from orders that have been delivered.'
+      });
+    }
+
+    const cleanComment = comment !== undefined ? String(comment).trim() : '';
+    const roundedRating = Math.round(numericRating);
+
+    const existing = await ProductReview.findOne({ where: { userId, productId } });
+    if (existing) {
+      const wasApproved = existing.status === 'approved';
+      existing.rating = roundedRating;
+      existing.comment = cleanComment;
+      existing.status = 'pending';
+      await existing.save();
+
+      if (wasApproved) {
+        await recalculateProductRating(productId);
+      }
+
+      return res.status(200).json({
+        success: true,
+        message: 'Your review has been updated and submitted for approval.',
+        data: serializeReview(existing)
+      });
     }
 
     const review = await ProductReview.create({
       userId,
       productId,
-      rating,
-      comment,
+      rating: roundedRating,
+      comment: cleanComment,
       status: 'pending'
     });
 
-    res.status(201).json({ success: true, message: 'Review submitted for approval.', data: serializeReview(review) });
+    res.status(201).json({
+      success: true,
+      message: 'Review submitted for approval.',
+      data: serializeReview(review)
+    });
   } catch (error) {
     console.error('Create Product Review Error:', error);
     res.status(500).json({ success: false, message: 'Failed to submit review.' });
+  }
+};
+
+exports.getMyReviews = async (req, res) => {
+  try {
+    const reviews = await ProductReview.findAll({
+      where: { userId: req.user.id },
+      include: [
+        { model: Product, as: 'product', attributes: ['id', 'name', 'coverImage'] }
+      ],
+      order: [['updatedAt', 'DESC']]
+    });
+
+    res.json({ success: true, data: reviews.map((review) => serializeReview(review)) });
+  } catch (error) {
+    console.error('Get My Product Reviews Error:', error);
+    res.status(500).json({ success: false, message: 'Failed to fetch your reviews.' });
   }
 };
 
@@ -41,7 +113,7 @@ exports.getPublicReviews = async (req, res) => {
     const { productId } = req.params;
     const reviews = await ProductReview.findAll({
       where: { productId, status: 'approved' },
-      include: [{ model: User, attributes: ['username', 'profileImage'] }],
+      include: [{ model: User, as: 'user', attributes: ['id', 'name', 'username', 'profileImage'] }],
       order: [['createdAt', 'DESC']]
     });
 
@@ -75,12 +147,14 @@ exports.getVendorReviews = async (req, res) => {
       include: [
         {
           model: Product,
+          as: 'product',
           where: { sellerId: effectiveVendorId },
           attributes: ['id', 'name', 'sellerId']
         },
         {
           model: User,
-          attributes: ['username', 'email']
+          as: 'user',
+          attributes: ['id', 'name', 'username', 'email']
         }
       ],
       order: [['createdAt', 'DESC']]
@@ -102,8 +176,8 @@ exports.getAllReviews = async (req, res) => {
     const reviews = await ProductReview.findAll({
       where,
       include: [
-        { model: User, attributes: ['username', 'email'] },
-        { model: Product, attributes: ['name', 'sellerId'] }
+        { model: User, as: 'user', attributes: ['id', 'name', 'username', 'email', 'profileImage'] },
+        { model: Product, as: 'product', attributes: ['id', 'name', 'sellerId', 'coverImage'] }
       ],
       order: [['createdAt', 'DESC']]
     });
@@ -131,6 +205,7 @@ exports.updateReviewStatus = async (req, res) => {
 
     review.status = status;
     await review.save();
+    await recalculateProductRating(review.productId);
 
     res.json({ success: true, message: `Review ${status} successfully.` });
   } catch (error) {
@@ -145,7 +220,10 @@ exports.deleteReview = async (req, res) => {
     const review = await ProductReview.findByPk(id);
     if (!review) return res.status(404).json({ success: false, message: 'Review not found' });
 
+    const productId = review.productId;
     await review.destroy();
+    await recalculateProductRating(productId);
+
     res.json({ success: true, message: 'Review deleted' });
   } catch (error) {
     console.error('Delete Product Review Error:', error);

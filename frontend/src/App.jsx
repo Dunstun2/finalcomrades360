@@ -218,6 +218,7 @@ const AdminOverview = lazy(() => import('./modules/admin/pages/AdminOverview'));
 const SuspendProduct = lazy(() => import('./modules/products/pages/SuspendProduct'));
 const AdminServicesApproval = lazy(() => import('./modules/services/pages/AdminServicesApproval'));
 const ServiceReviews = lazy(() => import('./modules/services/pages/ServiceReviews'));
+const AdminReviews = lazy(() => import('./modules/admin/pages/AdminReviews'));
 const SupportTickets = lazy(() => import('./shared/pages/SupportTickets'));
 const CustomerService = lazy(() => import('./modules/services/pages/CustomerService'));
 const FastFoodForm = lazy(() => import('./modules/fastfood/pages/FastFoodForm'));
@@ -605,6 +606,7 @@ const AppContent = () => {
                   <Route path="services/reviews" element={<ServiceReviews />} />
                   <Route path="services/:id" element={<ServiceDetails />} />
                   <Route path="services-approval" element={<AdminServicesApproval />} />
+                  <Route path="reviews" element={<AdminReviews />} />
 
                   <Route path="orders" element={<AdminOrders />} />
                   <Route path="orders/returns" element={<AdminReturnsList />} />

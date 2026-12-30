@@ -8,7 +8,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import ProductInquiryModal from '@/modules/products/components/ProductInquiryModal';
 import { resolveImageUrl, getProductImages, FALLBACK_IMAGE, getResizedImageUrl } from '@/utils/imageUtils';
 import { useImageVersion } from '@/hooks/useImageVersion';
-import { Share2, Heart, Shield, Truck, RotateCcw, Package, X, Star, Info, PlayCircle, ArrowLeft, MapPin, ShoppingBag, List, Settings } from 'lucide-react';
+import { Share2, Heart, Shield, Truck, RotateCcw, Package, X, Star, Info, PlayCircle, ArrowLeft, MapPin, ShoppingBag, List, Settings, Eye } from 'lucide-react';
 import { toast } from '@/shared/components/use-toast';
 import { formatPrice } from '@/utils/currency';
 import {
@@ -319,7 +319,20 @@ export default function ProductDetails() {
   const hasPriceData = [product?.discountPrice, product?.displayPrice, product?.basePrice, product?.price]
     .some((v) => v !== undefined && v !== null && String(v).trim() !== '');
   const hasCategory = !!product?.category?.name;
-  const hasRatings = product?.ratings !== undefined && product?.ratings !== null && String(product.ratings).trim() !== '';
+  const ratingCount = Number(product?.reviewCount ?? product?.ratings?.count ?? reviews.length ?? 0);
+  const ratingAverage = useMemo(() => {
+    const raw = Number(
+      product?.rating ??
+      (typeof product?.ratings === 'object' ? product?.ratings?.average : product?.ratings) ??
+      0
+    );
+    if (Number.isFinite(raw) && raw > 0) return raw;
+    if (reviews.length === 0) return 0;
+    return reviews.reduce((sum, r) => sum + Number(r.rating || 0), 0) / reviews.length;
+  }, [product?.rating, product?.ratings, reviews]);
+  const hasRatings = ratingCount > 0 && ratingAverage > 0;
+  const viewCount = Number(product?.viewCount || 0);
+  const hasViewCount = viewCount > 0;
   const hasLongDescription = !!(product?.fullDescription || product?.description);
   const hasCondition = !!product?.condition;
   const hasVendor = !!product?.seller?.name;
@@ -655,17 +668,24 @@ export default function ProductDetails() {
                     </span>
                   )}
                 </div>
-                {(hasCategory || hasRatings) && (
-                  <div className="flex items-center gap-3 mb-3">
+                {(hasCategory || hasRatings || hasViewCount) && (
+                  <div className="flex flex-wrap items-center gap-3 mb-3">
                     {hasCategory && (
                       <span className="bg-orange-100 text-orange-700 px-2 md:px-3 py-1 rounded-full text-xs md:text-sm font-medium flex items-center gap-1 uppercase tracking-tighter">
                         <Package className="h-3 w-3 md:h-4 md:w-4" /> {product.category.name}
                       </span>
                     )}
                     {hasRatings && (
-                      <div className="flex items-center text-amber-500">
-                        <Star className="h-3 w-3 md:h-4 md:w-4 fill-current" />
-                        <span className="ml-1 text-gray-700 font-medium text-sm">{product.ratings}</span>
+                      <div className="flex items-center gap-1 bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-full text-amber-600">
+                        <Star className="h-3.5 w-3.5 fill-amber-400 text-amber-400" />
+                        <span className="text-gray-900 font-bold text-xs md:text-sm">{ratingAverage.toFixed(1)}</span>
+                        <span className="text-gray-500 text-xs">({ratingCount} {ratingCount === 1 ? 'review' : 'reviews'})</span>
+                      </div>
+                    )}
+                    {hasViewCount && (
+                      <div className="flex items-center gap-1 bg-gray-100 px-2.5 py-1 rounded-full text-gray-600 text-xs font-medium">
+                        <Eye className="h-3.5 w-3.5 text-gray-500" />
+                        <span>{viewCount.toLocaleString()} {viewCount === 1 ? 'view' : 'views'}</span>
                       </div>
                     )}
                   </div>
@@ -957,23 +977,35 @@ export default function ProductDetails() {
             {/* Review and Rating */}
             {hasReviews && (
               <section className="max-w-4xl mx-auto">
-                <h2 className="text-3xl font-black mb-12 uppercase tracking-tighter text-center">Review and Rating</h2>
+                <div className="text-center mb-10 space-y-2">
+                  <h2 className="text-3xl font-black uppercase tracking-tighter">Review and Rating</h2>
+                  {hasRatings && (
+                    <div className="inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full bg-amber-50 border border-amber-200 text-xs font-bold text-amber-900">
+                      <Star className="w-4 h-4 fill-amber-400 text-amber-400" />
+                      <span>{ratingAverage.toFixed(1)} / 5</span>
+                      <span className="text-amber-700">({ratingCount} {ratingCount === 1 ? 'review' : 'reviews'})</span>
+                    </div>
+                  )}
+                </div>
                 <div className="space-y-8">
-                  {visibleReviews.map((r, i) => (
-                    <div key={i} className="p-10 bg-white rounded-[3rem] border border-gray-100 relative group shadow-sm hover:shadow-xl transition-all">
-                      <div className="flex items-center gap-6 mb-6">
-                        <div className="h-16 w-16 rounded-[1.5rem] bg-gradient-to-br from-blue-600 to-indigo-700 flex items-center justify-center text-white font-black text-2xl shadow-lg ring-4 ring-white">{(r.userName || r.customerName || 'A')[0].toUpperCase()}</div>
+                  {visibleReviews.map((r, i) => {
+                    const reviewerName = r.userName || r.user?.name || r.user?.username || r.customerName || 'Verified Buyer';
+                    return (
+                    <div key={r.id || i} className="p-8 md:p-10 bg-white rounded-[2rem] md:rounded-[3rem] border border-gray-100 relative group shadow-sm hover:shadow-xl transition-all">
+                      <div className="flex items-center gap-4 md:gap-6 mb-5">
+                        <div className="h-14 w-14 md:h-16 md:w-16 rounded-[1.25rem] md:rounded-[1.5rem] bg-gradient-to-br from-blue-600 to-indigo-700 flex items-center justify-center text-white font-black text-xl md:text-2xl shadow-lg ring-4 ring-white">{reviewerName[0].toUpperCase()}</div>
                         <div>
-                          <div className="font-black text-gray-900 uppercase tracking-tight text-lg">{r.userName || r.customerName || 'Verified Buyer'}</div>
+                          <div className="font-black text-gray-900 uppercase tracking-tight text-base md:text-lg">{reviewerName}</div>
                           <div className="text-[10px] font-black text-gray-400 font-mono tracking-widest">{new Date(r.createdAt).toLocaleDateString()}</div>
                         </div>
                       </div>
-                      <p className="text-gray-700 leading-relaxed text-xl italic font-serif">"{r.comment || r.text}"</p>
-                      <div className="absolute top-12 right-12 flex gap-1 text-amber-500">
-                        {[...Array(5)].map((_, idx) => <Star key={idx} className={`w-5 h-5 ${idx < r.rating ? 'fill-current' : 'opacity-20'}`} />)}
+                      <p className="text-gray-700 leading-relaxed text-base md:text-xl italic font-serif">"{r.comment || r.text || 'Rated without written comment.'}"</p>
+                      <div className="mt-4 md:mt-0 md:absolute md:top-10 md:right-10 flex gap-1 text-amber-500">
+                        {[...Array(5)].map((_, idx) => <Star key={idx} className={`w-5 h-5 ${idx < Number(r.rating || 0) ? 'fill-current' : 'opacity-20'}`} />)}
                       </div>
                     </div>
-                  ))}
+                    );
+                  })}
 
                   {hasMoreReviews && (
                     <div className="flex justify-center pt-2">

@@ -39,7 +39,8 @@ import {
   FaImage,
   FaPlay,
   FaGift,
-  FaCreditCard
+  FaCreditCard,
+  FaStar
 } from 'react-icons/fa';
 import { useAuth } from '@/contexts/AuthContext';
 
@@ -132,6 +133,7 @@ const adminMenuItems = [
       { name: 'Kitchen Workers', path: '/seller/workers', icon: <FaUsers className="mr-2" /> },
       { name: 'Worker Dashboard', path: '/worker/dashboard', icon: <FaUtensils className="mr-2" /> },
       { name: 'Services', path: '/dashboard/services', icon: <FaTools className="mr-2" /> },
+      { name: 'Reviews & Ratings', path: '/dashboard/reviews', icon: <FaStar className="mr-2" /> },
       { name: 'Deletion Requests', path: '/dashboard/products/deletion-requests', icon: <FaTimes className="mr-2" /> },
       { name: 'Recycle Bin', path: '/dashboard/products/recycle-bin', icon: <FaClipboardList className="mr-2" /> }
     ]

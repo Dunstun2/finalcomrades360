@@ -46,6 +46,7 @@ router.delete('/permanent/:id', protect, permanentlyDeleteFastFood);
 // --- REVIEWS ---
 const {
     createReview,
+    getMyReviews,
     getPublicReviews,
     getVendorReviews,
     getAllReviews,
@@ -55,6 +56,9 @@ const {
 
 // Public: Get reviews for item
 router.get('/reviews/item/:fastFoodId', getPublicReviews);
+
+// Protected: Get reviews submitted by the current user
+router.get('/reviews/my', protect, getMyReviews);
 
 // Vendor: Get reviews for vendor's fastfood items
 router.get('/reviews/vendor/:vendorId', protect, getVendorReviews);
