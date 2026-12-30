@@ -1,17 +1,58 @@
 import React, { useState, useEffect } from 'react';
 import api from '@/shared/services/api';
 import { getSocket } from '@/shared/services/socket';
+import { useAuth } from '@/contexts/AuthContext';
 import { toast } from 'react-toastify';
 import useWebOTP from '@/hooks/useWebOTP';
 
+const PHONE_VERIFY_DRAFT_KEY = 'comrades360_phone_verify_draft_v1';
+const PHONE_VERIFY_TTL_MS = 15 * 60 * 1000;
+
+const readPhoneVerifyDraft = (mode) => {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(`${PHONE_VERIFY_DRAFT_KEY}_${mode}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || (parsed.savedAt && Date.now() - parsed.savedAt > PHONE_VERIFY_TTL_MS)) {
+      localStorage.removeItem(`${PHONE_VERIFY_DRAFT_KEY}_${mode}`);
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+};
+
+const isPlaceholderUserEmail = (email) => {
+  const lower = String(email || '').trim().toLowerCase();
+  return !lower || lower.startsWith('noemail_') || lower.includes('@placeholder.local') || lower.includes('@comrades360.placeholder');
+};
+
 const PhoneVerification = ({ currentPhone, onVerified, mode = 'authenticated' }) => {
-  const [phoneNumber, setPhoneNumber] = useState(currentPhone || '');
+  const { user } = useAuth();
+  const initialDraft = readPhoneVerifyDraft(mode);
+  const defaultRealEmail = !isPlaceholderUserEmail(user?.email) ? user.email : '';
+  const [phoneNumber, setPhoneNumber] = useState(initialDraft?.phoneNumber || currentPhone || '');
+  const [emailAddress, setEmailAddress] = useState(initialDraft?.emailAddress || defaultRealEmail);
   const [verificationCode, setVerificationCode] = useState('');
   const [loading, setLoading] = useState(false);
-  const [step, setStep] = useState(1); // 1: Input Phone, 2: Input OTP
-  const [method, setMethod] = useState('whatsapp'); // 'sms' or 'whatsapp'
+  const [step, setStep] = useState(initialDraft?.step === 2 ? 2 : 1); // 1: Input Phone, 2: Input OTP
+  const [method, setMethod] = useState(initialDraft?.method || 'whatsapp'); // 'sms' | 'whatsapp' | 'email'
   const [showDndHint, setShowDndHint] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(`${PHONE_VERIFY_DRAFT_KEY}_${mode}`, JSON.stringify({
+        savedAt: Date.now(),
+        step,
+        phoneNumber,
+        emailAddress,
+        method
+      }));
+    } catch (_) { }
+  }, [step, phoneNumber, emailAddress, method, mode]);
   
   // ── Web OTP API — auto-capture SMS code on mobile ─────────────────────────
   useWebOTP({
@@ -54,6 +95,7 @@ const PhoneVerification = ({ currentPhone, onVerified, mode = 'authenticated' })
         phone: formattedPhone
       });
       if (response.data) {
+        try { localStorage.removeItem(`${PHONE_VERIFY_DRAFT_KEY}_${mode}`); } catch (_) { }
         toast.success("Phone verified successfully!");
         if (onVerified) onVerified(phoneNumber);
       }
@@ -67,12 +109,24 @@ const PhoneVerification = ({ currentPhone, onVerified, mode = 'authenticated' })
     }
   };
 
-  const handleSendOtp = async (e) => {
-    if (e) e.preventDefault();
+  const handleSendOtp = async (e, overrideMethod = null, forceResend = false) => {
+    if (e && e.preventDefault) e.preventDefault();
     setErrorMsg('');
     if (!phoneNumber) {
       setErrorMsg("Please enter a phone number");
       return toast.error("Please enter a phone number");
+    }
+
+    const activeMethod = overrideMethod || method;
+    if (activeMethod === 'email') {
+      const cleanEmail = String(emailAddress || defaultRealEmail || '').trim();
+      if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+        setErrorMsg("Please enter a valid email address to receive the OTP via email");
+        return toast.error("Please enter a valid email address");
+      }
+    }
+    if (overrideMethod) {
+      setMethod(overrideMethod);
     }
 
     setLoading(true);
@@ -83,23 +137,25 @@ const PhoneVerification = ({ currentPhone, onVerified, mode = 'authenticated' })
          formattedPhone = `+254${formattedPhone.replace(/^0/, '')}`;
       }
 
-      console.log(`Attempting to send OTP via ${method} to:`, formattedPhone);
+      console.log(`Attempting to send OTP via ${activeMethod} to:`, activeMethod === 'email' ? emailAddress : formattedPhone);
       
       const socket = getSocket();
       // Join specialized room for this contact to support cross-device prefilling
       const { joinOtpRoom } = await import('@/shared/services/socket');
       joinOtpRoom(formattedPhone);
 
+      const cleanEmail = String(emailAddress || defaultRealEmail || '').trim();
       const endpoint = mode === 'guest' ? '/verification/request-guest-otp' : '/users/me/phone-otp/request';
       const payload = mode === 'guest' 
-        ? { phone: formattedPhone, method, socketId: socket?.connected ? socket.id : null }
-        : { newPhone: formattedPhone, method, socketId: socket?.connected ? socket.id : null };
+        ? { phone: formattedPhone, email: cleanEmail || undefined, method: activeMethod, socketId: socket?.connected ? socket.id : null, forceResend }
+        : { newPhone: formattedPhone, email: cleanEmail || undefined, method: activeMethod, socketId: socket?.connected ? socket.id : null, forceResend };
 
       const response = await api.post(endpoint, payload);
 
       if (response.data) {
         setStep(2);
-        toast.info(response.data.message || `Verification code sent via ${method === 'whatsapp' ? 'WhatsApp' : 'SMS'}!`);
+        const targetLabel = activeMethod === 'email' ? `Email (${cleanEmail})` : (activeMethod === 'whatsapp' ? 'WhatsApp' : 'SMS');
+        toast.info(response.data.message || `Verification code sent via ${targetLabel}!`);
         // Show DND hint after a delay if they stay on this screen
         setTimeout(() => setShowDndHint(true), 15000);
       }
@@ -136,6 +192,7 @@ const PhoneVerification = ({ currentPhone, onVerified, mode = 'authenticated' })
       });
 
       if (response.data) {
+        try { localStorage.removeItem(`${PHONE_VERIFY_DRAFT_KEY}_${mode}`); } catch (_) { }
         toast.success("Phone verified successfully!");
         if (onVerified) onVerified(phoneNumber);
       }
@@ -154,6 +211,7 @@ const PhoneVerification = ({ currentPhone, onVerified, mode = 'authenticated' })
       setVerificationCode('');
       setShowDndHint(false);
       setErrorMsg('');
+      try { localStorage.removeItem(`${PHONE_VERIFY_DRAFT_KEY}_${mode}`); } catch (_) { }
   };
 
   const handleKeyDown = (e, callback) => {
@@ -183,11 +241,11 @@ const PhoneVerification = ({ currentPhone, onVerified, mode = 'authenticated' })
             />
           </div>
 
-          <div className="flex gap-2 p-1 bg-gray-100 rounded-lg">
+          <div className="flex gap-1.5 p-1 bg-gray-100 rounded-lg">
             <button
                type="button"
                onClick={() => setMethod('sms')}
-               className={`flex-1 py-2 px-3 rounded-md text-[10px] font-bold uppercase transition-all ${
+               className={`flex-1 py-2 px-2 rounded-md text-[10px] font-bold uppercase transition-all ${
                  method === 'sms' ? 'bg-white text-blue-600 shadow-sm' : 'text-gray-500 hover:bg-gray-200'
                }`}
             >
@@ -196,30 +254,62 @@ const PhoneVerification = ({ currentPhone, onVerified, mode = 'authenticated' })
             <button
                type="button"
                onClick={() => setMethod('whatsapp')}
-               className={`flex-1 py-2 px-3 rounded-md text-[10px] font-bold uppercase transition-all ${
+               className={`flex-1 py-2 px-2 rounded-md text-[10px] font-bold uppercase transition-all ${
                  method === 'whatsapp' ? 'bg-white text-green-600 shadow-sm' : 'text-gray-500 hover:bg-gray-200'
                }`}
             >
                WhatsApp
             </button>
+            <button
+               type="button"
+               onClick={() => setMethod('email')}
+               className={`flex-1 py-2 px-2 rounded-md text-[10px] font-bold uppercase transition-all ${
+                 method === 'email' ? 'bg-white text-indigo-600 shadow-sm' : 'text-gray-500 hover:bg-gray-200'
+               }`}
+            >
+               Email
+            </button>
           </div>
+
+          {method === 'email' && (
+            <div>
+              <label className="block text-[10px] font-black uppercase tracking-widest text-gray-400 mb-1">Email Address (Receives Code)</label>
+              <input
+                type="email"
+                value={emailAddress}
+                onChange={(e) => setEmailAddress(e.target.value)}
+                onKeyDown={(e) => handleKeyDown(e, handleSendOtp)}
+                placeholder="you@example.com"
+                className="w-full px-4 py-2 bg-gray-50 border border-gray-200 rounded-lg focus:ring-2 focus:ring-indigo-500 transition-all outline-none"
+              />
+            </div>
+          )}
 
           <button
             type="button"
             onClick={handleSendOtp}
             disabled={loading}
             className={`w-full py-3 px-4 rounded-xl text-white font-bold uppercase tracking-widest text-[11px] transition-all ${
-              loading ? 'bg-blue-300 cursor-not-allowed' : (method === 'whatsapp' ? 'bg-green-600 hover:bg-green-700' : 'bg-blue-600 hover:bg-blue-700')
+              loading
+                ? 'bg-blue-300 cursor-not-allowed'
+                : method === 'whatsapp'
+                  ? 'bg-green-600 hover:bg-green-700'
+                  : method === 'email'
+                    ? 'bg-indigo-600 hover:bg-indigo-700'
+                    : 'bg-blue-600 hover:bg-blue-700'
             } shadow-lg shadow-gray-100`}
           >
-            {loading ? 'Sending...' : `Send Code via ${method === 'whatsapp' ? 'WhatsApp' : 'SMS'}`}
+            {loading ? 'Sending...' : `Send Code via ${method === 'whatsapp' ? 'WhatsApp' : method === 'email' ? 'Email' : 'SMS'}`}
           </button>
         </div>
       ) : (
         <div className="space-y-4 animate-in fade-in slide-in-from-bottom-2">
           <div className="text-center mb-2">
              <p className="text-[11px] text-gray-500 italic">
-                Sent to <strong>{phoneNumber}</strong> via <strong>{method.toUpperCase()}</strong>
+                {method === 'email'
+                  ? <>Sent to <strong>{emailAddress}</strong> for <strong>{phoneNumber}</strong></>
+                  : <>Sent to <strong>{phoneNumber}</strong> via <strong>{method.toUpperCase()}</strong></>
+                }
              </p>
           </div>
           <div>
@@ -257,15 +347,19 @@ const PhoneVerification = ({ currentPhone, onVerified, mode = 'authenticated' })
           {showDndHint && (
             <div className="mt-4 p-3 bg-amber-50 rounded-lg border border-amber-100 animate-in fade-in zoom-in-95">
               <p className="text-[10px] text-amber-800 leading-tight">
-                <strong>Still haven't received it?</strong> 
+                <strong>Still haven&apos;t received it?</strong> 
                 {method === 'sms' ? (
                   <>
                     <br/> Dial <strong>*456*9*5#</strong> (Safaricom) or <strong>*100#</strong> (Airtel) to unblock messages.
-                    <br/> Or try sending via <strong>WhatsApp</strong> instead.
+                    <br/> Or switch to <strong>WhatsApp</strong> or <strong>Email</strong> instead.
+                  </>
+                ) : method === 'email' ? (
+                  <>
+                    <br/> Check your Spam / Junk folder for the code sent to <strong>{emailAddress}</strong>, or try SMS/WhatsApp.
                   </>
                 ) : (
                   <>
-                    <br/> Ensure you have an active internet connection and that <strong>{phoneNumber}</strong> is active on WhatsApp.
+                    <br/> Ensure you have an active internet connection and that <strong>{phoneNumber}</strong> is active on WhatsApp, or switch to <strong>Email</strong>.
                   </>
                 )}
               </p>

@@ -115,7 +115,7 @@ const confirmEmailChange = async (req, res, next) => {
 // Request phone change: generate OTP, store pendingPhone
 const requestPhoneOtp = async (req, res, next) => {
   const userId = req.user.id;
-  const { newPhone, method, socketId } = req.body || {};
+  const { newPhone, method, email: bodyEmail, socketId, forceResend = false } = req.body || {};
   try {
     if (!newPhone) return res.status(400).json({ message: 'New phone number is required.' });
 
@@ -138,44 +138,89 @@ const requestPhoneOtp = async (req, res, next) => {
       });
     }
 
+    const deliveryMethod = ['sms', 'whatsapp', 'email'].includes(String(method || '').toLowerCase())
+      ? String(method).toLowerCase()
+      : 'whatsapp';
+
+    let targetEmail = null;
+    if (deliveryMethod === 'email') {
+      const candidate = String(bodyEmail || user.email || '').trim();
+      const lower = candidate.toLowerCase();
+      const placeholder = !lower || lower.startsWith('noemail_') || lower.includes('@placeholder.local') || lower.includes('@comrades360.placeholder');
+      if (placeholder || !isValidEmail(candidate)) {
+        return res.status(400).json({ message: 'Please enter a valid email address to receive your OTP via email.' });
+      }
+      targetEmail = candidate;
+    }
+
+    const now = new Date();
+    const existingOtp = await Otp.findOne({
+      where: { phone: norm },
+      order: [['createdAt', 'DESC']]
+    });
+    if (!forceResend && existingOtp && existingOtp.expiresAt > now && !existingOtp.isVerified) {
+      const ageMs = now.getTime() - new Date(existingOtp.createdAt).getTime();
+      if (ageMs < 2 * 60 * 1000) {
+        return res.json({
+          success: true,
+          reused: true,
+          message: 'A verification code was already sent. Please enter it below.'
+        });
+      }
+    }
+
     const otp = `${Math.floor(100000 + Math.random() * 900000)}`;
     const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
 
     // Save OTP to the shared Otp table
     await Otp.destroy({ where: { phone: norm } });
-    await Otp.create({ phone: norm, otp, expiresAt });
+    await Otp.create({ phone: norm, email: targetEmail, otp, expiresAt });
 
-    // Send OTP to the NEW phone number
+    // Send OTP via SMS, WhatsApp, or Email
     let sendError = null;
     try {
-      const deliveryMethod = method === 'sms' ? 'sms' : 'whatsapp';
       const message = await getDynamicMessage('phoneVerification',
         `Your Comrades360 verification OTP is {otp}. It expires in 10 minutes.\n\n@comrades360.shop #{otp}`,
         { name: user.name || user.username || 'User', otp }
       );
-      console.log(`[OTP] Sending via ${deliveryMethod} to ${norm}...`);
-      await sendMessage(norm, message, deliveryMethod);
-      console.log(`[OTP] ✅ Successfully sent via ${deliveryMethod} to ${norm}`);
+      if (deliveryMethod === 'email') {
+        console.log(`[OTP] Sending via EMAIL to ${targetEmail} for phone ${norm}...`);
+        await sendEmail(
+          targetEmail,
+          'Comrades360 Phone Verification Code',
+          `Your Comrades360 code to verify phone number ${norm} is: ${otp}. It expires in 10 minutes.`
+        );
+        console.log(`[OTP] ✅ Successfully sent via EMAIL to ${targetEmail}`);
+      } else {
+        console.log(`[OTP] Sending via ${deliveryMethod} to ${norm}...`);
+        await sendMessage(norm, message, deliveryMethod);
+        console.log(`[OTP] ✅ Successfully sent via ${deliveryMethod} to ${norm}`);
+      }
 
       if (socketId || user.phone) {
         const { mirrorOtp } = require('../../../utils/otpUtils');
-        mirrorOtp(user.phone, otp, 'phoneVerification', socketId);
+        mirrorOtp(user.phone || norm, otp, 'phoneVerification', socketId);
       }
     } catch (err) {
       sendError = err.message;
-      console.error(`[OTP] ❌ Failed to send via ${method || 'WhatsApp'} to ${norm}:`, err.message);
+      console.error(`[OTP] ❌ Failed to send via ${deliveryMethod}:`, err.message);
     }
 
-    try { await Notification.create({ userId, title: 'Phone OTP', message: `An OTP was sent to your new phone number via ${method === 'sms' ? 'SMS' : 'WhatsApp'}.` }); } catch (err) { }
+    try { await Notification.create({ userId, title: 'Phone OTP', message: `An OTP was sent via ${deliveryMethod.toUpperCase()}.` }); } catch (err) { }
 
     if (sendError) {
       return res.status(500).json({
-        message: `OTP was generated but failed to send via ${method === 'sms' ? 'SMS' : 'WhatsApp'}. Reason: ${sendError}`,
+        message: `OTP was generated but failed to send via ${deliveryMethod.toUpperCase()}. Reason: ${sendError}`,
         sendFailed: true
       });
     }
 
-    res.json({ message: `OTP sent to your new phone via ${method === 'sms' ? 'SMS' : 'WhatsApp'}. Please confirm to update phone.` });
+    res.json({
+      success: true,
+      message: deliveryMethod === 'email'
+        ? `OTP sent to ${targetEmail}. Enter it to verify your phone.`
+        : `OTP sent to your new phone via ${deliveryMethod === 'sms' ? 'SMS' : 'WhatsApp'}. Please confirm to update phone.`
+    });
   } catch (e) {
     next(e);
   }

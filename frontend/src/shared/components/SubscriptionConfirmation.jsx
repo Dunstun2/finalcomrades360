@@ -1,17 +1,37 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useAuth } from '@/contexts/AuthContext';
 import LoadingSpinner from './LoadingSpinner';
 import MpesaManualInstructions from './MpesaManualInstructions';
 import api from '@/shared/services/api';
 import { getSocket } from '@/shared/services/socket';
 
+const SUB_GUEST_DRAFT_PREFIX = 'comrades360_sub_guest_draft_v1';
+const SUB_DRAFT_TTL_MS = 15 * 60 * 1000;
+
+const readSubGuestDraft = (planId) => {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(`${SUB_GUEST_DRAFT_PREFIX}_${planId || 'default'}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || (parsed.savedAt && Date.now() - parsed.savedAt > SUB_DRAFT_TTL_MS)) {
+      localStorage.removeItem(`${SUB_GUEST_DRAFT_PREFIX}_${planId || 'default'}`);
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+};
+
 // Component for showing subscription confirmation before payment
 export default function SubscriptionConfirmation({ plan, onConfirm, onCancel, isLoading }) {
   const { user } = useAuth();
-  const [selectedPaymentMethod, setSelectedPaymentMethod] = useState('mpesa');
+  const initialDraft = readSubGuestDraft(plan?.id);
+  const [selectedPaymentMethod, setSelectedPaymentMethod] = useState(initialDraft?.selectedPaymentMethod || 'mpesa');
   const [phoneNumber, setPhoneNumber] = useState(user?.phone || '');
   const [paymentProofUrl, setPaymentProofUrl] = useState('');
-  const [guestData, setGuestData] = useState({
+  const [guestData, setGuestData] = useState(initialDraft?.guestData || {
     name: '',
     email: '',
     phone: '',
@@ -21,14 +41,15 @@ export default function SubscriptionConfirmation({ plan, onConfirm, onCancel, is
   const [eligibilityError, setEligibilityError] = useState(null);
   const [showGuestForm, setShowGuestForm] = useState(!user);
 
-  // Guest phone OTP verification state (mirrors Checkout.jsx guest flow)
-  const [otpSent, setOtpSent] = useState(false);
+  // Guest phone OTP verification state (persisted across mobile app-switch/tab-reload)
+  const [otpSent, setOtpSent] = useState(Boolean(initialDraft?.otpSent && !initialDraft?.isGuestPhoneVerified));
   const [otpCode, setOtpCode] = useState('');
   const [otpError, setOtpError] = useState('');
   const [isSendingOtp, setIsSendingOtp] = useState(false);
   const [isVerifyingOtp, setIsVerifyingOtp] = useState(false);
-  const [isGuestPhoneVerified, setIsGuestPhoneVerified] = useState(false);
-  const [verificationMethod, setVerificationMethod] = useState('whatsapp');
+  const [isGuestPhoneVerified, setIsGuestPhoneVerified] = useState(Boolean(initialDraft?.isGuestPhoneVerified));
+  const [verificationMethod, setVerificationMethod] = useState(initialDraft?.verificationMethod || 'whatsapp');
+  const prevSubPhoneRef = useRef(initialDraft?.guestData?.phone || '');
 
   const computeFinalPrice = (plan) => {
     // Same logic as in CustomerMealPlans.jsx
@@ -192,12 +213,31 @@ export default function SubscriptionConfirmation({ plan, onConfirm, onCancel, is
     return /^(\+?254|0)[17]\d{8}$/.test((phone || '').trim().replace(/\s/g, ''));
   };
 
-  // Reset OTP state whenever the phone number changes
+  // Persist guest form + OTP step across mobile app switches (e.g. checking WhatsApp/SMS)
   useEffect(() => {
-    setOtpSent(false);
-    setOtpCode('');
-    setOtpError('');
-    setIsGuestPhoneVerified(false);
+    try {
+      localStorage.setItem(`${SUB_GUEST_DRAFT_PREFIX}_${plan?.id || 'default'}`, JSON.stringify({
+        savedAt: Date.now(),
+        selectedPaymentMethod,
+        guestData,
+        otpSent,
+        isGuestPhoneVerified,
+        verificationMethod
+      }));
+    } catch (_) { }
+  }, [plan?.id, selectedPaymentMethod, guestData, otpSent, isGuestPhoneVerified, verificationMethod]);
+
+  // Reset OTP state ONLY when the phone number actually changes from a previous value
+  useEffect(() => {
+    const cleanPhone = String(guestData.phone || '').trim();
+    const prevPhone = String(prevSubPhoneRef.current || '').trim();
+    if (prevPhone && cleanPhone !== prevPhone) {
+      setOtpSent(false);
+      setOtpCode('');
+      setOtpError('');
+      setIsGuestPhoneVerified(false);
+    }
+    prevSubPhoneRef.current = cleanPhone;
   }, [guestData.phone]);
 
   // Socket auto-fill — same pattern as Checkout.jsx
@@ -220,9 +260,21 @@ export default function SubscriptionConfirmation({ plan, onConfirm, onCancel, is
     return p.startsWith('+') ? p : `+254${p.replace(/^0/, '')}`;
   };
 
-  const handleSendOtp = async () => {
+  const handleSendOtp = async (forceResend = false, overrideMethod = null) => {
     setOtpError('');
     if (!isPhoneValid(guestData.phone)) return;
+    const channel = overrideMethod || verificationMethod;
+    if (channel === 'email') {
+      const cleanEmail = String(guestData.email || '').trim();
+      if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+        setOtpError('Please enter a valid email address to receive your code via Email.');
+        return;
+      }
+    }
+    if (overrideMethod) {
+      setVerificationMethod(overrideMethod);
+    }
+
     setIsSendingOtp(true);
     try {
       const socket = getSocket();
@@ -231,13 +283,20 @@ export default function SubscriptionConfirmation({ plan, onConfirm, onCancel, is
         const { joinOtpRoom } = await import('@/shared/services/socket');
         joinOtpRoom(normalizePhone(guestData.phone));
       } catch (_) { }
-      await api.post('/verification/request-guest-otp', {
+      const res = await api.post('/verification/request-guest-otp', {
         phone: normalizePhone(guestData.phone),
-        method: verificationMethod,
-        socketId: socket?.id || null
+        email: guestData.email?.trim() || undefined,
+        method: channel,
+        socketId: socket?.id || null,
+        forceResend: forceResend === true
       });
-      setOtpSent(true);
-      setOtpCode('');
+      if (res.data?.alreadyVerified) {
+        setIsGuestPhoneVerified(true);
+        setOtpSent(false);
+      } else {
+        setOtpSent(true);
+        setOtpCode('');
+      }
     } catch (err) {
       setOtpError(err.response?.data?.message || 'Failed to send verification code. Try again.');
     } finally {
@@ -763,51 +822,75 @@ export default function SubscriptionConfirmation({ plan, onConfirm, onCancel, is
                           <div className="w-2 h-2 rounded-full bg-orange-500 animate-ping flex-shrink-0"></div>
                           <span className="text-xs font-black text-orange-800 uppercase tracking-wider">Phone Verification Required</span>
                           {otpSent && (
-                            <button type="button" onClick={handleSendOtp} disabled={isSendingOtp} className="ml-auto text-xs text-blue-600 font-bold hover:underline">
+                            <button type="button" onClick={() => handleSendOtp(true)} disabled={isSendingOtp} className="ml-auto text-xs text-blue-600 font-bold hover:underline">
                               Resend Code
                             </button>
                           )}
                         </div>
                         <p className="text-xs text-gray-600 leading-relaxed">
-                          We'll send a 6-digit code to <strong>{guestData.phone}</strong> to confirm your identity.
+                          {verificationMethod === 'email'
+                            ? <>We'll send a 6-digit code to your email to confirm <strong>{guestData.phone}</strong>.</>
+                            : <>We'll send a 6-digit code to <strong>{guestData.phone}</strong> to confirm your identity.</>
+                          }
                         </p>
 
                         {!otpSent ? (
                           <>
-                            <div className="flex gap-2 p-1 bg-white rounded-lg border border-gray-200">
-                              {['sms', 'whatsapp'].map(m => (
+                            <div className="flex gap-1.5 p-1 bg-white rounded-lg border border-gray-200">
+                              {['sms', 'whatsapp', 'email'].map(m => (
                                 <button
                                   key={m}
                                   type="button"
                                   onClick={() => setVerificationMethod(m)}
-                                  className={`flex-1 py-1.5 px-3 rounded-md text-xs font-bold uppercase transition-all ${verificationMethod === m
-                                    ? m === 'whatsapp' ? 'bg-green-600 text-white shadow' : 'bg-blue-600 text-white shadow'
+                                  className={`flex-1 py-1.5 px-2 rounded-md text-xs font-bold uppercase transition-all ${verificationMethod === m
+                                    ? m === 'whatsapp'
+                                      ? 'bg-green-600 text-white shadow'
+                                      : m === 'email'
+                                        ? 'bg-indigo-600 text-white shadow'
+                                        : 'bg-blue-600 text-white shadow'
                                     : 'text-gray-500 hover:bg-gray-100'
                                     }`}
                                 >
-                                  {m === 'sms' ? '📲 SMS' : '💬 WhatsApp'}
+                                  {m === 'sms' ? '📲 SMS' : m === 'whatsapp' ? '💬 WhatsApp' : '📧 Email'}
                                 </button>
                               ))}
                             </div>
+                            {verificationMethod === 'email' && (
+                              <input
+                                type="email"
+                                value={guestData.email}
+                                onChange={(e) => handleGuestDataChange('email', e.target.value)}
+                                placeholder="Enter email address for verification code"
+                                className="w-full px-3 py-2 border border-indigo-200 rounded-lg bg-white text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                              />
+                            )}
                             <button
                               type="button"
-                              onClick={handleSendOtp}
-                              disabled={isSendingOtp}
-                              className={`w-full py-2.5 text-white rounded-lg font-bold text-sm transition-all disabled:opacity-50 flex items-center justify-center gap-2 ${verificationMethod === 'whatsapp' ? 'bg-green-600 hover:bg-green-700' : 'bg-orange-600 hover:bg-orange-700'
+                              onClick={() => handleSendOtp(false)}
+                              disabled={isSendingOtp || (verificationMethod === 'email' && !guestData.email)}
+                              className={`w-full py-2.5 text-white rounded-lg font-bold text-sm transition-all disabled:opacity-50 flex items-center justify-center gap-2 ${verificationMethod === 'whatsapp'
+                                ? 'bg-green-600 hover:bg-green-700'
+                                : verificationMethod === 'email'
+                                  ? 'bg-indigo-600 hover:bg-indigo-700'
+                                  : 'bg-orange-600 hover:bg-orange-700'
                                 }`}
                             >
                               {isSendingOtp && <LoadingSpinner size="sm" />}
-                              {isSendingOtp ? 'Sending…' : `Send Code via ${verificationMethod === 'whatsapp' ? 'WhatsApp' : 'SMS'}`}
+                              {isSendingOtp ? 'Sending…' : `Send Code via ${verificationMethod === 'whatsapp' ? 'WhatsApp' : verificationMethod === 'email' ? 'Email' : 'SMS'}`}
                             </button>
                           </>
                         ) : (
                           <div className="space-y-3">
                             <p className="text-xs text-blue-800 bg-blue-50 border border-blue-100 rounded p-2">
-                              Enter the 6-digit code sent to <strong>{guestData.phone}</strong>
+                              {verificationMethod === 'email'
+                                ? <>Enter the 6-digit code sent to <strong>{guestData.email}</strong></>
+                                : <>Enter the 6-digit code sent to <strong>{guestData.phone}</strong></>
+                              }
                             </p>
                             <div className="flex gap-2">
                               <input
                                 type="text"
+                                inputMode="numeric"
                                 value={otpCode}
                                 onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, ''))}
                                 placeholder="000000"
@@ -823,6 +906,34 @@ export default function SubscriptionConfirmation({ plan, onConfirm, onCancel, is
                               >
                                 {isVerifyingOtp ? <LoadingSpinner size="sm" /> : 'Confirm'}
                               </button>
+                            </div>
+                            <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px]">
+                              <span className="text-gray-500">Didn&apos;t receive it? Try:</span>
+                              <div className="flex items-center gap-2.5">
+                                {verificationMethod !== 'whatsapp' && (
+                                  <button type="button" disabled={isSendingOtp} onClick={() => handleSendOtp(true, 'whatsapp')} className="font-bold text-green-600 hover:underline">WhatsApp</button>
+                                )}
+                                {verificationMethod !== 'sms' && (
+                                  <button type="button" disabled={isSendingOtp} onClick={() => handleSendOtp(true, 'sms')} className="font-bold text-blue-600 hover:underline">SMS</button>
+                                )}
+                                {verificationMethod !== 'email' && (
+                                  <button
+                                    type="button"
+                                    disabled={isSendingOtp}
+                                    onClick={() => {
+                                      if (!guestData.email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(guestData.email.trim())) {
+                                        setVerificationMethod('email');
+                                        setOtpSent(false);
+                                      } else {
+                                        handleSendOtp(true, 'email');
+                                      }
+                                    }}
+                                    className="font-bold text-indigo-600 hover:underline"
+                                  >
+                                    Email
+                                  </button>
+                                )}
+                              </div>
                             </div>
                           </div>
                         )}

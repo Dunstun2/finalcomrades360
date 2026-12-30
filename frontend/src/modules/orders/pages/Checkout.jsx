@@ -96,7 +96,28 @@ const calculateGroupedDeliveryFee = (items = [], routeFees = null) => {
   return baseTotal;
 };
 
+const CHECKOUT_DRAFT_STORAGE_KEY = 'comrades360_checkout_guest_draft_v1';
+const OTP_DRAFT_TTL_MS = 15 * 60 * 1000;
+
+const readCheckoutDraft = () => {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(CHECKOUT_DRAFT_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return null;
+    if (parsed.savedAt && Date.now() - parsed.savedAt > OTP_DRAFT_TTL_MS) {
+      localStorage.removeItem(CHECKOUT_DRAFT_STORAGE_KEY);
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+};
+
 function Checkout() {
+  const initialCheckoutDraft = useMemo(() => readCheckoutDraft(), []);
   const { cart, loading: cartLoading, removeFromCart, clearCart, processQueue, queuedItems } = useCart();
   const { user } = useAuth();
   const { showAlert, alertState, closeAlert } = useAlert();
@@ -131,27 +152,27 @@ function Checkout() {
   });
   const [loyaltyConfig, setLoyaltyConfig] = useState({ pointsAmount: 10, kesAmount: 1 }); // Default: 10 points = 1 KES
 
-  const [formData, setFormData] = useState({
-    deliveryMethod: 'home_delivery',
-    pickStation: '',
-    deliveryAddress: '',
-    paymentMethod: '',
-    paymentSubMethod: '',
-    mobileMoneyPhone: '',
-    referralCode: '',
+  const [formData, setFormData] = useState(() => ({
+    deliveryMethod: initialCheckoutDraft?.formData?.deliveryMethod || 'home_delivery',
+    pickStation: initialCheckoutDraft?.formData?.pickStation || '',
+    deliveryAddress: initialCheckoutDraft?.formData?.deliveryAddress || '',
+    paymentMethod: initialCheckoutDraft?.formData?.paymentMethod || '',
+    paymentSubMethod: initialCheckoutDraft?.formData?.paymentSubMethod || '',
+    mobileMoneyPhone: initialCheckoutDraft?.formData?.mobileMoneyPhone || '',
+    referralCode: initialCheckoutDraft?.formData?.referralCode || '',
     isEditingAddress: false,
     editedCounty: '',
     editedTown: '',
     editedEstate: '',
     editedHouseNumber: '',
-    customerName: '',
-    customerPhone: '',
-    customerEmail: '',
-    customerAddress: '',
-    specialInstructions: '',
-    paymentProofUrl: '',
-    deliveryTimePreference: ''
-  });
+    customerName: initialCheckoutDraft?.formData?.customerName || '',
+    customerPhone: initialCheckoutDraft?.formData?.customerPhone || '',
+    customerEmail: initialCheckoutDraft?.formData?.customerEmail || '',
+    customerAddress: initialCheckoutDraft?.formData?.customerAddress || '',
+    specialInstructions: initialCheckoutDraft?.formData?.specialInstructions || '',
+    paymentProofUrl: initialCheckoutDraft?.formData?.paymentProofUrl || '',
+    deliveryTimePreference: initialCheckoutDraft?.formData?.deliveryTimePreference || ''
+  }));
 
   // Process queued items on successful order placement
   useEffect(() => {
@@ -198,15 +219,15 @@ function Checkout() {
   const [applyingVoucher, setApplyingVoucher] = useState(Boolean(initialPendingVoucher && !initialVerifiedVoucher));
   const [voucherError, setVoucherError] = useState('');
   const [userVouchers, setUserVouchers] = useState([]);
-  const [voucherOtpSent, setVoucherOtpSent] = useState(false);
+  const [voucherOtpSent, setVoucherOtpSent] = useState(() => Boolean(initialCheckoutDraft?.voucherOtpSent && !initialVerifiedVoucher));
   const [voucherOtpCode, setVoucherOtpCode] = useState('');
   const [isVerifyingVoucherOtp, setIsVerifyingVoucherOtp] = useState(false);
-  const [voucherMaskedPhone, setVoucherMaskedPhone] = useState('');
-  const [voucherOtpMethod, setVoucherOtpMethod] = useState('whatsapp');
+  const [voucherMaskedPhone, setVoucherMaskedPhone] = useState(() => initialCheckoutDraft?.voucherMaskedPhone || '');
+  const [voucherOtpMethod, setVoucherOtpMethod] = useState(() => initialCheckoutDraft?.voucherOtpMethod || 'whatsapp');
   const [voucherCooldown, setVoucherCooldown] = useState(0);
   const [voucherOtpError, setVoucherOtpError] = useState('');
-  const [pendingVoucherCode, setPendingVoucherCode] = useState(initialVerifiedVoucher?.code || initialPendingVoucher);
-  const autoTriggeredVoucherRef = useRef(false);
+  const [pendingVoucherCode, setPendingVoucherCode] = useState(initialVerifiedVoucher?.code || initialPendingVoucher || initialCheckoutDraft?.pendingVoucherCode || '');
+  const autoTriggeredVoucherRef = useRef(Boolean(initialCheckoutDraft?.voucherOtpSent));
 
   // Check if user came from voucher redemption link
   const [isVoucherRedemptionFlow, setIsVoucherRedemptionFlow] = useState(Boolean(initialPendingVoucher || initialVerifiedVoucher));
@@ -644,14 +665,99 @@ function Checkout() {
   const [selectedStation, setSelectedStation] = useState(null);
   const [isReferralLocked, setIsReferralLocked] = useState(!!localStorage.getItem('referrerCode'));
 
-  // Guest Verification States (satisfied automatically if a verified voucher is already restored)
-  const [otpSent, setOtpSent] = useState(false);
+  // Guest Verification States (restored across mobile app-switch/tab-discard so OTP screen does not reset)
+  const [otpSent, setOtpSent] = useState(() => Boolean(initialCheckoutDraft?.otpSent && !initialCheckoutDraft?.isGuestVerified && !initialVerifiedVoucher));
   const [isVerifyingOtp, setIsVerifyingOtp] = useState(false);
-  const [isGuestVerified, setIsGuestVerified] = useState(Boolean(initialVerifiedVoucher));
+  const [isGuestVerified, setIsGuestVerified] = useState(() => Boolean(initialVerifiedVoucher || initialCheckoutDraft?.isGuestVerified));
   const [otpCode, setOtpCode] = useState('');
   const [otpError, setOtpError] = useState('');
   const [isSendingOtp, setIsSendingOtp] = useState(false);
-  const [verificationMethod, setVerificationMethod] = useState('whatsapp'); // 'sms' or 'whatsapp'
+  const [verificationMethod, setVerificationMethod] = useState(() => initialCheckoutDraft?.verificationMethod || 'whatsapp'); // 'sms' or 'whatsapp'
+  const prevGuestPhoneRef = useRef(initialCheckoutDraft?.otpPhone || initialCheckoutDraft?.formData?.customerPhone || '');
+
+  // Persist guest contact form + OTP verification step in localStorage across mobile app switches (e.g. checking WhatsApp/SMS)
+  useEffect(() => {
+    try {
+      const payload = {
+        savedAt: Date.now(),
+        otpSent,
+        otpPhone: formData.customerPhone || '',
+        verificationMethod,
+        isGuestVerified,
+        voucherOtpSent,
+        voucherMaskedPhone,
+        voucherOtpMethod,
+        pendingVoucherCode,
+        formData: {
+          deliveryMethod: formData.deliveryMethod,
+          pickStation: formData.pickStation,
+          deliveryAddress: formData.deliveryAddress,
+          paymentMethod: formData.paymentMethod,
+          paymentSubMethod: formData.paymentSubMethod,
+          mobileMoneyPhone: formData.mobileMoneyPhone,
+          referralCode: formData.referralCode,
+          customerName: formData.customerName,
+          customerPhone: formData.customerPhone,
+          customerEmail: formData.customerEmail,
+          customerAddress: formData.customerAddress,
+          specialInstructions: formData.specialInstructions,
+          paymentProofUrl: formData.paymentProofUrl,
+          deliveryTimePreference: formData.deliveryTimePreference,
+        }
+      };
+      localStorage.setItem(CHECKOUT_DRAFT_STORAGE_KEY, JSON.stringify(payload));
+    } catch (_) { }
+  }, [
+    otpSent,
+    verificationMethod,
+    isGuestVerified,
+    voucherOtpSent,
+    voucherMaskedPhone,
+    voucherOtpMethod,
+    pendingVoucherCode,
+    formData.deliveryMethod,
+    formData.pickStation,
+    formData.deliveryAddress,
+    formData.paymentMethod,
+    formData.paymentSubMethod,
+    formData.mobileMoneyPhone,
+    formData.referralCode,
+    formData.customerName,
+    formData.customerPhone,
+    formData.customerEmail,
+    formData.customerAddress,
+    formData.specialInstructions,
+    formData.paymentProofUrl,
+    formData.deliveryTimePreference,
+  ]);
+
+  // Reset guest OTP state ONLY when user edits the phone number to a different valid value
+  useEffect(() => {
+    const cleanPhone = String(formData.customerPhone || '').trim();
+    const prevPhone = String(prevGuestPhoneRef.current || '').trim();
+    if (prevPhone && cleanPhone !== prevPhone) {
+      setOtpSent(false);
+      setIsGuestVerified(false);
+      setOtpCode('');
+      setOtpError('');
+    }
+    prevGuestPhoneRef.current = cleanPhone;
+  }, [formData.customerPhone]);
+
+  // On initial mount/return for guest phone, check backend whether OTP is already active or already verified
+  useEffect(() => {
+    if (user || !formData.customerPhone || !validateKenyanPhone(formData.customerPhone)) return;
+    let active = true;
+    api.get(`/verification/check-phone?phone=${encodeURIComponent(formData.customerPhone)}`)
+      .then((res) => {
+        if (!active || !res.data?.success) return;
+        if (res.data.hasActiveOtp && !isGuestVerified) {
+          setOtpSent(true);
+        }
+      })
+      .catch(() => { });
+    return () => { active = false; };
+  }, []);
 
   // Fetch pick stations from API
   useEffect(() => {
@@ -1108,16 +1214,34 @@ function Checkout() {
       customerEmail: '',
       customerAddress: ''
     }));
+    setOtpSent(false);
+    setIsGuestVerified(false);
+    setOtpCode('');
+    setOtpError('');
     setIsLookupUsed(false);
     setSearchedCustomer(null);
+    try { localStorage.removeItem(CHECKOUT_DRAFT_STORAGE_KEY); } catch (_) { }
     const lookupInput = document.getElementById('customer-lookup-input');
     if (lookupInput) lookupInput.value = '';
   };
 
-  const handleRequestGuestOtp = async () => {
+  const handleRequestGuestOtp = async (forceResend = false, overrideMethod = null) => {
+    const channel = overrideMethod || verificationMethod;
     if (!formData.customerPhone || !validateKenyanPhone(formData.customerPhone)) {
       showAlert(`Invalid Phone Number: ${PHONE_VALIDATION_ERROR}`, 'warning');
       return;
+    }
+
+    if (channel === 'email') {
+      const cleanEmail = String(formData.customerEmail || '').trim();
+      if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+        showAlert('Please enter a valid Email address to receive your verification code via Email.', 'warning');
+        return;
+      }
+    }
+
+    if (overrideMethod) {
+      setVerificationMethod(overrideMethod);
     }
 
     setIsSendingOtp(true);
@@ -1125,11 +1249,18 @@ function Checkout() {
     try {
       const res = await api.post('/verification/request-guest-otp', {
         phone: formData.customerPhone,
-        method: verificationMethod,
-        socketId: getSocket()?.id
+        email: formData.customerEmail?.trim() || undefined,
+        method: channel,
+        socketId: getSocket()?.id,
+        forceResend: forceResend === true
       });
       if (res.data.success) {
-        setOtpSent(true);
+        if (res.data.alreadyVerified) {
+          setIsGuestVerified(true);
+          setOtpSent(false);
+        } else {
+          setOtpSent(true);
+        }
       }
     } catch (err) {
       setOtpError(err.response?.data?.message || 'Failed to send OTP');
@@ -1567,12 +1698,13 @@ function Checkout() {
           setPaymentId(null);
           setPollingPayment(false);
 
-          // Clear persisted voucher flow state now that the order succeeded
+          // Clear persisted voucher & guest checkout draft state now that the order succeeded
           sessionStorage.removeItem('verifiedAppliedVoucher');
           sessionStorage.removeItem('autoApplyVoucher');
           sessionStorage.removeItem('pendingVoucherCode');
           sessionStorage.removeItem('preferredPaymentMethod');
           sessionStorage.removeItem('voucherInfo');
+          try { localStorage.removeItem(CHECKOUT_DRAFT_STORAGE_KEY); } catch (_) { }
 
           const postOrderTasks = [
             clearCart(cartScope).catch(err => console.warn('⚠️ Background clearCart failed:', err.message))
@@ -2361,7 +2493,7 @@ function Checkout() {
                                         {otpSent && (
                                           <button
                                             type="button"
-                                            onClick={handleRequestGuestOtp}
+                                            onClick={() => handleRequestGuestOtp(true)}
                                             disabled={isSendingOtp}
                                             className="text-[10px] text-blue-600 font-bold hover:underline"
                                           >
@@ -2376,11 +2508,11 @@ function Checkout() {
 
                                       {!otpSent ? (
                                         <div className="space-y-3">
-                                          <div className="flex gap-2 p-1 bg-gray-100 rounded-lg">
+                                          <div className="flex gap-1.5 p-1 bg-gray-100 rounded-lg">
                                             <button
                                               type="button"
                                               onClick={() => setVerificationMethod('sms')}
-                                              className={`flex-1 py-1.5 px-3 rounded-md text-[10px] font-bold uppercase transition-all ${verificationMethod === 'sms' ? 'bg-white text-blue-600 shadow-sm' : 'text-gray-500 hover:bg-gray-200'
+                                              className={`flex-1 py-1.5 px-2 rounded-md text-[10px] font-bold uppercase transition-all ${verificationMethod === 'sms' ? 'bg-white text-blue-600 shadow-sm' : 'text-gray-500 hover:bg-gray-200'
                                                 }`}
                                             >
                                               SMS
@@ -2388,18 +2520,42 @@ function Checkout() {
                                             <button
                                               type="button"
                                               onClick={() => setVerificationMethod('whatsapp')}
-                                              className={`flex-1 py-1.5 px-3 rounded-md text-[10px] font-bold uppercase transition-all ${verificationMethod === 'whatsapp' ? 'bg-white text-green-600 shadow-sm' : 'text-gray-500 hover:bg-gray-200'
+                                              className={`flex-1 py-1.5 px-2 rounded-md text-[10px] font-bold uppercase transition-all ${verificationMethod === 'whatsapp' ? 'bg-white text-green-600 shadow-sm' : 'text-gray-500 hover:bg-gray-200'
                                                 }`}
                                             >
                                               WhatsApp
                                             </button>
+                                            <button
+                                              type="button"
+                                              onClick={() => setVerificationMethod('email')}
+                                              className={`flex-1 py-1.5 px-2 rounded-md text-[10px] font-bold uppercase transition-all ${verificationMethod === 'email' ? 'bg-white text-indigo-600 shadow-sm' : 'text-gray-500 hover:bg-gray-200'
+                                                }`}
+                                            >
+                                              Email
+                                            </button>
                                           </div>
+                                          {verificationMethod === 'email' && (
+                                            <div>
+                                              <input
+                                                type="email"
+                                                name="customerEmail"
+                                                value={formData.customerEmail}
+                                                onChange={handleInputChange}
+                                                placeholder="Enter email address for verification code"
+                                                className="w-full border border-indigo-200 rounded-md px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500 bg-indigo-50/40"
+                                              />
+                                            </div>
+                                          )}
                                           <button
                                             type="button"
                                             id="request-otp-btn"
-                                            onClick={handleRequestGuestOtp}
-                                            disabled={isSendingOtp || !formData.customerPhone}
-                                            className={`w-full py-3 text-white rounded-md font-black text-xs shadow-md disabled:opacity-50 transition-all flex items-center justify-center gap-2 uppercase tracking-widest ${verificationMethod === 'whatsapp' ? 'bg-green-600 hover:bg-green-700 hover:shadow-green-200' : 'bg-orange-600 hover:bg-orange-700 hover:shadow-orange-200'
+                                            onClick={() => handleRequestGuestOtp(false)}
+                                            disabled={isSendingOtp || !formData.customerPhone || (verificationMethod === 'email' && !formData.customerEmail)}
+                                            className={`w-full py-3 text-white rounded-md font-black text-xs shadow-md disabled:opacity-50 transition-all flex items-center justify-center gap-2 uppercase tracking-widest ${verificationMethod === 'whatsapp'
+                                              ? 'bg-green-600 hover:bg-green-700 hover:shadow-green-200'
+                                              : verificationMethod === 'email'
+                                                ? 'bg-indigo-600 hover:bg-indigo-700 hover:shadow-indigo-200'
+                                                : 'bg-orange-600 hover:bg-orange-700 hover:shadow-orange-200'
                                               }`}
                                           >
                                             {isSendingOtp ? <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" /> : null}
@@ -2409,13 +2565,19 @@ function Checkout() {
                                       ) : (
                                         <div className="space-y-3">
                                           <div className="bg-blue-50 p-3 rounded text-[11px] text-blue-800 leading-relaxed border border-blue-100">
-                                            We've sent a 6-digit code to <strong>{formData.customerPhone}</strong>. Please enter it below.
+                                            {verificationMethod === 'email' ? (
+                                              <>We've sent a 6-digit code to <strong>{formData.customerEmail}</strong> to verify <strong>{formData.customerPhone}</strong>. Please enter it below.</>
+                                            ) : (
+                                              <>We've sent a 6-digit code to <strong>{formData.customerPhone}</strong> via <strong>{verificationMethod.toUpperCase()}</strong>. Please enter it below.</>
+                                            )}
                                           </div>
                                           <div className="flex gap-2">
                                             <input
                                               type="text"
+                                              inputMode="numeric"
+                                              autoComplete="one-time-code"
                                               value={otpCode}
-                                              onChange={(e) => setOtpCode(e.target.value)}
+                                              onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, ''))}
                                               placeholder="000000"
                                               maxLength={6}
                                               className="flex-1 border-2 border-orange-200 rounded-md px-3 py-2 text-center font-black text-lg tracking-[0.5em] focus:border-orange-500 focus:ring-0 transition-colors placeholder:tracking-normal placeholder:font-normal placeholder:text-gray-300"
@@ -2428,6 +2590,38 @@ function Checkout() {
                                             >
                                               {isVerifyingOtp ? <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" /> : 'Confirm'}
                                             </button>
+                                          </div>
+                                          <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-gray-100 text-[10px]">
+                                            <span className="text-gray-500 font-medium">Didn&apos;t receive it? Try another channel:</span>
+                                            <div className="flex items-center gap-2">
+                                              {verificationMethod !== 'whatsapp' && (
+                                                <button type="button" disabled={isSendingOtp} onClick={() => handleRequestGuestOtp(true, 'whatsapp')} className="font-bold text-green-600 hover:underline">
+                                                  WhatsApp
+                                                </button>
+                                              )}
+                                              {verificationMethod !== 'sms' && (
+                                                <button type="button" disabled={isSendingOtp} onClick={() => handleRequestGuestOtp(true, 'sms')} className="font-bold text-blue-600 hover:underline">
+                                                  SMS
+                                                </button>
+                                              )}
+                                              {verificationMethod !== 'email' && (
+                                                <button
+                                                  type="button"
+                                                  disabled={isSendingOtp}
+                                                  onClick={() => {
+                                                    if (!formData.customerEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(formData.customerEmail.trim())) {
+                                                      setVerificationMethod('email');
+                                                      setOtpSent(false);
+                                                    } else {
+                                                      handleRequestGuestOtp(true, 'email');
+                                                    }
+                                                  }}
+                                                  className="font-bold text-indigo-600 hover:underline"
+                                                >
+                                                  Email
+                                                </button>
+                                              )}
+                                            </div>
                                           </div>
                                         </div>
                                       )}

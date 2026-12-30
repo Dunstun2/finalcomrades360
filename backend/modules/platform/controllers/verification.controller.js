@@ -1,9 +1,18 @@
 const { User, Otp, VerifiedContact } = require('../../../database/models.registry');
 const { sendMessage } = require('../../../utils/messageService');
-const { normalizeKenyanPhone } = require('../../../middleware/validators');
+const { sendEmail } = require('../../../utils/mailer');
+const { normalizeKenyanPhone, isValidEmail } = require('../../../middleware/validators');
 const { getDynamicMessage } = require('../../../utils/templateUtils');
 const { mirrorOtpToSocket } = require('../../../utils/otpUtils');
 const { sanitizeUserPayload } = require('../../../utils/userUtils');
+
+const isPlaceholderEmail = (email) => {
+    const lower = String(email || '').trim().toLowerCase();
+    return !lower ||
+        lower.startsWith('noemail_') ||
+        lower.includes('@placeholder.local') ||
+        lower.includes('@comrades360.placeholder');
+};
 
 /**
  * Calculate and return user verification status
@@ -142,11 +151,46 @@ const getVerificationStatus = async (req, res, next) => {
  */
 const requestPhoneVerificationOtp = async (req, res, next) => {
     try {
-        const { phone, socketId } = req.body;
+        const { phone, email, socketId, forceResend = false, method = 'sms' } = req.body;
         if (!phone) return res.status(400).json({ message: 'Phone number is required' });
 
         const normalizedPhone = normalizeKenyanPhone(phone);
         if (!normalizedPhone) return res.status(400).json({ message: 'Invalid Kenyan phone number' });
+
+        const cleanMethod = ['sms', 'whatsapp', 'email'].includes(String(method).toLowerCase())
+            ? String(method).toLowerCase()
+            : 'sms';
+
+        let targetEmail = null;
+        if (cleanMethod === 'email') {
+            const candidate = (email && String(email).trim()) || (req.user?.id ? (await User.findByPk(req.user.id, { attributes: ['email'] }))?.email : '');
+            if (!candidate || isPlaceholderEmail(candidate) || !isValidEmail(String(candidate).trim())) {
+                return res.status(400).json({ message: 'A valid email address is required to send the verification code via email.' });
+            }
+            targetEmail = String(candidate).trim();
+        }
+
+        // Reuse existing active OTP if requested within cooldown to prevent mobile app-switch duplicate sends
+        const now = new Date();
+        const existingOtp = await Otp.findOne({
+            where: { phone: normalizedPhone },
+            order: [['createdAt', 'DESC']]
+        });
+        if (!forceResend && existingOtp && existingOtp.expiresAt > now && !existingOtp.isVerified) {
+            const ageMs = now.getTime() - new Date(existingOtp.createdAt).getTime();
+            if (ageMs < 2 * 60 * 1000) {
+                if (socketId || normalizedPhone) {
+                    const { mirrorOtp } = require('../../../utils/otpUtils');
+                    mirrorOtp(normalizedPhone, existingOtp.otp, 'phoneVerification', socketId);
+                }
+                return res.json({
+                    success: true,
+                    reused: true,
+                    expiresAt: existingOtp.expiresAt,
+                    message: 'A verification code was already sent. Please enter it below.'
+                });
+            }
+        }
 
         // Generate 6-digit OTP
         const otp = Math.floor(100000 + Math.random() * 900000).toString();
@@ -158,30 +202,40 @@ const requestPhoneVerificationOtp = async (req, res, next) => {
         // Create new OTP
         await Otp.create({
             phone: normalizedPhone,
+            email: targetEmail,
             otp,
             expiresAt
         });
 
-        // Send OTP via SMS
-        console.log(`[Verification] 🚀 Sending OTP ${otp} to ${normalizedPhone}`);
         const cleanOtp = String(otp).trim();
         const message = await getDynamicMessage(
             'phoneVerification',
             `Your Comrades360 verification code is: ${cleanOtp}. Valid for 10 minutes.\n\n@comrades360.shop #${cleanOtp}`,
             { otp: cleanOtp }
         );
-        await sendMessage(
-            normalizedPhone,
-            message,
-            'sms'
-        );
-        
+
+        if (cleanMethod === 'email') {
+            console.log(`[Verification] 📧 Sending OTP ${otp} for phone ${normalizedPhone} via EMAIL to ${targetEmail}`);
+            await sendEmail(targetEmail, 'Your Comrades360 Phone Verification Code', message);
+        } else {
+            console.log(`[Verification] 🚀 Sending OTP ${otp} to ${normalizedPhone} via ${cleanMethod}`);
+            await sendMessage(normalizedPhone, message, cleanMethod);
+        }
+
         if (socketId || normalizedPhone) {
             const { mirrorOtp } = require('../../../utils/otpUtils');
             mirrorOtp(normalizedPhone, otp, 'phoneVerification', socketId);
         }
 
-        res.json({ success: true, message: 'Verification code sent successfully' });
+        res.json({
+            success: true,
+            reused: false,
+            method: cleanMethod,
+            expiresAt,
+            message: cleanMethod === 'email'
+                ? `Verification code sent to ${targetEmail}`
+                : 'Verification code sent successfully'
+        });
     } catch (error) {
         next(error);
     }
@@ -241,11 +295,54 @@ const verifyPhoneOtp = async (req, res, next) => {
  */
 const requestGuestPhoneOtp = async (req, res, next) => {
     try {
-        const { phone, method = 'sms', socketId } = req.body;
+        const { phone, email, method = 'sms', socketId, forceResend = false } = req.body;
         if (!phone) return res.status(400).json({ message: 'Phone number is required' });
 
         const normalizedPhone = normalizeKenyanPhone(phone);
         if (!normalizedPhone) return res.status(400).json({ message: 'Invalid Kenyan phone number' });
+
+        const cleanMethod = ['sms', 'whatsapp', 'email'].includes(String(method).toLowerCase())
+            ? String(method).toLowerCase()
+            : 'sms';
+
+        let targetEmail = null;
+        if (cleanMethod === 'email') {
+            const cleanCandidate = String(email || '').trim();
+            if (!cleanCandidate || isPlaceholderEmail(cleanCandidate) || !isValidEmail(cleanCandidate)) {
+                return res.status(400).json({ message: 'Please enter a valid email address to receive the verification code.' });
+            }
+            targetEmail = cleanCandidate;
+        }
+
+        const now = new Date();
+        const existingOtp = await Otp.findOne({
+            where: { phone: normalizedPhone },
+            order: [['createdAt', 'DESC']]
+        });
+
+        if (existingOtp && existingOtp.expiresAt > now) {
+            if (existingOtp.isVerified) {
+                return res.json({
+                    success: true,
+                    alreadyVerified: true,
+                    message: 'Phone number is already verified.'
+                });
+            }
+            const ageMs = now.getTime() - new Date(existingOtp.createdAt).getTime();
+            if (!forceResend && ageMs < 2 * 60 * 1000) {
+                if (socketId || normalizedPhone) {
+                    const { mirrorOtp } = require('../../../utils/otpUtils');
+                    mirrorOtp(normalizedPhone, existingOtp.otp, 'guestCheckout', socketId);
+                }
+                return res.json({
+                    success: true,
+                    reused: true,
+                    method: cleanMethod,
+                    expiresAt: existingOtp.expiresAt,
+                    message: 'A verification code was already sent. Please enter it below.'
+                });
+            }
+        }
 
         // Generate 6-digit OTP
         const otp = Math.floor(100000 + Math.random() * 900000).toString();
@@ -257,13 +354,13 @@ const requestGuestPhoneOtp = async (req, res, next) => {
         // Create new OTP
         await Otp.create({
             phone: normalizedPhone,
+            email: targetEmail,
             otp,
             expiresAt,
             isVerified: false
         });
 
-        // Send OTP via chosen method
-        console.log(`[GuestVerification] 🚀 Sending OTP ${otp} to ${normalizedPhone} via ${method}`);
+        // Send OTP via chosen method (sms, whatsapp, or email)
         const cleanOtp = String(otp).trim();
         const message = await getDynamicMessage(
             'guestCheckoutOtp',
@@ -272,7 +369,17 @@ const requestGuestPhoneOtp = async (req, res, next) => {
         );
 
         try {
-            await sendMessage(normalizedPhone, message, method);
+            if (cleanMethod === 'email') {
+                console.log(`[GuestVerification] 📧 Sending OTP ${otp} for phone ${normalizedPhone} via EMAIL to ${targetEmail}`);
+                await sendEmail(
+                    targetEmail,
+                    'Comrades360 Phone Verification Code',
+                    `Your verification code to verify phone number ${normalizedPhone} on Comrades360 is: ${cleanOtp}\n\nValid for 10 minutes.`
+                );
+            } else {
+                console.log(`[GuestVerification] 🚀 Sending OTP ${otp} to ${normalizedPhone} via ${cleanMethod}`);
+                await sendMessage(normalizedPhone, message, cleanMethod);
+            }
         } catch (sendErr) {
             const errMsg = sendErr.message || '';
             console.error(`[GuestVerification] ❌ Message dispatch failed: ${errMsg}`);
@@ -281,7 +388,7 @@ const requestGuestPhoneOtp = async (req, res, next) => {
             if (errMsg.includes('not ready') || errMsg.includes('QR code') || errMsg.includes('WhatsApp Dispatch Failed')) {
                 return res.status(503).json({
                     success: false,
-                    message: 'Messaging service is temporarily unavailable. Please try again shortly or contact support.',
+                    message: 'WhatsApp service is temporarily unavailable. Try Email or SMS instead.',
                     code: 'WHATSAPP_NOT_READY'
                 });
             }
@@ -294,7 +401,15 @@ const requestGuestPhoneOtp = async (req, res, next) => {
             mirrorOtp(normalizedPhone, otp, 'guestCheckout', socketId);
         }
 
-        res.json({ success: true, message: 'Verification code sent to your phone' });
+        res.json({
+            success: true,
+            reused: false,
+            method: cleanMethod,
+            expiresAt,
+            message: cleanMethod === 'email'
+                ? `Verification code sent to ${targetEmail}`
+                : 'Verification code sent to your phone'
+        });
     } catch (error) {
         next(error);
     }
@@ -408,10 +523,24 @@ const checkPhoneStatus = async (req, res, next) => {
         }
     }
     
+    // Check if there is an active, unexpired OTP for this phone (helpful on mobile tab reloads)
+    const activeOtp = await Otp.findOne({
+        where: { phone: normalizedPhone },
+        order: [['createdAt', 'DESC']]
+    });
+    const now = new Date();
+    const hasValidVerifiedOtp = Boolean(activeOtp && activeOtp.isVerified && activeOtp.expiresAt > now);
+    const hasActiveOtp = Boolean(activeOtp && !activeOtp.isVerified && activeOtp.expiresAt > now);
+    if (hasValidVerifiedOtp) {
+        isVerified = true;
+    }
+
     res.json({
       success: true,
       exists: !!user,
       isVerified,
+      hasActiveOtp,
+      otpExpiresAt: hasActiveOtp ? activeOtp.expiresAt : null,
       phone: normalizedPhone
     });
   } catch (error) {
