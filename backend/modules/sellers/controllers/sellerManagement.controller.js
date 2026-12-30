@@ -1,4 +1,4 @@
-const { User, Product, Order, OrderItem, Transaction, Wallet } = require('../../../database/models.registry');
+const { User, Product, FastFood, Service, ServiceImage, Order, OrderItem, Transaction, Wallet } = require('../../../database/models.registry');
 const { Op } = require('sequelize');
 const { sequelize } = require('../../../database/database');
 
@@ -624,6 +624,180 @@ exports.getSellerAnalytics = async (req, res) => {
     res.status(500).json({
       success: false,
       message: 'Failed to fetch seller analytics',
+      error: error.message
+    });
+  }
+};
+
+/**
+ * GET /api/admin/sellers/:sellerId/history
+ * Unified Seller Inventory & Earnings endpoint (products, fastFood, services, earnings, stats)
+ */
+exports.getSellerInventoryHistory = async (req, res) => {
+  try {
+    const sellerIdNum = parseInt(req.params.sellerId, 10);
+    if (!sellerIdNum || Number.isNaN(sellerIdNum)) {
+      return res.status(400).json({ success: false, message: 'Invalid seller ID.' });
+    }
+
+    const seller = await User.findByPk(sellerIdNum, {
+      attributes: ['id', 'name', 'email', 'sellsProducts', 'sellsFastFood', 'offersServices', 'businessName', 'businessNames'],
+      include: [
+        {
+          model: Wallet,
+          as: 'wallet',
+          attributes: ['balance', 'pendingBalance', 'successBalance']
+        }
+      ]
+    });
+
+    if (!seller) {
+      return res.status(404).json({ success: false, message: 'Seller not found.' });
+    }
+
+    const parseJsonArray = (val) => {
+      if (Array.isArray(val)) return val;
+      if (typeof val === 'string') {
+        try {
+          const p = JSON.parse(val);
+          return Array.isArray(p) ? p : [];
+        } catch (_) {
+          return [];
+        }
+      }
+      return [];
+    };
+
+    const [productRows, fastFoodRows, serviceRows] = await Promise.all([
+      Product.findAll({
+        where: { sellerId: sellerIdNum, deletedAt: null },
+        order: [['createdAt', 'DESC']],
+        limit: 200
+      }),
+      FastFood.findAll({
+        where: { vendor: sellerIdNum, deletedAt: null },
+        order: [['createdAt', 'DESC']],
+        limit: 200
+      }),
+      Service.findAll({
+        where: { userId: sellerIdNum },
+        include: [{ model: ServiceImage, as: 'images', attributes: ['id', 'imageUrl'] }],
+        order: [['createdAt', 'DESC']],
+        limit: 200
+      })
+    ]);
+
+    const products = productRows.map((p) => {
+      const plain = p.get ? p.get({ plain: true }) : p;
+      const gallery = parseJsonArray(plain.galleryImages);
+      const images = [plain.coverImage, ...gallery, ...parseJsonArray(plain.images)].filter(Boolean);
+      return { ...plain, images };
+    });
+
+    const fastFood = fastFoodRows.map((f) => {
+      const plain = f.get ? f.get({ plain: true }) : f;
+      const gallery = parseJsonArray(plain.galleryImages);
+      const images = [plain.mainImage, ...gallery].filter(Boolean);
+      return { ...plain, images };
+    });
+
+    const services = serviceRows.map((s) => {
+      const plain = s.get ? s.get({ plain: true }) : s;
+      const imgs = Array.isArray(plain.images)
+        ? plain.images.map((im) => im?.imageUrl || im).filter(Boolean)
+        : [];
+      return {
+        ...plain,
+        name: plain.title || plain.name,
+        images: imgs,
+        price: plain.discountPrice ?? plain.displayPrice ?? plain.basePrice ?? 0,
+        duration: plain.deliveryTime || plain.duration || null
+      };
+    });
+
+    const productIds = products.map((p) => p.id);
+    const fastFoodIds = fastFood.map((f) => f.id);
+    const serviceIds = services.map((s) => s.id);
+
+    const ownershipClauses = [{ sellerId: sellerIdNum }];
+    if (productIds.length > 0) ownershipClauses.push({ productId: { [Op.in]: productIds } });
+    if (fastFoodIds.length > 0) ownershipClauses.push({ fastFoodId: { [Op.in]: fastFoodIds } });
+    if (serviceIds.length > 0) ownershipClauses.push({ serviceId: { [Op.in]: serviceIds } });
+
+    const orderItems = await OrderItem.findAll({
+      where: { [Op.or]: ownershipClauses },
+      include: [
+        {
+          model: Order,
+          attributes: ['id', 'status', 'createdAt']
+        }
+      ]
+    });
+
+    const cancelledStatuses = new Set(['cancelled', 'rejected', 'refunded', 'failed']);
+    const completedStatuses = new Set(['delivered', 'completed']);
+
+    const orderIdsAll = new Set();
+    const orderIdsCompleted = new Set();
+    const orderIdsByCategory = {
+      products: new Set(),
+      fastfood: new Set(),
+      services: new Set()
+    };
+    const earnings = { products: 0, fastfood: 0, services: 0 };
+
+    for (const item of orderItems) {
+      const ord = item.Order;
+      const status = String(ord?.status || '').toLowerCase();
+      if (!ord || cancelledStatuses.has(status)) continue;
+
+      const qty = Math.max(0, Number(item.quantity || 0) - Number(item.returnedQuantity || 0));
+      if (qty <= 0) continue;
+
+      const unitAmount = Number(item.basePrice) > 0 ? Number(item.basePrice) : Number(item.price || 0);
+      const lineAmount = unitAmount * qty;
+
+      const rawType = String(item.itemType || (item.fastFoodId ? 'fastfood' : item.serviceId ? 'service' : 'product')).toLowerCase();
+      const catKey = rawType === 'fastfood' ? 'fastfood' : rawType === 'service' ? 'services' : 'products';
+
+      orderIdsAll.add(ord.id);
+      orderIdsByCategory[catKey].add(ord.id);
+
+      if (completedStatuses.has(status)) {
+        orderIdsCompleted.add(ord.id);
+        earnings[catKey] += lineAmount;
+      }
+    }
+
+    const totalOrders = orderIdsAll.size;
+    const totalEarned = earnings.products + earnings.fastfood + earnings.services;
+    const completedCount = orderIdsCompleted.size;
+
+    const stats = {
+      totalOrders,
+      completedOrders: completedCount,
+      productsOrders: orderIdsByCategory.products.size,
+      fastfoodOrders: orderIdsByCategory.fastfood.size,
+      servicesOrders: orderIdsByCategory.services.size,
+      avgOrderValue: completedCount > 0 ? Math.round(totalEarned / completedCount) : 0,
+      completionRate: totalOrders > 0 ? (completedCount / totalOrders) * 100 : 0,
+      totalItems: products.length + fastFood.length + services.length
+    };
+
+    res.json({
+      success: true,
+      products,
+      fastFood,
+      services,
+      earnings,
+      stats,
+      wallet: seller.wallet || null
+    });
+  } catch (error) {
+    console.error('Error fetching seller inventory history:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Failed to fetch seller inventory history',
       error: error.message
     });
   }

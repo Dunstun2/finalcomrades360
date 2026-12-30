@@ -1,13 +1,14 @@
 import React, { useState, useEffect } from 'react';
-import { FaTimes, FaBox, FaUtensils, FaTools, FaChartLine, FaEye, FaEdit, FaTrash } from 'react-icons/fa';
+import { FaTimes, FaArrowLeft, FaBox, FaUtensils, FaTools, FaChartLine } from 'react-icons/fa';
 import { toast } from 'react-toastify';
 import { adminApi } from '@/shared/services/api';
+import { resolveImageUrl } from '@/utils/imageUtils';
 
 /**
  * SellerInventoryModal - Comprehensive view of seller's offerings and earnings
  * Shows: Products, Fast Food, Services, and Earnings breakdown
  */
-export default function SellerInventoryModal({ isOpen, onClose, seller }) {
+export default function SellerInventoryModal({ isOpen, onClose, onBack, seller }) {
     const [activeTab, setActiveTab] = useState('overview');
     const [loading, setLoading] = useState(false);
     const [data, setData] = useState({
@@ -16,66 +17,48 @@ export default function SellerInventoryModal({ isOpen, onClose, seller }) {
         services: [],
         earnings: {},
         stats: {},
+        wallet: null,
     });
 
     useEffect(() => {
-        if (isOpen && seller) {
+        if (isOpen && seller?.id) {
             loadData();
         }
-    }, [isOpen, seller]);
-
-    useEffect(() => {
-        // Auto-select first available tab based on what seller offers
-        if (isOpen && seller) {
-            if (seller.sellsProducts) {
-                setActiveTab('products');
-            } else if (seller.sellsFastFood) {
-                setActiveTab('fastfood');
-            } else if (seller.offersServices) {
-                setActiveTab('services');
-            } else {
-                setActiveTab('overview');
-            }
-        }
-    }, [isOpen, seller]);
+    }, [isOpen, seller?.id]);
 
     const loadData = async () => {
         try {
             setLoading(true);
+            const res = await adminApi.getSellerInventoryHistory(seller.id);
+            const payload = res.data || {};
+            const products = payload.products || [];
+            const fastFood = payload.fastFood || [];
+            const services = payload.services || [];
+            const earnings = payload.earnings || {};
+            const stats = payload.stats || {};
+            const wallet = payload.wallet || seller.wallet || null;
 
-            // Fetch products if seller sells products
-            if (seller.sellsProducts) {
-                const productsRes = await adminApi.get(`/admin/products?sellerId=${seller.id}&limit=100`);
-                data.products = productsRes.data.products || [];
+            setData({ products, fastFood, services, earnings, stats, wallet });
+
+            if (products.length > 0 || seller.sellsProducts) {
+                setActiveTab('products');
+            } else if (fastFood.length > 0 || seller.sellsFastFood) {
+                setActiveTab('fastfood');
+            } else if (services.length > 0 || seller.offersServices) {
+                setActiveTab('services');
+            } else {
+                setActiveTab('overview');
             }
-
-            // Fetch fast food items if seller sells fast food
-            if (seller.sellsFastFood) {
-                const fastFoodRes = await adminApi.get(`/admin/fastfood?sellerId=${seller.id}&limit=100`);
-                data.fastFood = fastFoodRes.data.meals || [];
-            }
-
-            // Fetch services if seller offers services
-            if (seller.offersServices) {
-                const servicesRes = await adminApi.get(`/admin/services?sellerId=${seller.id}&limit=100`);
-                data.services = servicesRes.data.services || [];
-            }
-
-            // Fetch earnings breakdown
-            const earningsRes = await adminApi.get(`/admin/sellers/${seller.id}/earnings`);
-            data.earnings = earningsRes.data.earnings || {};
-            data.stats = earningsRes.data.stats || {};
-
-            setData({ ...data });
         } catch (error) {
             console.error('Error loading seller data:', error);
-            // Don't show error toast, just set empty data
+            toast.error(error.response?.data?.message || 'Failed to load seller history & inventory');
             setData({
                 products: [],
                 fastFood: [],
                 services: [],
                 earnings: {},
                 stats: {},
+                wallet: seller.wallet || null,
             });
         } finally {
             setLoading(false);
@@ -83,6 +66,11 @@ export default function SellerInventoryModal({ isOpen, onClose, seller }) {
     };
 
     if (!isOpen || !seller) return null;
+
+    const showProductsTab = Boolean(seller.sellsProducts || data.products.length > 0);
+    const showFastFoodTab = Boolean(seller.sellsFastFood || data.fastFood.length > 0);
+    const showServicesTab = Boolean(seller.offersServices || data.services.length > 0);
+    const activeWallet = data.wallet || seller.wallet || {};
 
     const getBusinessName = () => {
         return [
@@ -95,9 +83,9 @@ export default function SellerInventoryModal({ isOpen, onClose, seller }) {
 
     const tabs = [
         { id: 'overview', label: '📊 Overview', show: true },
-        { id: 'products', label: '📦 Products', show: seller.sellsProducts, count: data.products.length },
-        { id: 'fastfood', label: '🍔 Fast Food', show: seller.sellsFastFood, count: data.fastFood.length },
-        { id: 'services', label: '🛠️ Services', show: seller.offersServices, count: data.services.length },
+        { id: 'products', label: '📦 Products', show: showProductsTab, count: data.products.length },
+        { id: 'fastfood', label: '🍔 Fast Food', show: showFastFoodTab, count: data.fastFood.length },
+        { id: 'services', label: '🛠️ Services', show: showServicesTab, count: data.services.length },
         { id: 'earnings', label: '💰 Earnings', show: true },
     ].filter(tab => tab.show);
 
@@ -106,20 +94,32 @@ export default function SellerInventoryModal({ isOpen, onClose, seller }) {
             <div className="bg-white rounded-2xl shadow-2xl w-full max-w-6xl max-h-[90vh] overflow-y-auto transform transition-all">
                 {/* Header */}
                 <div className="sticky top-0 bg-gradient-to-r from-blue-600 to-purple-600 text-white p-6 rounded-t-2xl z-10">
-                    <div className="flex items-center justify-between">
-                        <div className="flex items-center gap-4">
-                            <div className="w-14 h-14 rounded-full bg-white/20 backdrop-blur-sm flex items-center justify-center text-white font-black text-2xl uppercase border-2 border-white/30">
+                    <div className="flex items-center justify-between gap-3">
+                        <div className="flex items-center gap-3 sm:gap-4 min-w-0">
+                            {onBack && (
+                                <button
+                                    type="button"
+                                    onClick={onBack}
+                                    disabled={loading}
+                                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-white/15 hover:bg-white/25 text-white text-sm font-semibold transition-all shrink-0"
+                                    title="Back to Seller Actions"
+                                >
+                                    <FaArrowLeft className="w-3.5 h-3.5" />
+                                    <span>Back</span>
+                                </button>
+                            )}
+                            <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-full bg-white/20 backdrop-blur-sm flex items-center justify-center text-white font-black text-xl sm:text-2xl uppercase border-2 border-white/30 shrink-0">
                                 {seller.name?.charAt(0) || '?'}
                             </div>
-                            <div>
-                                <h2 className="text-2xl font-bold">{getBusinessName()}</h2>
-                                <p className="text-blue-100 text-sm">{seller.name} • Inventory & Earnings</p>
+                            <div className="min-w-0">
+                                <h2 className="text-xl sm:text-2xl font-bold truncate">{getBusinessName()}</h2>
+                                <p className="text-blue-100 text-sm truncate">{seller.name} • Inventory & Earnings</p>
                             </div>
                         </div>
                         <button
                             onClick={onClose}
                             disabled={loading}
-                            className="p-2 hover:bg-white/20 rounded-lg transition-all"
+                            className="p-2 hover:bg-white/20 rounded-lg transition-all shrink-0"
                         >
                             <FaTimes className="w-6 h-6" />
                         </button>
@@ -158,17 +158,27 @@ export default function SellerInventoryModal({ isOpen, onClose, seller }) {
                         </div>
                     ) : (
                         <>
-                            {activeTab === 'overview' && <OverviewTab seller={seller} data={data} />}
+                            {activeTab === 'overview' && <OverviewTab seller={seller} data={data} wallet={activeWallet} showProducts={showProductsTab} showFastFood={showFastFoodTab} showServices={showServicesTab} />}
                             {activeTab === 'products' && <ProductsTab products={data.products} seller={seller} />}
                             {activeTab === 'fastfood' && <FastFoodTab items={data.fastFood} seller={seller} />}
                             {activeTab === 'services' && <ServicesTab services={data.services} seller={seller} />}
-                            {activeTab === 'earnings' && <EarningsTab earnings={data.earnings} stats={data.stats} seller={seller} />}
+                            {activeTab === 'earnings' && <EarningsTab earnings={data.earnings} stats={data.stats} seller={seller} wallet={activeWallet} showProducts={showProductsTab} showFastFood={showFastFoodTab} showServices={showServicesTab} />}
                         </>
                     )}
                 </div>
 
                 {/* Footer */}
-                <div className="sticky bottom-0 bg-gray-50 px-6 py-4 border-t border-gray-200 rounded-b-2xl flex justify-end">
+                <div className="sticky bottom-0 bg-gray-50 px-6 py-4 border-t border-gray-200 rounded-b-2xl flex items-center justify-between gap-3">
+                    {onBack ? (
+                        <button
+                            type="button"
+                            onClick={onBack}
+                            className="inline-flex items-center gap-2 px-5 py-2.5 bg-white border border-gray-300 hover:bg-gray-100 text-gray-700 font-semibold rounded-lg transition-colors"
+                        >
+                            <FaArrowLeft className="w-3.5 h-3.5" />
+                            Back
+                        </button>
+                    ) : <span />}
                     <button
                         onClick={onClose}
                         className="px-6 py-2.5 bg-gray-200 hover:bg-gray-300 text-gray-700 font-semibold rounded-lg transition-colors"
@@ -182,12 +192,12 @@ export default function SellerInventoryModal({ isOpen, onClose, seller }) {
 }
 
 // Overview Tab
-function OverviewTab({ seller, data }) {
+function OverviewTab({ seller, data, wallet, showProducts, showFastFood, showServices }) {
     return (
         <div className="space-y-6">
             {/* Quick Stats */}
             <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-                {seller.sellsProducts && (
+                {showProducts && (
                     <StatCard
                         icon={<FaBox className="w-6 h-6" />}
                         label="Products"
@@ -195,7 +205,7 @@ function OverviewTab({ seller, data }) {
                         color="blue"
                     />
                 )}
-                {seller.sellsFastFood && (
+                {showFastFood && (
                     <StatCard
                         icon={<FaUtensils className="w-6 h-6" />}
                         label="Food Items"
@@ -203,7 +213,7 @@ function OverviewTab({ seller, data }) {
                         color="orange"
                     />
                 )}
-                {seller.offersServices && (
+                {showServices && (
                     <StatCard
                         icon={<FaTools className="w-6 h-6" />}
                         label="Services"
@@ -214,7 +224,7 @@ function OverviewTab({ seller, data }) {
                 <StatCard
                     icon={<FaChartLine className="w-6 h-6" />}
                     label="Total Sales"
-                    value={`KES ${(seller.wallet?.successBalance || 0).toLocaleString()}`}
+                    value={`KES ${(wallet?.successBalance || 0).toLocaleString()}`}
                     color="purple"
                 />
             </div>
@@ -223,7 +233,7 @@ function OverviewTab({ seller, data }) {
             <div className="card p-6">
                 <h3 className="text-lg font-bold text-gray-800 mb-4">What This Seller Offers</h3>
                 <div className="space-y-3">
-                    {seller.sellsProducts && (
+                    {showProducts && (
                         <CategoryRow
                             icon="📦"
                             label="Physical Products"
@@ -232,7 +242,7 @@ function OverviewTab({ seller, data }) {
                             status="active"
                         />
                     )}
-                    {seller.sellsFastFood && (
+                    {showFastFood && (
                         <CategoryRow
                             icon="🍔"
                             label="Fast Food & Meals"
@@ -241,7 +251,7 @@ function OverviewTab({ seller, data }) {
                             status="active"
                         />
                     )}
-                    {seller.offersServices && (
+                    {showServices && (
                         <CategoryRow
                             icon="🛠️"
                             label="Services"
@@ -249,6 +259,9 @@ function OverviewTab({ seller, data }) {
                             count={data.services.length}
                             status="active"
                         />
+                    )}
+                    {!showProducts && !showFastFood && !showServices && (
+                        <p className="text-sm text-gray-500">No active categories configured yet.</p>
                     )}
                 </div>
             </div>
@@ -356,19 +369,19 @@ function ServicesTab({ services, seller }) {
 }
 
 // Earnings Tab
-function EarningsTab({ earnings, stats, seller }) {
+function EarningsTab({ earnings, stats, seller, wallet, showProducts, showFastFood, showServices }) {
     return (
         <div className="space-y-6">
             {/* Total Earnings */}
             <div className="card p-6 bg-gradient-to-r from-green-500 to-emerald-600 text-white">
                 <div className="text-sm font-bold opacity-90 mb-2">TOTAL EARNINGS</div>
                 <div className="text-4xl font-black mb-4">
-                    KES {(seller.wallet?.successBalance || 0).toLocaleString()}
+                    KES {(wallet?.successBalance || 0).toLocaleString()}
                 </div>
                 <div className="grid grid-cols-2 gap-4 text-sm">
                     <div>
                         <div className="opacity-75">Pending</div>
-                        <div className="font-bold">KES {(seller.wallet?.pendingBalance || 0).toLocaleString()}</div>
+                        <div className="font-bold">KES {(wallet?.pendingBalance || 0).toLocaleString()}</div>
                     </div>
                     <div>
                         <div className="opacity-75">Total Orders</div>
@@ -381,7 +394,7 @@ function EarningsTab({ earnings, stats, seller }) {
             <div className="card p-6">
                 <h3 className="text-lg font-bold text-gray-800 mb-4">Earnings Breakdown</h3>
                 <div className="space-y-3">
-                    {seller.sellsProducts && (
+                    {showProducts && (
                         <EarningRow
                             icon="📦"
                             label="Products"
@@ -389,7 +402,7 @@ function EarningsTab({ earnings, stats, seller }) {
                             orders={stats.productsOrders || 0}
                         />
                     )}
-                    {seller.sellsFastFood && (
+                    {showFastFood && (
                         <EarningRow
                             icon="🍔"
                             label="Fast Food"
@@ -397,7 +410,7 @@ function EarningsTab({ earnings, stats, seller }) {
                             orders={stats.fastfoodOrders || 0}
                         />
                     )}
-                    {seller.offersServices && (
+                    {showServices && (
                         <EarningRow
                             icon="🛠️"
                             label="Services"
@@ -458,11 +471,14 @@ function CategoryRow({ icon, label, businessName, count, status }) {
 }
 
 function ProductCard({ product }) {
+    const imgSrc = resolveImageUrl(product.coverImage || product.images?.[0], null, product.updatedAt);
+    const priceVal = parseFloat(product.displayPrice ?? product.price ?? product.basePrice ?? 0);
+    const statusLabel = product.approved ? 'approved' : (product.reviewStatus || product.status || 'pending');
     return (
         <div className="card p-4 hover:shadow-md transition-shadow">
-            {product.images?.[0] && (
+            {imgSrc && (
                 <img
-                    src={product.images[0]}
+                    src={imgSrc}
                     alt={product.name}
                     className="w-full h-32 object-cover rounded-lg mb-3"
                 />
@@ -470,11 +486,16 @@ function ProductCard({ product }) {
             <h4 className="font-bold text-gray-800 mb-1 truncate">{product.name}</h4>
             <p className="text-xs text-gray-500 mb-2 line-clamp-2">{product.description}</p>
             <div className="flex items-center justify-between">
-                <span className="text-lg font-black text-green-600">KES {parseFloat(product.price || 0).toLocaleString()}</span>
-                <span className={`text-xs px-2 py-1 rounded-full font-bold ${
-                    product.status === 'active' ? 'bg-green-100 text-green-700' : 'bg-gray-100 text-gray-600'
+                <div>
+                    <span className="text-lg font-black text-green-600">KES {priceVal.toLocaleString()}</span>
+                    {product.basePrice != null && Number(product.basePrice) !== priceVal && (
+                        <div className="text-[11px] text-gray-400">Base: KES {parseFloat(product.basePrice).toLocaleString()}</div>
+                    )}
+                </div>
+                <span className={`text-xs px-2 py-1 rounded-full font-bold capitalize ${
+                    ['approved', 'active'].includes(statusLabel) ? 'bg-green-100 text-green-700' : 'bg-yellow-100 text-yellow-700'
                 }`}>
-                    {product.status}
+                    {statusLabel}
                 </span>
             </div>
             {product.stock !== undefined && (
@@ -487,57 +508,72 @@ function ProductCard({ product }) {
 }
 
 function FastFoodCard({ item }) {
+    const imgSrc = resolveImageUrl(item.mainImage || item.images?.[0], null, item.updatedAt);
+    const priceVal = parseFloat(item.discountPrice ?? item.displayPrice ?? item.basePrice ?? item.price ?? 0);
+    const statusLabel = item.approved ? 'approved' : (item.reviewStatus || item.status || 'pending');
+    const prepLabel = item.preparationType === 'ready' ? 'Ready to Eat' : item.preparationType === 'both' ? 'Ready & Made to Order' : 'Prepared on Order';
     return (
         <div className="card p-4 hover:shadow-md transition-shadow">
-            {item.images?.[0] && (
+            {imgSrc && (
                 <img
-                    src={item.images[0]}
+                    src={imgSrc}
                     alt={item.name}
                     className="w-full h-32 object-cover rounded-lg mb-3"
                 />
             )}
             <h4 className="font-bold text-gray-800 mb-1 truncate">{item.name}</h4>
-            <p className="text-xs text-gray-500 mb-2 line-clamp-2">{item.description}</p>
+            <p className="text-xs text-gray-500 mb-2 line-clamp-2">{item.shortDescription || item.description}</p>
             <div className="flex items-center justify-between">
-                <span className="text-lg font-black text-orange-600">KES {parseFloat(item.price || 0).toLocaleString()}</span>
-                <span className={`text-xs px-2 py-1 rounded-full font-bold ${
-                    item.status === 'active' ? 'bg-green-100 text-green-700' : 'bg-gray-100 text-gray-600'
+                <div>
+                    <span className="text-lg font-black text-orange-600">KES {priceVal.toLocaleString()}</span>
+                    {item.basePrice != null && Number(item.basePrice) !== priceVal && (
+                        <div className="text-[11px] text-gray-400">Base: KES {parseFloat(item.basePrice).toLocaleString()}</div>
+                    )}
+                </div>
+                <span className={`text-xs px-2 py-1 rounded-full font-bold capitalize ${
+                    ['approved', 'active'].includes(statusLabel) ? 'bg-green-100 text-green-700' : 'bg-yellow-100 text-yellow-700'
                 }`}>
-                    {item.status}
+                    {statusLabel}
                 </span>
             </div>
-            {item.preparationMode && (
-                <div className="mt-2 text-xs text-gray-600">
-                    Mode: <strong>{item.preparationMode}</strong>
-                </div>
-            )}
+            <div className="mt-2 text-xs text-gray-600">
+                Mode: <strong>{prepLabel}</strong>
+            </div>
         </div>
     );
 }
 
 function ServiceCard({ service }) {
+    const rawImg = service.images?.[0]?.imageUrl || service.images?.[0] || service.coverImage;
+    const imgSrc = resolveImageUrl(rawImg, null, service.updatedAt);
+    const priceVal = parseFloat(service.discountPrice ?? service.displayPrice ?? service.basePrice ?? service.price ?? 0);
+    const statusLabel = service.status || 'pending';
     return (
         <div className="card p-4 hover:shadow-md transition-shadow">
-            {service.images?.[0] && (
+            {imgSrc && (
                 <img
-                    src={service.images[0]}
-                    alt={service.name}
+                    src={imgSrc}
+                    alt={service.title || service.name}
                     className="w-full h-32 object-cover rounded-lg mb-3"
                 />
             )}
-            <h4 className="font-bold text-gray-800 mb-1">{service.name}</h4>
+            <h4 className="font-bold text-gray-800 mb-1">{service.title || service.name}</h4>
             <p className="text-xs text-gray-500 mb-3 line-clamp-2">{service.description}</p>
             <div className="flex items-center justify-between mb-2">
-                <span className="text-lg font-black text-green-600">KES {parseFloat(service.price || 0).toLocaleString()}</span>
-                <span className={`text-xs px-2 py-1 rounded-full font-bold ${
-                    service.status === 'active' ? 'bg-green-100 text-green-700' : 'bg-gray-100 text-gray-600'
+                <div>
+                    <span className="text-lg font-black text-green-600">
+                        {service.isPriceStartingFrom ? 'From ' : ''}KES {priceVal.toLocaleString()}
+                    </span>
+                </div>
+                <span className={`text-xs px-2 py-1 rounded-full font-bold capitalize ${
+                    ['approved', 'active'].includes(statusLabel) ? 'bg-green-100 text-green-700' : 'bg-yellow-100 text-yellow-700'
                 }`}>
-                    {service.status}
+                    {statusLabel}
                 </span>
             </div>
-            {service.duration && (
+            {(service.deliveryTime || service.duration) && (
                 <div className="text-xs text-gray-600">
-                    Duration: <strong>{service.duration}</strong>
+                    Delivery / Duration: <strong>{service.deliveryTime || service.duration}</strong>
                 </div>
             )}
         </div>

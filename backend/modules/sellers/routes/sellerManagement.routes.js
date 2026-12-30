@@ -16,6 +16,9 @@ router.get('/sellers/analytics', auth, adminOnly, sellerController.getSellerAnal
 // Get detailed seller information
 router.get('/sellers/:sellerId', auth, adminOnly, sellerController.getSellerDetails);
 
+// Get unified seller inventory, offerings & earnings history
+router.get('/sellers/:sellerId/history', auth, adminOnly, sellerController.getSellerInventoryHistory);
+
 // Get seller's products
 router.get('/sellers/:sellerId/products', auth, adminOnly, sellerController.getSellerProducts);
 

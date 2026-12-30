@@ -299,6 +299,15 @@ export default function SellerManagement() {
                     setShowInventoryModal(false);
                     setInventorySeller(null);
                 }}
+                onBack={() => {
+                    const current = inventorySeller;
+                    setShowInventoryModal(false);
+                    setInventorySeller(null);
+                    if (current) {
+                        setActionDialogSeller(current);
+                        setShowActionDialog(true);
+                    }
+                }}
                 seller={inventorySeller}
             />
         </div>

@@ -584,6 +584,9 @@ export const adminApi = {
   // Get detailed seller information with comprehensive metrics
   getSellerDetails: (sellerId) => api.get(`/admin/sellers/${sellerId}`),
 
+  // Get unified seller inventory, fast food, services & earnings history
+  getSellerInventoryHistory: (sellerId) => api.get(`/admin/sellers/${sellerId}/history`),
+
   // Get seller's products with pagination
   getSellerProducts: (sellerId, params = {}) => api.get(`/admin/sellers/${sellerId}/products`, { params }),
 
