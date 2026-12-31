@@ -3,7 +3,15 @@ const { Op } = require('sequelize');
 
 const createJobOpening = async (req, res) => {
     try {
-        const { role, title, description, requirements, targetCount, deadline, adminId } = req.body;
+        const {
+            role, title, description, imageUrl,
+            // Framework fields
+            jobDescription, responsibilities, requirements, qualifications,
+            skillsRequired, experienceRequired, workingLocation, workingHours,
+            employmentType, remuneration, benefits, reportingStructure,
+            applicationProcedure, selectionProcess,
+            targetCount, deadline, adminId
+        } = req.body;
 
         if (!role || !title || !description || !targetCount) {
             return res.status(400).json({
@@ -12,11 +20,32 @@ const createJobOpening = async (req, res) => {
             });
         }
 
+        if (!imageUrl) {
+            return res.status(400).json({
+                success: false,
+                message: 'Cover image is required. Please upload an image.'
+            });
+        }
+
         const jobOpening = await JobOpening.create({
             role,
             title,
             description,
+            imageUrl,
+            jobDescription,
+            responsibilities,
             requirements,
+            qualifications,
+            skillsRequired,
+            experienceRequired,
+            workingLocation,
+            workingHours,
+            employmentType,
+            remuneration,
+            benefits,
+            reportingStructure,
+            applicationProcedure,
+            selectionProcess,
             targetCount,
             deadline,
             createdBy: adminId,
@@ -89,7 +118,17 @@ const getJobOpenings = async (req, res) => {
 const updateJobOpening = async (req, res) => {
     try {
         const { id } = req.params;
-        const { title, description, requirements, targetCount, deadline, status } = req.body;
+        const {
+            title, description, imageUrl,
+            // Framework fields
+            jobDescription, responsibilities, requirements, qualifications,
+            skillsRequired, experienceRequired, workingLocation, workingHours,
+            employmentType, remuneration, benefits, reportingStructure,
+            applicationProcedure, selectionProcess,
+            targetCount, deadline, status
+        } = req.body;
+
+        console.log('[DEBUG] Updating job opening:', id, 'with imageUrl:', imageUrl);
 
         const jobOpening = await JobOpening.findByPk(id);
         if (!jobOpening) {
@@ -99,11 +138,27 @@ const updateJobOpening = async (req, res) => {
         await jobOpening.update({
             title: title || jobOpening.title,
             description: description || jobOpening.description,
-            requirements: requirements || jobOpening.requirements,
+            imageUrl: imageUrl !== undefined ? imageUrl : jobOpening.imageUrl,
+            jobDescription: jobDescription !== undefined ? jobDescription : jobOpening.jobDescription,
+            responsibilities: responsibilities !== undefined ? responsibilities : jobOpening.responsibilities,
+            requirements: requirements !== undefined ? requirements : jobOpening.requirements,
+            qualifications: qualifications !== undefined ? qualifications : jobOpening.qualifications,
+            skillsRequired: skillsRequired !== undefined ? skillsRequired : jobOpening.skillsRequired,
+            experienceRequired: experienceRequired !== undefined ? experienceRequired : jobOpening.experienceRequired,
+            workingLocation: workingLocation !== undefined ? workingLocation : jobOpening.workingLocation,
+            workingHours: workingHours !== undefined ? workingHours : jobOpening.workingHours,
+            employmentType: employmentType !== undefined ? employmentType : jobOpening.employmentType,
+            remuneration: remuneration !== undefined ? remuneration : jobOpening.remuneration,
+            benefits: benefits !== undefined ? benefits : jobOpening.benefits,
+            reportingStructure: reportingStructure !== undefined ? reportingStructure : jobOpening.reportingStructure,
+            applicationProcedure: applicationProcedure !== undefined ? applicationProcedure : jobOpening.applicationProcedure,
+            selectionProcess: selectionProcess !== undefined ? selectionProcess : jobOpening.selectionProcess,
             targetCount: targetCount || jobOpening.targetCount,
             deadline: deadline || jobOpening.deadline,
             status: status || jobOpening.status
         });
+
+        console.log('[DEBUG] Job opening updated. New imageUrl:', jobOpening.imageUrl);
 
         res.json({
             success: true,

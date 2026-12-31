@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+﻿import React, { useState, useEffect } from 'react';
 import { useAuth } from '@/contexts/AuthContext';
 import api from '@/shared/services/api';
 import { FaEdit, FaTrash, FaCheck, FaTimes, FaEye, FaEyeSlash } from 'react-icons/fa';
@@ -27,18 +27,18 @@ const RoleManagement = () => {
   const [showPassword, setShowPassword] = useState(false);
 
   const ACCESS_SECTIONS = [
-    { id: 'marketplace', label: '🛒 Marketplace' },
-    { id: 'sellerPortal', label: '🏪 Seller Portal' },
-    { id: 'marketingTools', label: '📣 Marketing Tools' },
-    { id: 'commissionAccess', label: '💰 Commission Access' },
-    { id: 'adminPanel', label: '🛡️ Admin Panel' },
-    { id: 'dashboard', label: '📊 Dashboard' }
+    { id: 'marketplace', label: 'ðŸ›’ Marketplace' },
+    { id: 'sellerPortal', label: 'ðŸª Seller Portal' },
+    { id: 'marketingTools', label: 'ðŸ“£ Marketing Tools' },
+    { id: 'commissionAccess', label: 'ðŸ’° Commission Access' },
+    { id: 'adminPanel', label: 'ðŸ›¡ï¸ Admin Panel' },
+    { id: 'dashboard', label: 'ðŸ“Š Dashboard' }
   ];
 
   // Fetch all roles
   const fetchRoles = async () => {
     try {
-      const response = await api.get('/roles');
+      const response = await api.get('/role-management');
       const rolesData = response.data || [];
       setRoles(Array.isArray(rolesData) ? rolesData : []);
     } catch (error) {
@@ -65,7 +65,7 @@ const RoleManagement = () => {
     setSuccess('');
 
     try {
-      await api.post('/roles',
+      await api.post('/role-management',
         newRole,
         { headers: { 'X-Admin-Password': password } }
       );
@@ -100,7 +100,7 @@ const RoleManagement = () => {
 
     try {
       await api.put(
-        `/roles/${id}`,
+        `/role-management/${id}`,
         updatedData,
         { headers: { 'X-Admin-Password': password } }
       );
@@ -131,7 +131,7 @@ const RoleManagement = () => {
     setError('');
 
     try {
-      await api.delete(`/roles/${id}`, {
+      await api.delete(`/role-management/${id}`, {
         headers: { 'X-Admin-Password': password }
       });
       setPassword('');

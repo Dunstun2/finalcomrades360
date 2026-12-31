@@ -103,6 +103,81 @@ module.exports = (sequelize) => {
         model: 'JobOpening',
         key: 'id'
       }
+    },
+    // Legacy/basic fields
+    reason: {
+      type: DataTypes.TEXT,
+      allowNull: true,
+      comment: 'Why they want the opportunity (typed motivation)'
+    },
+    supportingDocuments: {
+      type: DataTypes.JSON,
+      allowNull: true,
+      defaultValue: [],
+      comment: 'Array of supporting document URLs: [{name, url, uploadedAt}]'
+    },
+    motivationLetterUrl: {
+      type: DataTypes.STRING,
+      allowNull: true,
+      comment: 'URL of uploaded motivation letter (alternative to typed motivation)'
+    },
+    // Framework fields - Personal Information
+    fullName: {
+      type: DataTypes.STRING,
+      allowNull: true,
+      comment: 'Official names'
+    },
+    phoneNumber: {
+      type: DataTypes.STRING,
+      allowNull: true,
+      comment: 'Active contact number'
+    },
+    emailAddress: {
+      type: DataTypes.STRING,
+      allowNull: true,
+      comment: 'Functional email'
+    },
+    currentLocation: {
+      type: DataTypes.STRING,
+      allowNull: true,
+      comment: 'Current town or area'
+    },
+    // Framework fields - Qualifications
+    education: {
+      type: DataTypes.STRING,
+      allowNull: true,
+      comment: 'Highest academic qualification'
+    },
+    experience: {
+      type: DataTypes.TEXT,
+      allowNull: true,
+      comment: 'Previous employment or relevant experience'
+    },
+    skills: {
+      type: DataTypes.TEXT,
+      allowNull: true,
+      comment: 'Relevant abilities for the position'
+    },
+    // Framework fields - Application Details
+    availability: {
+      type: DataTypes.STRING,
+      allowNull: true,
+      comment: 'When they can start working'
+    },
+    cvUrl: {
+      type: DataTypes.STRING,
+      allowNull: true,
+      comment: 'CV document upload URL'
+    },
+    references: {
+      type: DataTypes.TEXT,
+      allowNull: true,
+      comment: 'JSON array of referees who can verify experience'
+    },
+    expectedRemuneration: {
+      type: DataTypes.STRING,
+      allowNull: true,
+      comment: 'Their salary or payment expectations'
     }
   }, {
     freezeTableName: true,

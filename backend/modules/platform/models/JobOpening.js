@@ -17,11 +17,84 @@ module.exports = (sequelize) => {
         },
         description: {
             type: DataTypes.TEXT,
-            allowNull: false
+            allowNull: false,
+            comment: 'Legacy field - short summary'
+        },
+        imageUrl: {
+            type: DataTypes.STRING,
+            allowNull: false,
+            comment: 'URL of job opening cover image (required)'
+        },
+        // Framework fields
+        jobDescription: {
+            type: DataTypes.TEXT,
+            allowNull: true,
+            comment: 'What the person will be doing'
+        },
+        responsibilities: {
+            type: DataTypes.TEXT,
+            allowNull: true,
+            comment: 'JSON array of specific duties and expectations'
         },
         requirements: {
-            type: DataTypes.TEXT, // Can store as JSON string or plain text
-            allowNull: true
+            type: DataTypes.TEXT,
+            allowNull: true,
+            comment: 'General requirements text'
+        },
+        qualifications: {
+            type: DataTypes.TEXT,
+            allowNull: true,
+            comment: 'Academic or professional requirements'
+        },
+        skillsRequired: {
+            type: DataTypes.TEXT,
+            allowNull: true,
+            comment: 'Communication, computer skills, marketing, etc.'
+        },
+        experienceRequired: {
+            type: DataTypes.STRING,
+            allowNull: true,
+            comment: 'Whether experience is required or not'
+        },
+        workingLocation: {
+            type: DataTypes.STRING,
+            allowNull: true,
+            comment: 'Where the job will be performed'
+        },
+        workingHours: {
+            type: DataTypes.STRING,
+            allowNull: true,
+            comment: 'Full-time, part-time, shifts or flexible'
+        },
+        employmentType: {
+            type: DataTypes.STRING,
+            allowNull: true,
+            comment: 'Permanent, contract, casual, internship or commission-based'
+        },
+        remuneration: {
+            type: DataTypes.TEXT,
+            allowNull: true,
+            comment: 'Salary, wages, commission or allowances details'
+        },
+        benefits: {
+            type: DataTypes.TEXT,
+            allowNull: true,
+            comment: 'Transport, meals, bonuses, training or other benefits'
+        },
+        reportingStructure: {
+            type: DataTypes.STRING,
+            allowNull: true,
+            comment: 'Who the employee reports to'
+        },
+        applicationProcedure: {
+            type: DataTypes.TEXT,
+            allowNull: true,
+            comment: 'How and where to apply'
+        },
+        selectionProcess: {
+            type: DataTypes.TEXT,
+            allowNull: true,
+            comment: 'Interview, assessment or practical test'
         },
         targetCount: {
             type: DataTypes.INTEGER,
@@ -38,7 +111,7 @@ module.exports = (sequelize) => {
         },
         createdBy: {
             type: DataTypes.INTEGER,
-            allowNull: true, // In case user is deleted
+            allowNull: true,
             references: {
                 model: 'User',
                 key: 'id'

@@ -1,6 +1,6 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+﻿import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate, useParams, useLocation } from 'react-router-dom';
-import { FaUserGraduate, FaUserTie, FaIdCard, FaUpload, FaArrowLeft, FaSave, FaSpinner, FaUsers } from 'react-icons/fa';
+import { FaUserGraduate, FaUserTie, FaIdCard, FaUpload, FaArrowLeft, FaSave, FaSpinner, FaUsers, FaFilePdf, FaFileWord, FaFileImage, FaFile, FaTrash, FaPaperclip } from 'react-icons/fa';
 import { useAuth } from '@/contexts/AuthContext';
 import api from '@/shared/services/api';
 import SystemFeedbackModal from '@/shared/components/SystemFeedbackModal';
@@ -55,6 +55,7 @@ export default function RoleApplicationForm() {
   };
 
   const [formData, setFormData] = useState(() => ({
+    // Basic Info
     userType: 'student',
     fullName: user?.name || '',
     email: (() => {
@@ -65,6 +66,7 @@ export default function RoleApplicationForm() {
       const p = user?.phone || '';
       return (p.startsWith('nophone_') || p.startsWith('placeholder-')) ? '' : p;
     })(),
+    // Legacy fields
     studentId: '',
     institution: '',
     otherInstitution: '',
@@ -73,7 +75,14 @@ export default function RoleApplicationForm() {
     referee1Name: '',
     referee1Phone: '',
     referee2Name: '',
-    referee2Phone: ''
+    referee2Phone: '',
+    // Framework fields - NEW
+    currentLocation: '',
+    education: '',
+    experience: '',
+    skills: '',
+    availability: '',
+    expectedRemuneration: ''
   }));
 
   const location = useLocation();
@@ -81,6 +90,13 @@ export default function RoleApplicationForm() {
 
   const [studentIdFront, setStudentIdFront] = useState(null);
   const [studentIdBack, setStudentIdBack] = useState(null);
+  const [cvFile, setCvFile] = useState(null);
+  const [uploadingCv, setUploadingCv] = useState(false);
+  const [supportingDocuments, setSupportingDocuments] = useState([]);
+  const [uploadingDoc, setUploadingDoc] = useState(false);
+  const [motivationLetter, setMotivationLetter] = useState(null);
+  const [uploadingMotivationLetter, setUploadingMotivationLetter] = useState(false);
+  const [motivationMethod, setMotivationMethod] = useState('type'); // 'type' or 'upload'
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState('');
@@ -407,6 +423,174 @@ export default function RoleApplicationForm() {
     }
   };
 
+  const handleSupportingDocUpload = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    // Validate file size (max 10MB)
+    if (file.size > 10 * 1024 * 1024) {
+      setError('Document size must be less than 10MB');
+      return;
+    }
+
+    // Validate file type
+    const allowedTypes = [
+      'application/pdf',
+      'application/msword',
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      'image/jpeg',
+      'image/png',
+      'image/jpg'
+    ];
+
+    if (!allowedTypes.includes(file.type)) {
+      setError('Only PDF, DOC, DOCX, and image files are allowed');
+      return;
+    }
+
+    setUploadingDoc(true);
+    setError('');
+
+    try {
+      const formData = new FormData();
+      formData.append('document', file);
+
+      const res = await api.post('/upload/supporting-document', formData, {
+        headers: { 'Content-Type': 'multipart/form-data' }
+      });
+
+      if (res.data?.success && res.data?.documentUrl) {
+        setSupportingDocuments(prev => [
+          ...prev,
+          {
+            name: file.name,
+            url: res.data.documentUrl,
+            uploadedAt: new Date().toISOString()
+          }
+        ]);
+      }
+    } catch (err) {
+      console.error('Document upload failed:', err);
+      setError('Failed to upload document. Please try again.');
+    } finally {
+      setUploadingDoc(false);
+      e.target.value = ''; // Reset input
+    }
+  };
+
+  const removeDocument = (index) => {
+    setSupportingDocuments(prev => prev.filter((_, i) => i !== index));
+  };
+
+  const handleCvUpload = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    // Validate file size (max 5MB)
+    if (file.size > 5 * 1024 * 1024) {
+      setError('CV must be less than 5MB');
+      return;
+    }
+
+    // Validate file type
+    const allowedTypes = [
+      'application/pdf',
+      'application/msword',
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+    ];
+
+    if (!allowedTypes.includes(file.type)) {
+      setError('Only PDF, DOC, and DOCX files are allowed for CV');
+      return;
+    }
+
+    setUploadingCv(true);
+    setError('');
+
+    try {
+      const formData = new FormData();
+      formData.append('document', file);
+
+      const res = await api.post('/upload/cv', formData, {
+        headers: { 'Content-Type': 'multipart/form-data' }
+      });
+
+      if (res.data?.success && res.data?.cvUrl) {
+        setCvFile({
+          name: file.name,
+          url: res.data.cvUrl
+        });
+      }
+    } catch (err) {
+      console.error('CV upload failed:', err);
+      setError('Failed to upload CV. Please try again.');
+    } finally {
+      setUploadingCv(false);
+      e.target.value = '';
+    }
+  };
+
+  const handleMotivationLetterUpload = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    // Validate file size (max 5MB)
+    if (file.size > 5 * 1024 * 1024) {
+      setError('Motivation letter must be less than 5MB');
+      return;
+    }
+
+    // Validate file type
+    const allowedTypes = [
+      'application/pdf',
+      'application/msword',
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+    ];
+
+    if (!allowedTypes.includes(file.type)) {
+      setError('Only PDF, DOC, and DOCX files are allowed for motivation letter');
+      return;
+    }
+
+    setUploadingMotivationLetter(true);
+    setError('');
+
+    try {
+      const formData = new FormData();
+      formData.append('document', file);
+
+      const res = await api.post('/upload/motivation-letter', formData, {
+        headers: { 'Content-Type': 'multipart/form-data' }
+      });
+
+      if (res.data?.success && res.data?.documentUrl) {
+        setMotivationLetter({
+          name: file.name,
+          url: res.data.documentUrl,
+          uploadedAt: new Date().toISOString()
+        });
+      }
+    } catch (err) {
+      console.error('Motivation letter upload failed:', err);
+      setError('Failed to upload motivation letter. Please try again.');
+    } finally {
+      setUploadingMotivationLetter(false);
+      e.target.value = ''; // Reset input
+    }
+  };
+
+  const removeMotivationLetter = () => {
+    setMotivationLetter(null);
+  };
+
+  const getDocumentIcon = (filename) => {
+    const ext = filename.split('.').pop()?.toLowerCase();
+    if (ext === 'pdf') return <FaFilePdf className="text-red-500" />;
+    if (ext === 'doc' || ext === 'docx') return <FaFileWord className="text-blue-500" />;
+    if (['jpg', 'jpeg', 'png'].includes(ext)) return <FaFileImage className="text-green-500" />;
+    return <FaFile className="text-gray-500" />;
+  };
+
   const handleManualSave = () => {
     saveDraft();
   };
@@ -416,8 +600,14 @@ export default function RoleApplicationForm() {
     setError('');
 
     // Validation
-    if (!formData.fullName || !formData.email || !formData.phone || !formData.bio || formData.bio.length < 50) {
-      setError('Please fill in all required fields (Bio min 50 chars)');
+    if (!formData.fullName || !formData.email || !formData.phone) {
+      setError('Please fill in all required fields');
+      return;
+    }
+
+    // Check motivation: either typed (min 50 chars) or uploaded letter
+    if (!motivationLetter && (!formData.bio || formData.bio.length < 50)) {
+      setError('Please either type your motivation (min 50 characters) or upload a motivation letter');
       return;
     }
 
@@ -450,9 +640,8 @@ export default function RoleApplicationForm() {
       }
     }
 
-    // VERIFY PHONES
-    const phonesToCheck = [formData.phone, r1Phone, r2Phone];
-    const isVerified = await verifyPhones(phonesToCheck);
+    // VERIFY applicant's phone only — not referees
+    const isVerified = await verifyPhones(formData.phone, formData.email);
     if (!isVerified) return; // User cancelled OTP modal
 
     try {
@@ -468,17 +657,45 @@ export default function RoleApplicationForm() {
 
         if (jobOpeningId) formDataToSend.append('jobOpeningId', jobOpeningId);
 
+        // Framework fields - Personal Information
+        formDataToSend.append('fullName', formData.fullName);
+        formDataToSend.append('phoneNumber', formData.phone);
+        formDataToSend.append('emailAddress', formData.email);
+        if (formData.currentLocation) formDataToSend.append('currentLocation', formData.currentLocation);
+
+        // Framework fields - Qualifications
+        if (formData.education) formDataToSend.append('education', formData.education);
+        if (formData.experience) formDataToSend.append('experience', formData.experience);
+        if (formData.skills) formDataToSend.append('skills', formData.skills);
+
+        // Framework fields - Expectations
+        if (formData.availability) formDataToSend.append('availability', formData.availability);
+        if (formData.expectedRemuneration) formDataToSend.append('expectedRemuneration', formData.expectedRemuneration);
+
+        // References
         const referees = [
           { name: formData.referee1Name, contact: formData.referee1Phone },
           { name: formData.referee2Name, contact: formData.referee2Phone }
         ];
         formDataToSend.append('referees', JSON.stringify(referees));
 
+        // Legacy student fields
         if (formData.userType === 'student') {
           formDataToSend.append('studentId', formData.studentId);
           formDataToSend.append('university', formData.institution === 'Other (Please specify)' ? formData.otherInstitution : formData.institution);
           formDataToSend.append('studentIdFront', studentIdFront);
           formDataToSend.append('studentIdBack', studentIdBack);
+        }
+
+        // Documents
+        if (supportingDocuments.length > 0) {
+          formDataToSend.append('supportingDocuments', JSON.stringify(supportingDocuments));
+        }
+        if (motivationLetter) {
+          formDataToSend.append('motivationLetterUrl', motivationLetter.url);
+        }
+        if (cvFile) {
+          formDataToSend.append('cvUrl', cvFile.url);
         }
 
         const response = await api.post('/role-applications', formDataToSend);
@@ -505,17 +722,45 @@ export default function RoleApplicationForm() {
 
         if (jobOpeningId) formDataToSend.append('jobOpeningId', jobOpeningId);
 
+        // Framework fields - Personal Information
+        formDataToSend.append('fullName', formData.fullName);
+        formDataToSend.append('phoneNumber', formData.phone);
+        formDataToSend.append('emailAddress', formData.email);
+        if (formData.currentLocation) formDataToSend.append('currentLocation', formData.currentLocation);
+
+        // Framework fields - Qualifications
+        if (formData.education) formDataToSend.append('education', formData.education);
+        if (formData.experience) formDataToSend.append('experience', formData.experience);
+        if (formData.skills) formDataToSend.append('skills', formData.skills);
+
+        // Framework fields - Expectations
+        if (formData.availability) formDataToSend.append('availability', formData.availability);
+        if (formData.expectedRemuneration) formDataToSend.append('expectedRemuneration', formData.expectedRemuneration);
+
+        // References
         const referees = [
           { name: formData.referee1Name, contact: formData.referee1Phone },
           { name: formData.referee2Name, contact: formData.referee2Phone }
         ];
         formDataToSend.append('referees', JSON.stringify(referees));
 
+        // Legacy student fields
         if (formData.userType === 'student') {
           formDataToSend.append('studentId', formData.studentId);
           formDataToSend.append('university', formData.institution === 'Other (Please specify)' ? formData.otherInstitution : formData.institution);
           if (studentIdFront) formDataToSend.append('studentIdFront', studentIdFront);
           if (studentIdBack) formDataToSend.append('studentIdBack', studentIdBack);
+        }
+
+        // Documents
+        if (supportingDocuments.length > 0) {
+          formDataToSend.append('supportingDocuments', JSON.stringify(supportingDocuments));
+        }
+        if (motivationLetter) {
+          formDataToSend.append('motivationLetterUrl', motivationLetter.url);
+        }
+        if (cvFile) {
+          formDataToSend.append('cvUrl', cvFile.url);
         }
 
         const response = await api.post('/role-applications/guest', formDataToSend);
@@ -548,12 +793,6 @@ export default function RoleApplicationForm() {
       setIsSubmitting(false);
     }
   };
-
-  // Success rendering handled by modal now
-
-  if (modalConfig && showModal) {
-    return <SystemFeedbackModal {...modalConfig} />;
-  }
 
   return (
     <div className="min-h-screen bg-gray-50 py-12 px-4 sm:px-6 lg:px-8">
@@ -645,6 +884,64 @@ export default function RoleApplicationForm() {
                   disabled={!!(user?.phone && !user.phone.startsWith('nophone_') && !user.phone.startsWith('placeholder-'))}
                 />
               </div>
+              {/* NEW: Current Location */}
+              <input
+                type="text"
+                name="currentLocation"
+                value={formData.currentLocation}
+                onChange={handleChange}
+                placeholder="Current Location (e.g. Nairobi, Kenya)"
+                className="w-full border-2 p-4 rounded-xl focus:border-blue-500 outline-none transition-all"
+              />
+            </div>
+
+            {/* NEW: Qualifications Section */}
+            <div className="space-y-4 p-6 bg-gradient-to-br from-purple-50 to-pink-50 rounded-2xl border-2 border-dashed border-purple-200">
+              <label className="block text-sm font-bold text-gray-700 uppercase tracking-wider">Qualifications & Experience</label>
+
+              {/* Education Level */}
+              <div>
+                <label className="block text-xs font-semibold mb-2 text-gray-600 uppercase">Highest Education Level</label>
+                <select
+                  name="education"
+                  value={formData.education}
+                  onChange={handleChange}
+                  className="w-full border-2 p-4 rounded-xl focus:border-purple-500 outline-none transition-all bg-white"
+                >
+                  <option value="">Select your highest qualification</option>
+                  <option value="kcse">KCSE Certificate</option>
+                  <option value="certificate">Certificate</option>
+                  <option value="diploma">Diploma</option>
+                  <option value="bachelors">Bachelor's Degree</option>
+                  <option value="masters">Master's Degree</option>
+                  <option value="phd">PhD</option>
+                  <option value="other">Other</option>
+                </select>
+              </div>
+
+              {/* Previous Experience */}
+              <div>
+                <label className="block text-xs font-semibold mb-2 text-gray-600 uppercase">Previous Experience</label>
+                <textarea
+                  name="experience"
+                  value={formData.experience}
+                  onChange={handleChange}
+                  placeholder="Describe any relevant work experience or volunteer work..."
+                  className="w-full border-2 p-4 rounded-xl focus:border-purple-500 outline-none transition-all h-24 bg-white resize-none"
+                />
+              </div>
+
+              {/* Skills */}
+              <div>
+                <label className="block text-xs font-semibold mb-2 text-gray-600 uppercase">Relevant Skills</label>
+                <textarea
+                  name="skills"
+                  value={formData.skills}
+                  onChange={handleChange}
+                  placeholder="List your relevant skills (e.g., Communication, Time Management, Computer Skills, Customer Service...)"
+                  className="w-full border-2 p-4 rounded-xl focus:border-purple-500 outline-none transition-all h-24 bg-white resize-none"
+                />
+              </div>
             </div>
 
             {/* Student Specifics */}
@@ -706,17 +1003,195 @@ export default function RoleApplicationForm() {
             )}
 
             {/* Motivation */}
-            <div className="space-y-4">
-              <label className="block text-sm font-bold text-gray-700 uppercase tracking-wider">Your Motivation</label>
-              <textarea
-                name="bio"
-                value={formData.bio}
-                onChange={handleChange}
-                rows={5}
-                placeholder="Briefly describe your experience and why you're interested in this role..."
-                className="w-full border-2 p-4 rounded-xl focus:border-blue-500 outline-none transition-all"
-              />
-              <p className="text-right text-xs text-gray-400">{formData.bio.length} characters (Min 50)</p>
+            <div className="space-y-4 pt-4 border-t-2 border-gray-100">
+              <div className="flex items-center justify-between">
+                <label className="block text-sm font-bold text-gray-700 uppercase tracking-wider">
+                  Your Motivation <span className="text-red-500">*</span>
+                </label>
+              </div>
+
+              {/* Toggle between Type and Upload */}
+              <div className="flex gap-3 mb-4">
+                <button
+                  type="button"
+                  onClick={() => setMotivationMethod('type')}
+                  className={`flex-1 px-4 py-2 rounded-lg font-semibold text-sm transition-all ${motivationMethod === 'type'
+                    ? 'bg-blue-600 text-white shadow-md'
+                    : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
+                    }`}
+                >
+                  Type Here
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMotivationMethod('upload')}
+                  className={`flex-1 px-4 py-2 rounded-lg font-semibold text-sm transition-all ${motivationMethod === 'upload'
+                    ? 'bg-blue-600 text-white shadow-md'
+                    : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
+                    }`}
+                >
+                  Upload Letter
+                </button>
+              </div>
+
+              {/* Type Motivation */}
+              {motivationMethod === 'type' && (
+                <div>
+                  <textarea
+                    name="bio"
+                    value={formData.bio}
+                    onChange={handleChange}
+                    rows={5}
+                    placeholder="Briefly describe your experience and why you're interested in this role..."
+                    className="w-full border-2 p-4 rounded-xl focus:border-blue-500 outline-none transition-all"
+                    disabled={motivationLetter !== null}
+                  />
+                  <div className="flex justify-between items-center mt-2">
+                    <p className="text-xs text-gray-400">{formData.bio.length} characters (Min 50)</p>
+                    {motivationLetter && (
+                      <p className="text-xs text-green-600 font-semibold">âœ“ Motivation letter uploaded</p>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* Upload Motivation Letter */}
+              {motivationMethod === 'upload' && (
+                <div className="space-y-3">
+                  {!motivationLetter ? (
+                    <div>
+                      <label className="flex items-center justify-center gap-3 px-6 py-8 bg-gradient-to-br from-purple-50 to-blue-50 border-2 border-dashed border-purple-300 rounded-xl hover:from-purple-100 hover:to-blue-100 transition-all cursor-pointer">
+                        <FaUpload className="text-purple-600 text-xl" />
+                        <div className="text-center">
+                          <span className="text-sm font-semibold text-purple-700 block">
+                            {uploadingMotivationLetter ? 'Uploading...' : 'Upload Motivation Letter'}
+                          </span>
+                          <span className="text-xs text-gray-500 mt-1 block">PDF, DOC, DOCX â€¢ Max 5MB</span>
+                        </div>
+                        <input
+                          type="file"
+                          onChange={handleMotivationLetterUpload}
+                          disabled={uploadingMotivationLetter}
+                          className="hidden"
+                          accept=".pdf,.doc,.docx"
+                        />
+                      </label>
+                    </div>
+                  ) : (
+                    <div className="p-4 bg-green-50 border-2 border-green-200 rounded-xl">
+                      <div className="flex items-center justify-between">
+                        <div className="flex items-center gap-3 flex-1 min-w-0">
+                          {getDocumentIcon(motivationLetter.name)}
+                          <div className="flex-1 min-w-0">
+                            <p className="text-sm font-bold text-green-900 truncate">{motivationLetter.name}</p>
+                            <p className="text-xs text-green-600">
+                              Uploaded {new Date(motivationLetter.uploadedAt).toLocaleString()}
+                            </p>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={removeMotivationLetter}
+                          className="p-2 text-red-500 hover:bg-red-100 rounded-lg transition-colors flex-shrink-0"
+                          title="Remove letter"
+                        >
+                          <FaTrash />
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                  <p className="text-xs text-gray-500 italic text-center">
+                    ðŸ’¡ Tip: A well-written motivation letter can help your application stand out!
+                  </p>
+                </div>
+              )}
+            </div>
+
+            {/* NEW: CV Upload Section */}
+            <div className="space-y-4 pt-4 border-t-2 border-gray-100">
+              <div className="flex items-center justify-between">
+                <div>
+                  <label className="block text-sm font-bold text-gray-700 uppercase tracking-wider">
+                    Curriculum Vitae (CV) <span className="text-gray-400 text-xs">(Optional but Recommended)</span>
+                  </label>
+                  <p className="text-xs text-gray-500 mt-1">Upload your CV to give us a better understanding of your background</p>
+                </div>
+              </div>
+
+              {!cvFile ? (
+                <div>
+                  <label className="flex items-center justify-center gap-3 px-6 py-8 bg-gradient-to-br from-green-50 to-teal-50 border-2 border-dashed border-green-300 rounded-xl hover:from-green-100 hover:to-teal-100 transition-all cursor-pointer">
+                    <FaUpload className="text-green-600 text-2xl" />
+                    <div className="text-center">
+                      <span className="text-sm font-semibold text-green-700 block">
+                        {uploadingCv ? 'Uploading CV...' : 'Upload Your CV'}
+                      </span>
+                      <span className="text-xs text-gray-500 mt-1 block">PDF, DOC, DOCX â€¢ Max 5MB</span>
+                    </div>
+                    <input
+                      type="file"
+                      onChange={handleCvUpload}
+                      disabled={uploadingCv}
+                      className="hidden"
+                      accept=".pdf,.doc,.docx"
+                    />
+                  </label>
+                </div>
+              ) : (
+                <div className="p-4 bg-white border-2 border-green-300 rounded-xl">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-3 flex-1 min-w-0">
+                      {getDocumentIcon(cvFile.name)}
+                      <div className="flex-1 min-w-0">
+                        <p className="text-sm font-bold text-green-900 truncate">{cvFile.name}</p>
+                        <p className="text-xs text-green-600">CV Uploaded Successfully</p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setCvFile(null)}
+                      className="p-2 text-red-500 hover:bg-red-100 rounded-lg transition-colors flex-shrink-0"
+                      title="Remove CV"
+                    >
+                      <FaTrash className="text-sm" />
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* NEW: Expectations Section */}
+            <div className="space-y-4 p-6 bg-gradient-to-br from-yellow-50 to-orange-50 rounded-2xl border-2 border-dashed border-yellow-200">
+              <label className="block text-sm font-bold text-gray-700 uppercase tracking-wider">Your Expectations</label>
+
+              {/* Availability */}
+              <div>
+                <label className="block text-xs font-semibold mb-2 text-gray-600 uppercase">When can you start?</label>
+                <input
+                  type="text"
+                  name="availability"
+                  value={formData.availability}
+                  onChange={handleChange}
+                  placeholder="e.g., Immediately, After 2 weeks, After exams (June 2027)"
+                  className="w-full border-2 p-4 rounded-xl focus:border-yellow-500 outline-none transition-all bg-white"
+                />
+              </div>
+
+              {/* Expected Remuneration */}
+              <div>
+                <label className="block text-xs font-semibold mb-2 text-gray-600 uppercase">Expected Remuneration / Payment</label>
+                <input
+                  type="text"
+                  name="expectedRemuneration"
+                  value={formData.expectedRemuneration}
+                  onChange={handleChange}
+                  placeholder="e.g., KSh 50 per delivery, KSh 25,000/month, 10% commission"
+                  className="w-full border-2 p-4 rounded-xl focus:border-yellow-500 outline-none transition-all bg-white"
+                />
+                <p className="text-xs text-gray-500 mt-2 italic">
+                  ðŸ’¡ Tip: Be realistic and consider market rates for similar positions
+                </p>
+              </div>
             </div>
 
             {/* Referees */}

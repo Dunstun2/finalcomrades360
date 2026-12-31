@@ -13,7 +13,13 @@ const handleFileUpload = (file, path) => {
 
 const saveDraftApplication = async (req, res) => {
   try {
-    const { userId, appliedRole, reason, university, studentId, referees, jobOpeningId } = req.body;
+    const {
+      userId, appliedRole, reason, university, studentId, referees, jobOpeningId,
+      fullName, phoneNumber, emailAddress, currentLocation,
+      education, experience, skills,
+      availability, expectedRemuneration,
+      motivationLetterUrl, cvUrl, supportingDocuments
+    } = req.body;
 
     if (!userId) {
       return res.status(400).json({
@@ -180,7 +186,13 @@ const saveDraftApplication = async (req, res) => {
 
 const createRoleApplication = async (req, res) => {
   try {
-    const { userId, appliedRole, reason, university, studentId, referees } = req.body;
+    const {
+      userId, appliedRole, reason, university, studentId, referees, jobOpeningId,
+      fullName, phoneNumber, emailAddress, currentLocation,
+      education, experience, skills,
+      availability, expectedRemuneration,
+      motivationLetterUrl, cvUrl, supportingDocuments
+    } = req.body;
     console.log('📝 createRoleApplication Request Body:', JSON.stringify(req.body, null, 2));
     console.log('📂 createRoleApplication Files:', req.files ? Object.keys(req.files) : 'No files');
 
@@ -257,42 +269,37 @@ const createRoleApplication = async (req, res) => {
       });
     }
 
-    // --- JOB OPENING VALIDATION START ---
-    const { jobOpeningId } = req.body;
-    if (!jobOpeningId) {
-      console.warn('⚠️ createRoleApplication: jobOpeningId is missing in request body');
-      return res.status(400).json({
-        success: false,
-        message: 'A valid Job Opening ID is required to apply for a role.'
+    // jobOpeningId is optional — applications can be submitted without a specific posting
+    if (jobOpeningId) {
+      const jobOpening = await JobOpening.findByPk(jobOpeningId, {
+        include: [{ model: RoleApplication, as: 'applications', where: { status: 'approved' }, required: false }]
       });
-    }
 
-    const jobOpening = await JobOpening.findByPk(jobOpeningId, {
-      include: [{ model: RoleApplication, as: 'applications', where: { status: 'approved' }, required: false }]
-    });
+      if (!jobOpening) {
+        return res.status(404).json({ success: false, message: 'Job opening not found.' });
+      }
 
-    if (!jobOpening) {
-      return res.status(404).json({ success: false, message: 'Job opening not found.' });
-    }
+      if (jobOpening.status !== 'active') {
+        return res.status(400).json({ success: false, message: 'This job opening is no longer active.' });
+      }
 
-    if (jobOpening.status !== 'active') {
-      return res.status(400).json({ success: false, message: 'This job opening is no longer active.' });
-    }
+      if (jobOpening.role !== normalizedAppliedRole) {
+        return res.status(400).json({
+          success: false,
+          message: `This job opening is for ${jobOpening.role}, but you are applying for ${normalizedAppliedRole}.`
+        });
+      }
 
-    if (jobOpening.role !== normalizedAppliedRole) {
-      return res.status(400).json({
-        success: false,
-        message: `This job opening is for ${jobOpening.role}, but you are applying for ${normalizedAppliedRole}.`
-      });
-    }
+      if (jobOpening.deadline && new Date(jobOpening.deadline) < new Date()) {
+        return res.status(400).json({ success: false, message: 'The deadline for this job opening has passed.' });
+      }
 
-    if (jobOpening.deadline && new Date(jobOpening.deadline) < new Date()) {
-      return res.status(400).json({ success: false, message: 'The deadline for this job opening has passed.' });
-    }
-
-    const approvedCount = jobOpening.applications ? jobOpening.applications.length : 0;
-    if (approvedCount >= jobOpening.targetCount) {
-      return res.status(400).json({ success: false, message: 'This job opening has already been filled.' });
+      const approvedCount = jobOpening.applications ? jobOpening.applications.length : 0;
+      if (approvedCount >= jobOpening.targetCount) {
+        return res.status(400).json({ success: false, message: 'This job opening has already been filled.' });
+      }
+    } else {
+      console.log('ℹ️ createRoleApplication: No jobOpeningId provided — open application accepted');
     }
     // --- JOB OPENING VALIDATION END ---
 
@@ -384,7 +391,20 @@ const createRoleApplication = async (req, res) => {
         referees: parsedReferees,
         ipAddress: req.ip,
         userAgent: req.get('User-Agent'),
-        status: 'pending'
+        status: 'pending',
+        // Framework fields
+        fullName: fullName || null,
+        phoneNumber: phoneNumber || null,
+        emailAddress: emailAddress || null,
+        currentLocation: currentLocation || null,
+        education: education || null,
+        experience: experience || null,
+        skills: skills || null,
+        availability: availability || null,
+        expectedRemuneration: expectedRemuneration || null,
+        motivationLetterUrl: motivationLetterUrl || null,
+        cvUrl: cvUrl || null,
+        supportingDocuments: supportingDocuments ? (typeof supportingDocuments === 'string' ? JSON.parse(supportingDocuments) : supportingDocuments) : []
       });
 
       // Also update the user's applicationStatus
@@ -406,7 +426,20 @@ const createRoleApplication = async (req, res) => {
         referees: parsedReferees,
         ipAddress: req.ip,
         userAgent: req.get('User-Agent'),
-        status: 'pending'
+        status: 'pending',
+        // Framework fields
+        fullName: fullName || null,
+        phoneNumber: phoneNumber || null,
+        emailAddress: emailAddress || null,
+        currentLocation: currentLocation || null,
+        education: education || null,
+        experience: experience || null,
+        skills: skills || null,
+        availability: availability || null,
+        expectedRemuneration: expectedRemuneration || null,
+        motivationLetterUrl: motivationLetterUrl || null,
+        cvUrl: cvUrl || null,
+        supportingDocuments: supportingDocuments ? (typeof supportingDocuments === 'string' ? JSON.parse(supportingDocuments) : supportingDocuments) : []
       }, {
         include: [{
           model: User,
@@ -809,7 +842,11 @@ const createGuestRoleApplication = async (req, res) => {
     const {
       guestName, guestEmail, guestPhone,
       appliedRole, reason, university, studentId,
-      referees, jobOpeningId
+      referees, jobOpeningId, motivationLetterUrl,
+      fullName, phoneNumber, emailAddress, currentLocation,
+      education, experience, skills,
+      availability, expectedRemuneration,
+      cvUrl, supportingDocuments
     } = req.body;
 
     // Basic validation
@@ -820,45 +857,42 @@ const createGuestRoleApplication = async (req, res) => {
       });
     }
 
-    if (!reason || reason.trim().length < 50) {
+    if (!motivationLetterUrl && (!reason || reason.trim().length < 50)) {
       return res.status(400).json({
         success: false,
-        message: 'Please provide a motivation of at least 50 characters.'
+        message: 'Please provide a motivation of at least 50 characters, or upload a motivation letter.'
       });
     }
 
     const normalizedAppliedRole = appliedRole.toLowerCase().replace(/ /g, '_');
 
-    // Validate job opening
-    if (!jobOpeningId) {
-      return res.status(400).json({
-        success: false,
-        message: 'A valid Job Opening ID is required to apply for a role.'
+    // Validate job opening — optional, only validate if provided
+    if (jobOpeningId) {
+      const jobOpening = await JobOpening.findByPk(jobOpeningId, {
+        include: [{ model: RoleApplication, as: 'applications', where: { status: 'approved' }, required: false }]
       });
-    }
 
-    const jobOpening = await JobOpening.findByPk(jobOpeningId, {
-      include: [{ model: RoleApplication, as: 'applications', where: { status: 'approved' }, required: false }]
-    });
-
-    if (!jobOpening) {
-      return res.status(404).json({ success: false, message: 'Job opening not found.' });
-    }
-    if (jobOpening.status !== 'active') {
-      return res.status(400).json({ success: false, message: 'This job opening is no longer active.' });
-    }
-    if (jobOpening.role !== normalizedAppliedRole) {
-      return res.status(400).json({
-        success: false,
-        message: `This job opening is for ${jobOpening.role}, but you are applying for ${normalizedAppliedRole}.`
-      });
-    }
-    if (jobOpening.deadline && new Date(jobOpening.deadline) < new Date()) {
-      return res.status(400).json({ success: false, message: 'The deadline for this job opening has passed.' });
-    }
-    const approvedCount = jobOpening.applications ? jobOpening.applications.length : 0;
-    if (approvedCount >= jobOpening.targetCount) {
-      return res.status(400).json({ success: false, message: 'This job opening has already been filled.' });
+      if (!jobOpening) {
+        return res.status(404).json({ success: false, message: 'Job opening not found.' });
+      }
+      if (jobOpening.status !== 'active') {
+        return res.status(400).json({ success: false, message: 'This job opening is no longer active.' });
+      }
+      if (jobOpening.role !== normalizedAppliedRole) {
+        return res.status(400).json({
+          success: false,
+          message: `This job opening is for ${jobOpening.role}, but you are applying for ${normalizedAppliedRole}.`
+        });
+      }
+      if (jobOpening.deadline && new Date(jobOpening.deadline) < new Date()) {
+        return res.status(400).json({ success: false, message: 'The deadline for this job opening has passed.' });
+      }
+      const approvedCount = jobOpening.applications ? jobOpening.applications.length : 0;
+      if (approvedCount >= jobOpening.targetCount) {
+        return res.status(400).json({ success: false, message: 'This job opening has already been filled.' });
+      }
+    } else {
+      console.log('ℹ️ createGuestRoleApplication: No jobOpeningId — open application accepted');
     }
 
     // Parse referees
@@ -903,7 +937,7 @@ const createGuestRoleApplication = async (req, res) => {
       guestEmail: guestEmail.trim().toLowerCase(),
       guestPhone: normalizeKenyanPhone(guestPhone) || guestPhone.trim(),
       appliedRole: normalizedAppliedRole,
-      reason: reason.trim(),
+      reason: reason ? reason.trim() : null,
       university: university || null,
       studentId: studentId || null,
       studentIdFrontUrl,
@@ -912,7 +946,20 @@ const createGuestRoleApplication = async (req, res) => {
       jobOpeningId,
       status: 'pending',
       ipAddress: req.ip,
-      userAgent: req.get('User-Agent')
+      userAgent: req.get('User-Agent'),
+      // Framework fields
+      fullName: fullName || guestName.trim(),
+      phoneNumber: phoneNumber || normalizeKenyanPhone(guestPhone) || guestPhone.trim(),
+      emailAddress: emailAddress || guestEmail.trim().toLowerCase(),
+      currentLocation: currentLocation || null,
+      education: education || null,
+      experience: experience || null,
+      skills: skills || null,
+      availability: availability || null,
+      expectedRemuneration: expectedRemuneration || null,
+      motivationLetterUrl: motivationLetterUrl || null,
+      cvUrl: cvUrl || null,
+      supportingDocuments: supportingDocuments ? (typeof supportingDocuments === 'string' ? JSON.parse(supportingDocuments) : supportingDocuments) : []
     });
 
     res.status(201).json({

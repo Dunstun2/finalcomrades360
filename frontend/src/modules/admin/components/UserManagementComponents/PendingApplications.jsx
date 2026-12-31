@@ -231,10 +231,13 @@ export default function PendingApplications() {
                     <td className="px-6 py-4">
                       <div className="space-y-1">
                         <div className="font-medium text-gray-900">
-                          {app.user?.email || 'Email not available'}
+                          {app.fullName || app.user?.name || app.guestName || '—'}
+                        </div>
+                        <div className="text-sm text-gray-600">
+                          {app.emailAddress || app.user?.email || app.guestEmail || 'Email not available'}
                         </div>
                         <div className="text-sm text-gray-500">
-                          {app.user?.phone || 'Phone not available'}
+                          {app.phoneNumber || app.user?.phone || app.guestPhone || 'Phone not available'}
                         </div>
                       </div>
                     </td>
@@ -437,35 +440,37 @@ const ReviewApplicationModal = ({ application, onClose, onSubmit, onActionChange
 
   // Document field data with proper URL construction
   const documentFields = {
+    studentIdFront: application.studentIdFrontUrl || application.studentIdFront,
+    studentIdBack: application.studentIdBackUrl || application.studentIdBack,
     nationalIdFront: application.nationalIdFrontUrl || application.nationalIdFront,
     nationalIdBack: application.nationalIdBackUrl || application.nationalIdBack,
-    studentIdFront: application.studentIdFrontUrl || application.studentIdFront,
-    studentIdBack: application.studentIdBackUrl || application.studentIdBack
   };
 
-  // Build full image URLs
-  const fileBase = import.meta.env.VITE_API_URL || '';
-  const imageUrls = {
-    nationalIdFront: documentFields.nationalIdFront ? `${fileBase}/uploads/${documentFields.nationalIdFront}` : null,
-    nationalIdBack: documentFields.nationalIdBack ? `${fileBase}/uploads/${documentFields.nationalIdBack}` : null,
-    studentIdFront: documentFields.studentIdFront ? `${fileBase}/uploads/${documentFields.studentIdFront}` : null,
-    studentIdBack: documentFields.studentIdBack ? `${fileBase}/uploads/${documentFields.studentIdBack}` : null
+  // Build full URLs for uploads — served at /uploads/, NOT under /api/
+  const buildUrl = (path) => {
+    if (!path) return null;
+    if (path.startsWith('http://') || path.startsWith('https://')) return path;
+    // Already a full /uploads/... path
+    if (path.startsWith('/uploads/')) return path;
+    if (path.startsWith('uploads/')) return `/${path}`;
+    // Relative path like "ids/filename.jpg" or "uuid.pdf"
+    return `/uploads/${path}`;
   };
+
+  const imageUrls = {
+    studentIdFront: buildUrl(documentFields.studentIdFront),
+    studentIdBack: buildUrl(documentFields.studentIdBack),
+    nationalIdFront: buildUrl(documentFields.nationalIdFront),
+    nationalIdBack: buildUrl(documentFields.nationalIdBack),
+  };
+
+  const motivationLetterUrl = application.motivationLetterUrl ? buildUrl(application.motivationLetterUrl) : null;
+  const cvUrl = application.cvUrl ? buildUrl(application.cvUrl) : null;
+  const supportingDocs = Array.isArray(application.supportingDocuments) ? application.supportingDocuments : [];
 
   // Check what documents are available
-  const hasNationalId = imageUrls.nationalIdFront || imageUrls.nationalIdBack;
   const hasStudentId = imageUrls.studentIdFront || imageUrls.studentIdBack;
-
-  // Debug logging
-  console.log('🔍 Document Debug for Application ID:', application.id);
-  console.log('📄 Document Fields:', documentFields);
-  console.log('🌐 Image URLs:', imageUrls);
-  console.log('📊 Has Documents:', { hasNationalId, hasStudentId });
-  console.log('🔧 Environment VITE_API_URL:', import.meta.env.VITE_API_URL);
-  console.log('🔧 Constructed URLs:', {
-    nationalIdFrontUrl: documentFields.nationalIdFront ? `${fileBase}/uploads/${documentFields.nationalIdFront}` : null,
-    nationalIdBackUrl: documentFields.nationalIdBack ? `${fileBase}/uploads/${documentFields.nationalIdBack}` : null
-  });
+  const hasNationalId = imageUrls.nationalIdFront || imageUrls.nationalIdBack;
 
   // Image modal state
   const [selectedImage, setSelectedImage] = useState(null);
@@ -493,23 +498,32 @@ const ReviewApplicationModal = ({ application, onClose, onSubmit, onActionChange
                 <div>
                   <label className="block text-sm font-medium text-gray-700">Name</label>
                   <div className="text-sm text-gray-900 bg-white p-2 border rounded">
-                    {application.user?.name || application.User?.name || `User ${application.userId}`}
+                    {application.fullName || application.user?.name || application.guestName || `User ${application.userId}` || 'N/A'}
                   </div>
                 </div>
 
                 <div>
                   <label className="block text-sm font-medium text-gray-700">Email</label>
                   <div className="text-sm text-gray-900 bg-white p-2 border rounded">
-                    {application.user?.email || application.User?.email || 'N/A'}
+                    {application.emailAddress || application.user?.email || application.guestEmail || 'N/A'}
                   </div>
                 </div>
 
                 <div>
                   <label className="block text-sm font-medium text-gray-700">Phone</label>
                   <div className="text-sm text-gray-900 bg-white p-2 border rounded">
-                    {application.user?.phone || application.User?.phone || 'N/A'}
+                    {application.phoneNumber || application.user?.phone || application.guestPhone || 'N/A'}
                   </div>
                 </div>
+
+                {application.currentLocation && (
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700">Location</label>
+                    <div className="text-sm text-gray-900 bg-white p-2 border rounded">
+                      {application.currentLocation}
+                    </div>
+                  </div>
+                )}
 
                 <div>
                   <label className="block text-sm font-medium text-gray-700">Applied Role</label>
@@ -692,15 +706,107 @@ const ReviewApplicationModal = ({ application, onClose, onSubmit, onActionChange
 
           {/* Right Column - Application Details */}
           <div className="space-y-4">
-            {/* Reason */}
+            {/* Reason / Motivation */}
             <div className="bg-yellow-50 rounded-lg p-4">
-              <h4 className="font-semibold text-gray-900 mb-3">Application Reason</h4>
+              <h4 className="font-semibold text-gray-900 mb-3">Motivation</h4>
               <div className="bg-white p-3 border rounded">
                 <div className="text-sm text-gray-900 whitespace-pre-wrap">
-                  {application.reason || 'No reason provided'}
+                  {application.reason || 'No typed motivation provided'}
                 </div>
               </div>
+              {motivationLetterUrl && (
+                <div className="mt-3">
+                  <a href={motivationLetterUrl} target="_blank" rel="noopener noreferrer"
+                    className="inline-flex items-center gap-2 px-3 py-2 bg-purple-100 text-purple-700 rounded-lg text-sm font-medium hover:bg-purple-200 transition-colors">
+                    📄 View Uploaded Motivation Letter
+                  </a>
+                </div>
+              )}
             </div>
+
+            {/* Qualifications */}
+            {(application.education || application.experience || application.skills) && (
+              <div className="bg-purple-50 rounded-lg p-4">
+                <h4 className="font-semibold text-gray-900 mb-3">Qualifications & Experience</h4>
+                <div className="space-y-3">
+                  {application.education && (
+                    <div>
+                      <label className="block text-sm font-medium text-gray-700">Education Level</label>
+                      <div className="text-sm text-gray-900 bg-white p-2 border rounded capitalize">
+                        {application.education.replace(/_/g, ' ')}
+                      </div>
+                    </div>
+                  )}
+                  {application.experience && (
+                    <div>
+                      <label className="block text-sm font-medium text-gray-700">Experience</label>
+                      <div className="text-sm text-gray-900 bg-white p-2 border rounded whitespace-pre-wrap">
+                        {application.experience}
+                      </div>
+                    </div>
+                  )}
+                  {application.skills && (
+                    <div>
+                      <label className="block text-sm font-medium text-gray-700">Skills</label>
+                      <div className="text-sm text-gray-900 bg-white p-2 border rounded whitespace-pre-wrap">
+                        {application.skills}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Availability & Remuneration */}
+            {(application.availability || application.expectedRemuneration) && (
+              <div className="bg-orange-50 rounded-lg p-4">
+                <h4 className="font-semibold text-gray-900 mb-3">Expectations</h4>
+                <div className="space-y-3">
+                  {application.availability && (
+                    <div>
+                      <label className="block text-sm font-medium text-gray-700">Availability</label>
+                      <div className="text-sm text-gray-900 bg-white p-2 border rounded">
+                        {application.availability}
+                      </div>
+                    </div>
+                  )}
+                  {application.expectedRemuneration && (
+                    <div>
+                      <label className="block text-sm font-medium text-gray-700">Expected Remuneration</label>
+                      <div className="text-sm text-gray-900 bg-white p-2 border rounded">
+                        {application.expectedRemuneration}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* CV */}
+            {cvUrl && (
+              <div className="bg-green-50 rounded-lg p-4">
+                <h4 className="font-semibold text-gray-900 mb-3">CV / Resume</h4>
+                <a href={cvUrl} target="_blank" rel="noopener noreferrer"
+                  className="inline-flex items-center gap-2 px-3 py-2 bg-green-100 text-green-700 rounded-lg text-sm font-medium hover:bg-green-200 transition-colors">
+                  📋 View CV
+                </a>
+              </div>
+            )}
+
+            {/* Supporting Documents */}
+            {supportingDocs.length > 0 && (
+              <div className="bg-gray-50 rounded-lg p-4">
+                <h4 className="font-semibold text-gray-900 mb-3">Supporting Documents</h4>
+                <div className="space-y-2">
+                  {supportingDocs.map((doc, i) => (
+                    <a key={i} href={buildUrl(doc.url)} target="_blank" rel="noopener noreferrer"
+                      className="flex items-center gap-2 px-3 py-2 bg-white border rounded-lg text-sm text-blue-600 hover:bg-blue-50 transition-colors">
+                      📎 {doc.name || `Document ${i + 1}`}
+                    </a>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {/* Admin Comments Section */}
             <div className="bg-white border rounded-lg p-4">

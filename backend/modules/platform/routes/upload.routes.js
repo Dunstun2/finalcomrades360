@@ -76,6 +76,42 @@ router.post("/multiple", upload.array("files", 10), compressUploadedImages, (req
   res.json({ urls });
 });
 
+// Job Opening Image Upload
+router.post("/job-opening-image", upload.single("image"), handleMulterError, compressUploadedImages, (req, res) => {
+  if (!req.file) return res.status(400).json({ success: false, error: "No image uploaded" });
+
+  const imageUrl = "/uploads/" + req.file.filename;
+  console.log('[Upload] Job opening image uploaded:', imageUrl);
+  res.json({ success: true, imageUrl });
+});
+
+// Supporting Document Upload (for applications)
+router.post("/supporting-document", upload.single("document"), handleMulterError, (req, res) => {
+  if (!req.file) return res.status(400).json({ success: false, error: "No document uploaded" });
+
+  const documentUrl = "/uploads/" + req.file.filename;
+  console.log('[Upload] Supporting document uploaded:', documentUrl);
+  res.json({ success: true, documentUrl });
+});
+
+// Motivation Letter Upload
+router.post("/motivation-letter", upload.single("document"), handleMulterError, (req, res) => {
+  if (!req.file) return res.status(400).json({ success: false, error: "No document uploaded" });
+
+  const documentUrl = "/uploads/" + req.file.filename;
+  console.log('[Upload] Motivation letter uploaded:', documentUrl);
+  res.json({ success: true, documentUrl });
+});
+
+// CV Upload
+router.post("/cv", upload.single("document"), handleMulterError, (req, res) => {
+  if (!req.file) return res.status(400).json({ success: false, error: "No document uploaded" });
+
+  const cvUrl = "/uploads/" + req.file.filename;
+  console.log('[Upload] CV uploaded:', cvUrl);
+  res.json({ success: true, cvUrl });
+});
+
 // @route   DELETE /api/upload/file
 // @desc    Permanently delete a file from the uploads directory
 // @access  Private (should be protected by auth in a real app, but matching existing pattern)
