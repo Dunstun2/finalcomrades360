@@ -105,35 +105,33 @@ const JobDetailModal = ({ opening, onClose, onApply }) => {
         {/* Scrollable body — image scrolls with content */}
         <div className="overflow-y-auto flex-1">
 
-          {/* Header image + title overlay */}
-          <div className="relative">
+          {/* Header image */}
+          <div className="bg-gray-50 border-b border-gray-100">
             {opening.imageUrl ? (
               <img
                 src={resolveImageUrl(opening.imageUrl)}
                 alt={opening.title}
-                className="w-full h-auto object-contain"
+                className="w-full h-auto max-h-[420px] object-contain mx-auto"
               />
             ) : (
               <div className={`w-full h-44 ${style.light} flex items-center justify-center`}>
                 <Icon className={`text-7xl ${style.text} opacity-30`} />
               </div>
             )}
-            <div className="absolute inset-0 bg-gradient-to-t from-black/60 to-transparent pointer-events-none" />
-            <div className="absolute bottom-4 left-4 right-4">
-              <div className="flex items-center gap-3">
-                <div className={`w-10 h-10 rounded-full ${style.bg} flex items-center justify-center shrink-0`}>
-                  <Icon className="text-white text-lg" />
-                </div>
-                <div>
-                  <h3 className="text-white font-bold text-lg leading-tight">{opening.title}</h3>
-                  <span className="text-white/80 text-xs capitalize">{opening.role?.replace(/_/g, ' ')}</span>
-                </div>
-              </div>
-            </div>
           </div>
 
           {/* Content */}
           <div className="p-5">
+            {/* Title header */}
+            <div className="flex items-center gap-3 mb-4 pb-4 border-b border-gray-100">
+              <div className={`w-10 h-10 rounded-full ${style.bg} flex items-center justify-center shrink-0`}>
+                <Icon className="text-white text-lg" />
+              </div>
+              <div>
+                <h3 className="text-gray-900 font-bold text-xl leading-tight">{opening.title}</h3>
+                <span className="text-gray-500 text-xs capitalize">{opening.role?.replace(/_/g, ' ')}</span>
+              </div>
+            </div>
 
             {/* Quick info pills */}
             <div className="flex flex-wrap gap-2 mb-5">
@@ -425,10 +423,14 @@ export default function WorkWithUs() {
               key={opening.id}
               className="rounded-xl border-2 border-gray-100 transition-all duration-300 hover:-translate-y-1 hover:shadow-lg flex flex-col bg-white shadow-sm overflow-hidden"
             >
-              {/* Cover image */}
-              <div className="w-full h-48 overflow-hidden bg-gradient-to-br from-blue-50 to-purple-50 flex items-center justify-center">
+              {/* Cover image — full uncropped view */}
+              <div className={`w-full ${opening.imageUrl ? 'bg-gray-50 border-b border-gray-100' : 'h-48 bg-gradient-to-br from-blue-50 to-purple-50'} flex items-center justify-center overflow-hidden`}>
                 {opening.imageUrl ? (
-                  <img src={resolveImageUrl(opening.imageUrl)} alt={opening.title} className="w-full h-full object-cover" />
+                  <img
+                    src={resolveImageUrl(opening.imageUrl)}
+                    alt={opening.title}
+                    className="w-full h-auto object-contain"
+                  />
                 ) : (
                   <Icon className={`text-6xl ${style.text} opacity-30`} />
                 )}
@@ -436,7 +438,7 @@ export default function WorkWithUs() {
 
               <div className="p-5 flex flex-col flex-grow">
                 {/* Title + deadline */}
-                <div className="flex items-start justify-between gap-2 mb-2">
+                <div className="flex items-start justify-between gap-2 mb-3">
                   <h3 className="text-lg font-bold text-gray-900">{opening.title}</h3>
                   {opening.deadline && (
                     <span className="text-xs text-red-500 flex items-center gap-1 shrink-0">
@@ -444,13 +446,6 @@ export default function WorkWithUs() {
                     </span>
                   )}
                 </div>
-
-                {/* Brief description snippet */}
-                {opening.description && (
-                  <p className="text-sm text-gray-600 line-clamp-2 mb-3">
-                    {opening.description}
-                  </p>
-                )}
 
                 {/* Quick tags */}
                 <div className="flex flex-wrap gap-1 mb-4">
@@ -462,11 +457,6 @@ export default function WorkWithUs() {
                   {opening.experienceRequired && (
                     <span className="text-xs bg-amber-50 text-amber-700 px-2 py-0.5 rounded-full">
                       Exp: {formatExperienceLabel(opening.experienceRequired)}
-                    </span>
-                  )}
-                  {opening.workingLocation && (
-                    <span className="text-xs bg-gray-100 text-gray-600 px-2 py-0.5 rounded-full flex items-center gap-1">
-                      <FaMapMarkerAlt className="text-xs" />{opening.workingLocation}
                     </span>
                   )}
                   {opening.targetCount > 0 && (

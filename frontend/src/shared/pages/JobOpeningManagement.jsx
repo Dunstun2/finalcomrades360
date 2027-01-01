@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useRef, useCallback } from 'react';
 import { jobOpeningApi } from '@/shared/services/api';
 import api from '@/shared/services/api';
 import { FaPlus, FaEdit, FaTrash, FaCheckCircle, FaTimesCircle, FaClock, FaImage, FaTimes, FaSave, FaRocket, FaFileContract, FaDownload } from 'react-icons/fa';
@@ -51,9 +51,11 @@ export default function JobOpeningManagement() {
     const [error, setError] = useState(null);
     const [showForm, setShowForm] = useState(false);
     const [editingId, setEditingId] = useState(null);
+    const [editingOriginalStatus, setEditingOriginalStatus] = useState(null);
     const [formData, setFormData] = useState(INITIAL_FORM_DATA);
     const [submitting, setSubmitting] = useState(false);
     const [savingDraft, setSavingDraft] = useState(false);
+    const [autoSaveState, setAutoSaveState] = useState('idle'); // 'idle' | 'saving' | 'saved' | 'error'
     const [uploadingImage, setUploadingImage] = useState(false);
     const [uploadingContract, setUploadingContract] = useState(false);
     const [imagePreview, setImagePreview] = useState(null);
@@ -61,82 +63,148 @@ export default function JobOpeningManagement() {
     const [hasLocalDraft, setHasLocalDraft] = useState(() => Boolean(readLocalDraft()));
     const [localSavedAt, setLocalSavedAt] = useState(() => readLocalDraft()?.savedAt || null);
 
+    // Refs to keep auto-save debouncing & server draft ID race-free
+    const autoDraftIdRef = useRef(null);
+    const isAutoSavingRef = useRef(false);
+    const lastServerSnapshotRef = useRef('');
+    const autoSaveTimerRef = useRef(null);
+
     // Dialog state
     const [dialog, setDialog] = useState({ isOpen: false, title: '', message: '', type: 'info' });
 
-    const fetchOpenings = async () => {
+    const fetchOpenings = useCallback(async (silent = false) => {
         try {
-            setLoading(true);
+            if (!silent) setLoading(true);
             const res = await jobOpeningApi.getAll();
             setOpenings(res.data?.data || []);
             setError(null);
         } catch (err) {
             console.error('Failed to fetch job openings:', err);
-            setError('Failed to load job openings. Please try again.');
+            if (!silent) setError('Failed to load job openings. Please try again.');
         } finally {
-            setLoading(false);
+            if (!silent) setLoading(false);
         }
-    };
+    }, []);
 
     useEffect(() => {
         fetchOpenings();
-    }, []);
+    }, [fetchOpenings]);
 
-    // Auto-save unsaved new job opening progress to localStorage
+    const hasMeaningfulFormContent = (data) => Boolean(
+        data.title?.trim() ||
+        data.description?.trim() ||
+        data.imageUrl ||
+        data.jobDescription?.trim() ||
+        data.responsibilities?.trim() ||
+        data.requirements?.trim() ||
+        data.qualifications?.trim() ||
+        data.skillsRequired?.trim() ||
+        data.workingLocation?.trim() ||
+        data.remuneration?.trim() ||
+        data.benefits?.trim() ||
+        data.reportingStructure?.trim() ||
+        data.applicationProcedure?.trim() ||
+        data.selectionProcess?.trim() ||
+        data.contractDocumentUrl
+    );
+
+    const isAutoDraftEligible = showForm && (!editingId || editingOriginalStatus === 'draft');
+
+    // Sync draft automatically to BOTH localStorage and the backend database
+    const persistDraftToServer = useCallback(async (dataSnapshot) => {
+        if (!hasMeaningfulFormContent(dataSnapshot)) return;
+        if (isAutoSavingRef.current) return;
+
+        const payload = { ...dataSnapshot, status: 'draft' };
+        const serialized = JSON.stringify(payload);
+        if (serialized === lastServerSnapshotRef.current) return;
+
+        isAutoSavingRef.current = true;
+        setAutoSaveState('saving');
+        try {
+            const targetId = autoDraftIdRef.current;
+            if (targetId) {
+                await jobOpeningApi.update(targetId, payload);
+            } else {
+                const res = await jobOpeningApi.create(payload);
+                const createdId = res.data?.data?.id;
+                if (createdId) {
+                    autoDraftIdRef.current = createdId;
+                    setEditingId(createdId);
+                    setEditingOriginalStatus('draft');
+                }
+            }
+            lastServerSnapshotRef.current = serialized;
+            const savedAt = new Date().toISOString();
+            setLocalSavedAt(savedAt);
+            setAutoSaveState('saved');
+            clearLocalDraft();
+            fetchOpenings(true);
+        } catch (err) {
+            console.error('Automatic draft save failed:', err);
+            setAutoSaveState('error');
+        } finally {
+            isAutoSavingRef.current = false;
+        }
+    }, [fetchOpenings]);
+
+    // Auto-save progress immediately to localStorage and debounced (~1.2s) to the backend
     useEffect(() => {
-        if (!showForm || editingId) return;
-
-        const hasMeaningfulContent = Boolean(
-            formData.title?.trim() ||
-            formData.description?.trim() ||
-            formData.imageUrl ||
-            formData.jobDescription?.trim() ||
-            formData.responsibilities?.trim() ||
-            formData.requirements?.trim() ||
-            formData.qualifications?.trim() ||
-            formData.skillsRequired?.trim() ||
-            formData.workingLocation?.trim() ||
-            formData.remuneration?.trim() ||
-            formData.benefits?.trim() ||
-            formData.reportingStructure?.trim() ||
-            formData.applicationProcedure?.trim() ||
-            formData.selectionProcess?.trim() ||
-            formData.contractDocumentUrl
-        );
-
-        if (!hasMeaningfulContent) return;
+        if (!isAutoDraftEligible) return;
+        if (!hasMeaningfulFormContent(formData)) return;
 
         const savedAt = new Date().toISOString();
         try {
-            localStorage.setItem(LOCAL_DRAFT_KEY, JSON.stringify({
-                formData,
-                imagePreview,
-                currentSection,
-                savedAt
-            }));
-            setHasLocalDraft(true);
+            if (!autoDraftIdRef.current) {
+                localStorage.setItem(LOCAL_DRAFT_KEY, JSON.stringify({
+                    formData,
+                    imagePreview,
+                    currentSection,
+                    savedAt
+                }));
+                setHasLocalDraft(true);
+            }
             setLocalSavedAt(savedAt);
         } catch { /* ignore storage quota errors */ }
-    }, [formData, imagePreview, currentSection, showForm, editingId]);
+
+        if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
+        autoSaveTimerRef.current = setTimeout(() => {
+            persistDraftToServer(formData);
+        }, 1200);
+
+        return () => {
+            if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
+        };
+    }, [formData, imagePreview, currentSection, isAutoDraftEligible, persistDraftToServer]);
 
     const clearLocalDraft = () => {
         try { localStorage.removeItem(LOCAL_DRAFT_KEY); } catch { /* ignore */ }
         setHasLocalDraft(false);
-        setLocalSavedAt(null);
     };
 
     const resetFormState = () => {
+        if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
+        autoDraftIdRef.current = null;
+        lastServerSnapshotRef.current = '';
         setEditingId(null);
+        setEditingOriginalStatus(null);
+        setAutoSaveState('idle');
         setFormData(INITIAL_FORM_DATA);
         setImagePreview(null);
         setCurrentSection(1);
     };
 
     const openNewOpeningModal = () => {
+        if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
+        autoDraftIdRef.current = null;
+        lastServerSnapshotRef.current = '';
         setEditingId(null);
+        setEditingOriginalStatus('draft');
+        setAutoSaveState('idle');
+
         const saved = readLocalDraft();
         if (saved?.formData) {
-            setFormData({ ...INITIAL_FORM_DATA, ...saved.formData });
+            setFormData({ ...INITIAL_FORM_DATA, ...saved.formData, status: saved.formData.status || 'active' });
             setImagePreview(saved.imagePreview || saved.formData.imageUrl || null);
             setCurrentSection(saved.currentSection || 1);
             setLocalSavedAt(saved.savedAt || null);
@@ -144,23 +212,25 @@ export default function JobOpeningManagement() {
             setFormData(INITIAL_FORM_DATA);
             setImagePreview(null);
             setCurrentSection(1);
+            setLocalSavedAt(null);
         }
         setShowForm(true);
     };
 
     const handleDiscardLocalDraft = () => {
         clearLocalDraft();
+        setLocalSavedAt(null);
         resetFormState();
     };
 
     const handleEdit = (opening) => {
-        setEditingId(opening.id);
-        setFormData({
+        if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
+        const mapped = {
             role: opening.role,
-            title: opening.title,
-            description: opening.description,
+            title: opening.title === 'Untitled Job Opening' ? '' : (opening.title || ''),
+            description: opening.description || '',
             imageUrl: opening.imageUrl || '',
-            targetCount: opening.targetCount,
+            targetCount: opening.targetCount || 1,
             deadline: opening.deadline ? new Date(opening.deadline).toISOString().split('T')[0] : '',
             status: opening.status,
             jobDescription: opening.jobDescription || '',
@@ -179,7 +249,14 @@ export default function JobOpeningManagement() {
             selectionProcess: opening.selectionProcess || '',
             contractDocumentUrl: opening.contractDocumentUrl || '',
             contractDocumentName: opening.contractDocumentName || ''
-        });
+        };
+        autoDraftIdRef.current = opening.status === 'draft' ? opening.id : null;
+        lastServerSnapshotRef.current = opening.status === 'draft' ? JSON.stringify({ ...mapped, status: 'draft' }) : '';
+        setEditingId(opening.id);
+        setEditingOriginalStatus(opening.status);
+        setAutoSaveState(opening.status === 'draft' ? 'saved' : 'idle');
+        setLocalSavedAt(opening.updatedAt || null);
+        setFormData(mapped);
         setImagePreview(opening.imageUrl || null);
         setShowForm(true);
         setCurrentSection(1);
@@ -285,11 +362,17 @@ export default function JobOpeningManagement() {
             setCurrentSection(prev => Math.min(6, prev + 1));
             return;
         }
-        const isDraftStatus = formData.status === 'draft';
+        if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
+
+        // When submitting from the final Publish button on a draft row, promote to active unless user explicitly chose closed/filled/draft
+        const targetStatus = (editingOriginalStatus === 'draft' && formData.status === 'draft')
+            ? 'active'
+            : (formData.status || 'active');
+        const isDraftStatus = targetStatus === 'draft';
         setSubmitting(true);
         try {
             if (!isDraftStatus) {
-                if (!formData.title?.trim()) {
+                if (!formData.title?.trim() || formData.title.trim() === 'Untitled Job Opening') {
                     setCurrentSection(1);
                     setDialog({ isOpen: true, title: 'Error', message: 'Please provide a job title before publishing.', type: 'error' });
                     setSubmitting(false);
@@ -309,17 +392,21 @@ export default function JobOpeningManagement() {
                 }
             }
 
-            const payload = editingId
-                ? formData
-                : { ...formData, status: formData.status || 'active' };
+            const payload = { ...formData, status: targetStatus };
 
             if (editingId) {
                 await jobOpeningApi.update(editingId, payload);
-                setDialog({ isOpen: true, title: 'Updated', message: isDraftStatus ? 'Draft updated successfully.' : 'Job opening updated successfully.', type: 'success' });
+                clearLocalDraft();
+                setDialog({
+                    isOpen: true,
+                    title: isDraftStatus ? 'Updated' : 'Published',
+                    message: isDraftStatus ? 'Draft updated successfully.' : 'Job opening saved and published!',
+                    type: 'success'
+                });
             } else {
                 await jobOpeningApi.create(payload);
                 clearLocalDraft();
-                setDialog({ isOpen: true, title: 'Created', message: isDraftStatus ? 'Job opening saved as draft.' : 'Job opening created successfully.', type: 'success' });
+                setDialog({ isOpen: true, title: 'Created', message: isDraftStatus ? 'Job opening saved as draft.' : 'Job opening created and published!', type: 'success' });
             }
             setShowForm(false);
             resetFormState();
@@ -332,6 +419,7 @@ export default function JobOpeningManagement() {
     };
 
     const handleSaveAsDraft = async () => {
+        if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
         setSavingDraft(true);
         try {
             const draftPayload = {
@@ -785,18 +873,34 @@ export default function JobOpeningManagement() {
                     <div className="bg-white rounded-xl shadow-xl w-full max-w-3xl my-8">
                         <div className="p-6">
                             <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
-                                <h2 className="text-xl font-bold">{editingId ? 'Edit Job Opening' : 'Create New Job Opening'}</h2>
-                                {!editingId && hasLocalDraft && (
-                                    <div className="flex items-center gap-2 text-xs text-amber-700 bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-full">
+                                <h2 className="text-xl font-bold">
+                                    {editingId && editingOriginalStatus !== 'draft'
+                                        ? 'Edit Job Opening'
+                                        : editingId
+                                            ? 'Edit Draft Job Opening'
+                                            : 'Create New Job Opening'}
+                                </h2>
+                                {isAutoDraftEligible && (
+                                    <div className="flex items-center gap-2 text-xs px-2.5 py-1 rounded-full border bg-amber-50 border-amber-200 text-amber-800">
                                         <FaSave />
-                                        <span>Auto-saved locally</span>
-                                        <button
-                                            type="button"
-                                            onClick={handleDiscardLocalDraft}
-                                            className="underline font-semibold ml-1 hover:text-amber-900"
-                                        >
-                                            Discard
-                                        </button>
+                                        <span>
+                                            {autoSaveState === 'saving'
+                                                ? 'Auto-saving draft...'
+                                                : autoSaveState === 'saved'
+                                                    ? `Draft auto-saved${localSavedAt ? ` at ${new Date(localSavedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ''}`
+                                                    : autoSaveState === 'error'
+                                                        ? 'Saved locally (offline)'
+                                                        : 'Auto-draft enabled'}
+                                        </span>
+                                        {hasLocalDraft && !editingId && (
+                                            <button
+                                                type="button"
+                                                onClick={handleDiscardLocalDraft}
+                                                className="underline font-semibold ml-1 hover:text-amber-950"
+                                            >
+                                                Discard
+                                            </button>
+                                        )}
                                     </div>
                                 )}
                             </div>
@@ -866,9 +970,13 @@ export default function JobOpeningManagement() {
                                                 type="button"
                                                 onClick={handleSubmit}
                                                 disabled={submitting || savingDraft}
-                                                className="btn btn-primary min-w-[120px]"
+                                                className="btn btn-primary min-w-[140px]"
                                             >
-                                                {submitting ? 'Saving...' : (editingId ? 'Save Changes' : 'Save & Publish')}
+                                                {submitting
+                                                    ? 'Saving...'
+                                                    : (!editingId || editingOriginalStatus === 'draft')
+                                                        ? 'Save & Publish'
+                                                        : 'Save Changes'}
                                             </button>
                                         )}
                                     </div>
