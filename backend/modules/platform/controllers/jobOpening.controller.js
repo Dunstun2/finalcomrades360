@@ -10,7 +10,7 @@ const createJobOpening = async (req, res) => {
             skillsRequired, experienceRequired, workingLocation, workingHours,
             employmentType, remuneration, benefits, reportingStructure,
             applicationProcedure, selectionProcess,
-            targetCount, deadline, adminId
+            targetCount, deadline
         } = req.body;
 
         if (!role || !title || !description || !targetCount) {
@@ -48,7 +48,7 @@ const createJobOpening = async (req, res) => {
             selectionProcess,
             targetCount,
             deadline,
-            createdBy: adminId,
+            createdBy: req.user?.id || null, // Get from authenticated user
             status: 'active'
         });
 
