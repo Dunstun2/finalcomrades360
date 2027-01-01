@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { jobOpeningApi } from '@/shared/services/api';
-import { FaPlus, FaEdit, FaTrash, FaCheckCircle, FaTimesCircle, FaClock } from 'react-icons/fa';
+import api from '@/shared/services/api';
+import { FaPlus, FaEdit, FaTrash, FaCheckCircle, FaTimesCircle, FaClock, FaImage, FaTimes } from 'react-icons/fa';
 import CustomDialog from '@/shared/components/CustomDialog';
 
 export default function JobOpeningManagement() {
@@ -10,15 +11,34 @@ export default function JobOpeningManagement() {
     const [showForm, setShowForm] = useState(false);
     const [editingId, setEditingId] = useState(null);
     const [formData, setFormData] = useState({
+        // Basic fields
         role: 'seller',
         title: '',
         description: '',
-        requirements: '',
+        imageUrl: '',
         targetCount: 1,
         deadline: '',
-        status: 'active'
+        status: 'active',
+        // Framework fields
+        jobDescription: '',
+        responsibilities: '',
+        requirements: '',
+        qualifications: '',
+        skillsRequired: '',
+        experienceRequired: 'not_required',
+        workingLocation: '',
+        workingHours: 'flexible',
+        employmentType: 'commission',
+        remuneration: '',
+        benefits: '',
+        reportingStructure: '',
+        applicationProcedure: '',
+        selectionProcess: ''
     });
     const [submitting, setSubmitting] = useState(false);
+    const [uploadingImage, setUploadingImage] = useState(false);
+    const [imagePreview, setImagePreview] = useState(null);
+    const [currentSection, setCurrentSection] = useState(1);
 
     // Dialog state
     const [dialog, setDialog] = useState({ isOpen: false, title: '', message: '', type: 'info' });
@@ -47,12 +67,28 @@ export default function JobOpeningManagement() {
             role: opening.role,
             title: opening.title,
             description: opening.description,
-            requirements: opening.requirements || '',
+            imageUrl: opening.imageUrl || '',
             targetCount: opening.targetCount,
             deadline: opening.deadline ? new Date(opening.deadline).toISOString().split('T')[0] : '',
-            status: opening.status
+            status: opening.status,
+            jobDescription: opening.jobDescription || '',
+            responsibilities: opening.responsibilities || '',
+            requirements: opening.requirements || '',
+            qualifications: opening.qualifications || '',
+            skillsRequired: opening.skillsRequired || '',
+            experienceRequired: opening.experienceRequired || 'not_required',
+            workingLocation: opening.workingLocation || '',
+            workingHours: opening.workingHours || 'flexible',
+            employmentType: opening.employmentType || 'commission',
+            remuneration: opening.remuneration || '',
+            benefits: opening.benefits || '',
+            reportingStructure: opening.reportingStructure || '',
+            applicationProcedure: opening.applicationProcedure || '',
+            selectionProcess: opening.selectionProcess || ''
         });
+        setImagePreview(opening.imageUrl || null);
         setShowForm(true);
+        setCurrentSection(1);
     };
 
     const handleDelete = async (id) => {
@@ -66,10 +102,52 @@ export default function JobOpeningManagement() {
         }
     };
 
+    const handleImageUpload = async (e) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+
+        if (!file.type.startsWith('image/')) {
+            setDialog({ isOpen: true, title: 'Error', message: 'Please select an image file.', type: 'error' });
+            return;
+        }
+
+        if (file.size > 5 * 1024 * 1024) {
+            setDialog({ isOpen: true, title: 'Error', message: 'Image size must be less than 5MB.', type: 'error' });
+            return;
+        }
+
+        setUploadingImage(true);
+        try {
+            const formDataUpload = new FormData();
+            formDataUpload.append('image', file);
+
+            const res = await api.post('/upload/job-opening-image', formDataUpload, {
+                headers: { 'Content-Type': 'multipart/form-data' }
+            });
+
+            if (res.data?.success && res.data?.imageUrl) {
+                setFormData(prev => ({ ...prev, imageUrl: res.data.imageUrl }));
+                setImagePreview(res.data.imageUrl);
+                setDialog({ isOpen: true, title: 'Success', message: 'Image uploaded successfully.', type: 'success' });
+            }
+        } catch (err) {
+            console.error('Image upload failed:', err);
+            setDialog({ isOpen: true, title: 'Error', message: 'Failed to upload image.', type: 'error' });
+        } finally {
+            setUploadingImage(false);
+        }
+    };
+
     const handleSubmit = async (e) => {
         e.preventDefault();
         setSubmitting(true);
         try {
+            if (!formData.imageUrl) {
+                setDialog({ isOpen: true, title: 'Error', message: 'Please upload a cover image for the job opening.', type: 'error' });
+                setSubmitting(false);
+                return;
+            }
+
             if (editingId) {
                 await jobOpeningApi.update(editingId, formData);
                 setDialog({ isOpen: true, title: 'Updated', message: 'Job opening updated successfully.', type: 'success' });
@@ -79,7 +157,14 @@ export default function JobOpeningManagement() {
             }
             setShowForm(false);
             setEditingId(null);
-            setFormData({ role: 'seller', title: '', description: '', requirements: '', targetCount: 1, deadline: '', status: 'active' });
+            setFormData({
+                role: 'seller', title: '', description: '', imageUrl: '', targetCount: 1, deadline: '', status: 'active',
+                jobDescription: '', responsibilities: '', requirements: '', qualifications: '', skillsRequired: '',
+                experienceRequired: 'not_required', workingLocation: '', workingHours: 'flexible', employmentType: 'commission',
+                remuneration: '', benefits: '', reportingStructure: '', applicationProcedure: '', selectionProcess: ''
+            });
+            setImagePreview(null);
+            setCurrentSection(1);
             fetchOpenings();
         } catch (err) {
             setDialog({ isOpen: true, title: 'Error', message: err.response?.data?.message || 'Failed to save.', type: 'error' });
@@ -97,12 +182,314 @@ export default function JobOpeningManagement() {
         }
     };
 
+    const renderFormSection = () => {
+        switch (currentSection) {
+            case 1: // Basic Information
+                return (
+                    <div className="space-y-4">
+                        <h3 className="text-lg font-semibold text-gray-900 border-b pb-2">Section 1: Basic Information</h3>
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                            <div>
+                                <label className="block text-sm font-medium mb-1">Role Type <span className="text-red-500">*</span></label>
+                                <select
+                                    value={formData.role}
+                                    onChange={e => setFormData({ ...formData, role: e.target.value })}
+                                    className="w-full p-2 border rounded-lg"
+                                    required
+                                >
+                                    <option value="seller">Seller</option>
+                                    <option value="marketer">Marketer</option>
+                                    <option value="delivery_agent">Delivery Agent</option>
+                                    <option value="service_provider">Service Provider</option>
+                                </select>
+                            </div>
+                            <div>
+                                <label className="block text-sm font-medium mb-1">Number of Positions <span className="text-red-500">*</span></label>
+                                <input
+                                    type="number" min="1"
+                                    value={formData.targetCount}
+                                    onChange={e => setFormData({ ...formData, targetCount: e.target.value })}
+                                    className="w-full p-2 border rounded-lg"
+                                    required
+                                />
+                            </div>
+                        </div>
+                        <div>
+                            <label className="block text-sm font-medium mb-1">Job Title <span className="text-red-500">*</span></label>
+                            <input
+                                type="text"
+                                value={formData.title}
+                                onChange={e => setFormData({ ...formData, title: e.target.value })}
+                                className="w-full p-2 border rounded-lg"
+                                placeholder="e.g. Campus Delivery Agent - North Campus"
+                                required
+                            />
+                        </div>
+                        <div>
+                            <label className="block text-sm font-medium mb-1">Cover Image <span className="text-red-500">*</span></label>
+                            <div className="space-y-3">
+                                {imagePreview && (
+                                    <div className="relative w-full h-48 rounded-lg overflow-hidden border-2 border-gray-200 bg-gray-50">
+                                        <img
+                                            src={imagePreview}
+                                            alt="Job opening preview"
+                                            className="w-full h-full object-contain"
+                                        />
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                setImagePreview(null);
+                                                setFormData({ ...formData, imageUrl: '' });
+                                            }}
+                                            className="absolute top-2 right-2 p-2 bg-red-500 text-white rounded-full hover:bg-red-600 transition-colors"
+                                        >
+                                            <FaTimes />
+                                        </button>
+                                    </div>
+                                )}
+                                <label className="cursor-pointer block">
+                                    <div className="flex items-center justify-center gap-2 px-4 py-2 bg-blue-50 text-blue-600 border-2 border-blue-200 rounded-lg hover:bg-blue-100 transition-colors">
+                                        <FaImage />
+                                        <span className="text-sm font-medium">
+                                            {uploadingImage ? 'Uploading...' : imagePreview ? 'Change Image' : 'Upload Image'}
+                                        </span>
+                                    </div>
+                                    <input
+                                        type="file"
+                                        accept="image/*"
+                                        onChange={handleImageUpload}
+                                        disabled={uploadingImage}
+                                        className="hidden"
+                                    />
+                                </label>
+                            </div>
+                        </div>
+                        <div>
+                            <label className="block text-sm font-medium mb-1">Application Deadline</label>
+                            <input
+                                type="date"
+                                value={formData.deadline}
+                                onChange={e => setFormData({ ...formData, deadline: e.target.value })}
+                                className="w-full p-2 border rounded-lg"
+                            />
+                        </div>
+                    </div>
+                );
+
+            case 2: // Job Description
+                return (
+                    <div className="space-y-4">
+                        <h3 className="text-lg font-semibold text-gray-900 border-b pb-2">Section 2: Job Description</h3>
+                        <div>
+                            <label className="block text-sm font-medium mb-1">Brief Description <span className="text-red-500">*</span></label>
+                            <textarea
+                                value={formData.description}
+                                onChange={e => setFormData({ ...formData, description: e.target.value })}
+                                className="w-full p-2 border rounded-lg h-20"
+                                placeholder="Short summary of the position..."
+                                required
+                            />
+                        </div>
+                        <div>
+                            <label className="block text-sm font-medium mb-1">What the Person Will Be Doing</label>
+                            <textarea
+                                value={formData.jobDescription}
+                                onChange={e => setFormData({ ...formData, jobDescription: e.target.value })}
+                                className="w-full p-2 border rounded-lg h-24"
+                                placeholder="Detailed description of day-to-day activities..."
+                            />
+                        </div>
+                        <div>
+                            <label className="block text-sm font-medium mb-1">Key Responsibilities (one per line)</label>
+                            <textarea
+                                value={formData.responsibilities}
+                                onChange={e => setFormData({ ...formData, responsibilities: e.target.value })}
+                                className="w-full p-2 border rounded-lg h-32"
+                                placeholder="Pick up orders from sellers&#10;Deliver to customers on time&#10;Handle cash payments..."
+                            />
+                        </div>
+                    </div>
+                );
+
+            case 3: // Requirements
+                return (
+                    <div className="space-y-4">
+                        <h3 className="text-lg font-semibold text-gray-900 border-b pb-2">Section 3: Requirements</h3>
+                        <div>
+                            <label className="block text-sm font-medium mb-1">General Requirements (one per line)</label>
+                            <textarea
+                                value={formData.requirements}
+                                onChange={e => setFormData({ ...formData, requirements: e.target.value })}
+                                className="w-full p-2 border rounded-lg h-24"
+                                placeholder="Must have a smartphone&#10;Available on weekends..."
+                            />
+                        </div>
+                        <div>
+                            <label className="block text-sm font-medium mb-1">Qualifications (Academic/Professional)</label>
+                            <textarea
+                                value={formData.qualifications}
+                                onChange={e => setFormData({ ...formData, qualifications: e.target.value })}
+                                className="w-full p-2 border rounded-lg h-20"
+                                placeholder="e.g. KCSE Certificate, Diploma in Marketing..."
+                            />
+                        </div>
+                        <div>
+                            <label className="block text-sm font-medium mb-1">Skills Required</label>
+                            <textarea
+                                value={formData.skillsRequired}
+                                onChange={e => setFormData({ ...formData, skillsRequired: e.target.value })}
+                                className="w-full p-2 border rounded-lg h-20"
+                                placeholder="Communication, computer skills, marketing..."
+                            />
+                        </div>
+                        <div>
+                            <label className="block text-sm font-medium mb-1">Experience Required</label>
+                            <select
+                                value={formData.experienceRequired}
+                                onChange={e => setFormData({ ...formData, experienceRequired: e.target.value })}
+                                className="w-full p-2 border rounded-lg"
+                            >
+                                <option value="not_required">Not Required</option>
+                                <option value="0-1_years">0-1 years</option>
+                                <option value="1-3_years">1-3 years</option>
+                                <option value="3+_years">3+ years</option>
+                            </select>
+                        </div>
+                    </div>
+                );
+
+            case 4: // Work Conditions
+                return (
+                    <div className="space-y-4">
+                        <h3 className="text-lg font-semibold text-gray-900 border-b pb-2">Section 4: Work Conditions</h3>
+                        <div>
+                            <label className="block text-sm font-medium mb-1">Working Location</label>
+                            <input
+                                type="text"
+                                value={formData.workingLocation}
+                                onChange={e => setFormData({ ...formData, workingLocation: e.target.value })}
+                                className="w-full p-2 border rounded-lg"
+                                placeholder="e.g. Nairobi CBD, Remote, Multiple Locations"
+                            />
+                        </div>
+                        <div>
+                            <label className="block text-sm font-medium mb-1">Working Hours</label>
+                            <select
+                                value={formData.workingHours}
+                                onChange={e => setFormData({ ...formData, workingHours: e.target.value })}
+                                className="w-full p-2 border rounded-lg"
+                            >
+                                <option value="full-time">Full-time</option>
+                                <option value="part-time">Part-time</option>
+                                <option value="flexible">Flexible</option>
+                                <option value="shifts">Shifts</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label className="block text-sm font-medium mb-1">Employment Type</label>
+                            <select
+                                value={formData.employmentType}
+                                onChange={e => setFormData({ ...formData, employmentType: e.target.value })}
+                                className="w-full p-2 border rounded-lg"
+                            >
+                                <option value="permanent">Permanent</option>
+                                <option value="contract">Contract</option>
+                                <option value="casual">Casual</option>
+                                <option value="internship">Internship</option>
+                                <option value="commission">Commission-based</option>
+                            </select>
+                        </div>
+                    </div>
+                );
+
+            case 5: // Compensation
+                return (
+                    <div className="space-y-4">
+                        <h3 className="text-lg font-semibold text-gray-900 border-b pb-2">Section 5: Compensation</h3>
+                        <div>
+                            <label className="block text-sm font-medium mb-1">Remuneration Structure</label>
+                            <textarea
+                                value={formData.remuneration}
+                                onChange={e => setFormData({ ...formData, remuneration: e.target.value })}
+                                className="w-full p-2 border rounded-lg h-24"
+                                placeholder="e.g. KSh 50 per delivery + bonuses&#10;OR Monthly salary: KSh 25,000&#10;OR 10% commission per sale"
+                            />
+                        </div>
+                        <div>
+                            <label className="block text-sm font-medium mb-1">Benefits (one per line)</label>
+                            <textarea
+                                value={formData.benefits}
+                                onChange={e => setFormData({ ...formData, benefits: e.target.value })}
+                                className="w-full p-2 border rounded-lg h-24"
+                                placeholder="Transport allowance&#10;Meal vouchers&#10;Training opportunities..."
+                            />
+                        </div>
+                    </div>
+                );
+
+            case 6: // Management & Process
+                return (
+                    <div className="space-y-4">
+                        <h3 className="text-lg font-semibold text-gray-900 border-b pb-2">Section 6: Management & Process</h3>
+                        <div>
+                            <label className="block text-sm font-medium mb-1">Reporting Structure</label>
+                            <input
+                                type="text"
+                                value={formData.reportingStructure}
+                                onChange={e => setFormData({ ...formData, reportingStructure: e.target.value })}
+                                className="w-full p-2 border rounded-lg"
+                                placeholder="e.g. Reports to Logistics Manager"
+                            />
+                        </div>
+                        <div>
+                            <label className="block text-sm font-medium mb-1">Application Procedure</label>
+                            <textarea
+                                value={formData.applicationProcedure}
+                                onChange={e => setFormData({ ...formData, applicationProcedure: e.target.value })}
+                                className="w-full p-2 border rounded-lg h-20"
+                                placeholder="How and where to apply..."
+                            />
+                        </div>
+                        <div>
+                            <label className="block text-sm font-medium mb-1">Selection Process</label>
+                            <textarea
+                                value={formData.selectionProcess}
+                                onChange={e => setFormData({ ...formData, selectionProcess: e.target.value })}
+                                className="w-full p-2 border rounded-lg h-20"
+                                placeholder="e.g. Online application → Phone interview → Practical test"
+                            />
+                        </div>
+                        <div>
+                            <label className="block text-sm font-medium mb-1">Status</label>
+                            <select
+                                value={formData.status}
+                                onChange={e => setFormData({ ...formData, status: e.target.value })}
+                                className="w-full p-2 border rounded-lg"
+                                required
+                            >
+                                <option value="active">Active</option>
+                                <option value="closed">Closed</option>
+                                <option value="filled">Filled</option>
+                            </select>
+                        </div>
+                    </div>
+                );
+
+            default:
+                return null;
+        }
+    };
+
     return (
         <div className="container-fluid p-4">
             <div className="flex justify-between items-center mb-6">
                 <h1 className="text-2xl font-bold text-gray-800">Job Opening Management</h1>
                 <button
-                    onClick={() => { setEditingId(null); setShowForm(true); }}
+                    onClick={() => {
+                        setEditingId(null);
+                        setShowForm(true);
+                        setCurrentSection(1);
+                    }}
                     className="btn btn-primary flex items-center gap-2"
                 >
                     <FaPlus /> New Opening
@@ -112,107 +499,67 @@ export default function JobOpeningManagement() {
             {error && <div className="p-4 mb-4 bg-red-50 text-red-600 rounded-lg">{error}</div>}
 
             {showForm && (
-                <div className="fixed inset-0 bg-black bg-opacity-50 z-[100] flex items-center justify-center p-4">
-                    <div className="bg-white rounded-xl shadow-xl w-full max-w-2xl max-h-[90vh] overflow-y-auto p-6">
-                        <h2 className="text-xl font-bold mb-4">{editingId ? 'Edit Job Opening' : 'Create New Job Opening'}</h2>
-                        <form onSubmit={handleSubmit} className="space-y-4">
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                                <div>
-                                    <label className="block text-sm font-medium mb-1">Role Type</label>
-                                    <select
-                                        value={formData.role}
-                                        onChange={e => setFormData({ ...formData, role: e.target.value })}
-                                        className="w-full p-2 border rounded-lg"
-                                        required
+                <div className="fixed inset-0 bg-black bg-opacity-50 z-[100] flex items-center justify-center p-4 overflow-y-auto">
+                    <div className="bg-white rounded-xl shadow-xl w-full max-w-3xl my-8">
+                        <div className="p-6">
+                            <h2 className="text-xl font-bold mb-4">{editingId ? 'Edit Job Opening' : 'Create New Job Opening'}</h2>
+
+                            {/* Progress Indicator */}
+                            <div className="flex items-center justify-between mb-6">
+                                {[1, 2, 3, 4, 5, 6].map(num => (
+                                    <div key={num} className="flex items-center">
+                                        <div className={`w-8 h-8 rounded-full flex items-center justify-center text-xs font-semibold ${currentSection === num ? 'bg-blue-600 text-white' :
+                                                currentSection > num ? 'bg-green-500 text-white' :
+                                                    'bg-gray-200 text-gray-600'
+                                            }`}>
+                                            {num}
+                                        </div>
+                                        {num < 6 && <div className="w-8 h-1 bg-gray-200 mx-1"></div>}
+                                    </div>
+                                ))}
+                            </div>
+
+                            <form onSubmit={handleSubmit}>
+                                <div className="max-h-[60vh] overflow-y-auto px-2">
+                                    {renderFormSection()}
+                                </div>
+
+                                <div className="flex justify-between gap-3 mt-6 pt-4 border-t">
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            if (currentSection === 1) {
+                                                setShowForm(false);
+                                            } else {
+                                                setCurrentSection(currentSection - 1);
+                                            }
+                                        }}
+                                        className="px-4 py-2 text-gray-600 hover:bg-gray-100 rounded-lg"
                                     >
-                                        <option value="seller">Seller</option>
-                                        <option value="marketer">Marketer</option>
-                                        <option value="delivery_agent">Delivery Agent</option>
-                                        <option value="service_provider">Service Provider</option>
-                                    </select>
+                                        {currentSection === 1 ? 'Cancel' : 'Previous'}
+                                    </button>
+                                    <div className="flex gap-3">
+                                        {currentSection < 6 ? (
+                                            <button
+                                                type="button"
+                                                onClick={() => setCurrentSection(currentSection + 1)}
+                                                className="btn btn-primary"
+                                            >
+                                                Next Section
+                                            </button>
+                                        ) : (
+                                            <button
+                                                type="submit"
+                                                disabled={submitting}
+                                                className="btn btn-primary min-w-[120px]"
+                                            >
+                                                {submitting ? 'Saving...' : 'Save Opening'}
+                                            </button>
+                                        )}
+                                    </div>
                                 </div>
-                                <div>
-                                    <label className="block text-sm font-medium mb-1">Target Number of People</label>
-                                    <input
-                                        type="number" min="1"
-                                        value={formData.targetCount}
-                                        onChange={e => setFormData({ ...formData, targetCount: e.target.value })}
-                                        className="w-full p-2 border rounded-lg"
-                                        required
-                                    />
-                                </div>
-                            </div>
-                            <div>
-                                <label className="block text-sm font-medium mb-1">Title</label>
-                                <input
-                                    type="text"
-                                    value={formData.title}
-                                    onChange={e => setFormData({ ...formData, title: e.target.value })}
-                                    className="w-full p-2 border rounded-lg"
-                                    placeholder="e.g. Campus Delivery Agent - North Campus"
-                                    required
-                                />
-                            </div>
-                            <div>
-                                <label className="block text-sm font-medium mb-1">Description</label>
-                                <textarea
-                                    value={formData.description}
-                                    onChange={e => setFormData({ ...formData, description: e.target.value })}
-                                    className="w-full p-2 border rounded-lg h-24"
-                                    placeholder="Responsibilities and overview..."
-                                    required
-                                />
-                            </div>
-                            <div>
-                                <label className="block text-sm font-medium mb-1">Requirements (one per line)</label>
-                                <textarea
-                                    value={formData.requirements}
-                                    onChange={e => setFormData({ ...formData, requirements: e.target.value })}
-                                    className="w-full p-2 border rounded-lg h-24"
-                                    placeholder="- Must have a smartphone\n- Available on weekends..."
-                                />
-                            </div>
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                                <div>
-                                    <label className="block text-sm font-medium mb-1">Deadline (Optional)</label>
-                                    <input
-                                        type="date"
-                                        value={formData.deadline}
-                                        onChange={e => setFormData({ ...formData, deadline: e.target.value })}
-                                        className="w-full p-2 border rounded-lg"
-                                    />
-                                </div>
-                                <div>
-                                    <label className="block text-sm font-medium mb-1">Status</label>
-                                    <select
-                                        value={formData.status}
-                                        onChange={e => setFormData({ ...formData, status: e.target.value })}
-                                        className="w-full p-2 border rounded-lg"
-                                        required
-                                    >
-                                        <option value="active">Active</option>
-                                        <option value="closed">Closed</option>
-                                        <option value="filled">Filled</option>
-                                    </select>
-                                </div>
-                            </div>
-                            <div className="flex justify-end gap-3 mt-6">
-                                <button
-                                    type="button"
-                                    onClick={() => setShowForm(false)}
-                                    className="px-4 py-2 text-gray-600 hover:bg-gray-100 rounded-lg"
-                                >
-                                    Cancel
-                                </button>
-                                <button
-                                    type="submit"
-                                    disabled={submitting}
-                                    className="btn btn-primary min-w-[100px]"
-                                >
-                                    {submitting ? 'Saving...' : 'Save Opening'}
-                                </button>
-                            </div>
-                        </form>
+                            </form>
+                        </div>
                     </div>
                 </div>
             )}
@@ -222,12 +569,12 @@ export default function JobOpeningManagement() {
                     <table className="table mb-0">
                         <thead className="bg-gray-50 border-bottom">
                             <tr>
-                                <th className="px-4 py-3 text-left text-xs font-semibold text-gray-500 uppercase tracking-wider">Opening</th>
-                                <th className="px-4 py-3 text-left text-xs font-semibold text-gray-500 uppercase tracking-wider">Role</th>
-                                <th className="px-4 py-3 text-center text-xs font-semibold text-gray-500 uppercase tracking-wider">Filled / Target</th>
-                                <th className="px-4 py-3 text-left text-xs font-semibold text-gray-500 uppercase tracking-wider">Deadline</th>
-                                <th className="px-4 py-3 text-left text-xs font-semibold text-gray-500 uppercase tracking-wider">Status</th>
-                                <th className="px-4 py-3 text-right text-xs font-semibold text-gray-500 uppercase tracking-wider">Actions</th>
+                                <th className="px-4 py-3 text-left text-xs font-semibold text-gray-500 uppercase">Opening</th>
+                                <th className="px-4 py-3 text-left text-xs font-semibold text-gray-500 uppercase">Role</th>
+                                <th className="px-4 py-3 text-center text-xs font-semibold text-gray-500 uppercase">Applications</th>
+                                <th className="px-4 py-3 text-left text-xs font-semibold text-gray-500 uppercase">Deadline</th>
+                                <th className="px-4 py-3 text-left text-xs font-semibold text-gray-500 uppercase">Status</th>
+                                <th className="px-4 py-3 text-right text-xs font-semibold text-gray-500 uppercase">Actions</th>
                             </tr>
                         </thead>
                         <tbody className="divide-y divide-gray-100">
@@ -243,30 +590,35 @@ export default function JobOpeningManagement() {
                                 <tr key={op.id} className="hover:bg-gray-50 transition-colors">
                                     <td className="px-4 py-3">
                                         <div className="font-medium text-gray-900">{op.title}</div>
-                                        <div className="text-xs text-gray-500 truncate max-w-[200px]">{op.description}</div>
+                                        <div className="text-xs text-gray-500 truncate max-w-[250px]">{op.description}</div>
                                     </td>
                                     <td className="px-4 py-3 capitalize text-sm text-gray-600">
                                         {op.role.replace('_', ' ')}
                                     </td>
                                     <td className="px-4 py-3 text-center">
-                                        <div className="text-sm font-semibold">{op.approvedCount || 0} / {op.targetCount}</div>
-                                        <div className="w-24 h-1.5 bg-gray-100 rounded-full mx-auto mt-1 overflow-hidden">
-                                            <div
-                                                className={`h-full bg-blue-500 transition-all duration-500`}
-                                                style={{ width: `${Math.min(100, ((op.approvedCount || 0) / op.targetCount) * 100)}%` }}
-                                            ></div>
-                                        </div>
+                                        <div className="text-sm font-semibold">{op.totalApplications || 0}</div>
+                                        <div className="text-xs text-gray-500">({op.approvedCount || 0} approved)</div>
                                     </td>
-                                    <td className="px-4 py-3 text-sm text-gray-500">
+                                    <td className="px-4 py-3 text-sm text-gray-600">
                                         {op.deadline ? new Date(op.deadline).toLocaleDateString() : 'No deadline'}
                                     </td>
-                                    <td className="px-4 py-3">
-                                        {getStatusBadge(op.status)}
-                                    </td>
+                                    <td className="px-4 py-3">{getStatusBadge(op.status)}</td>
                                     <td className="px-4 py-3 text-right">
-                                        <div className="flex justify-end gap-2">
-                                            <button onClick={() => handleEdit(op)} className="p-2 text-blue-600 hover:bg-blue-50 rounded-lg" title="Edit"><FaEdit /></button>
-                                            <button onClick={() => handleDelete(op.id)} className="p-2 text-red-600 hover:bg-red-50 rounded-lg" title="Delete"><FaTrash /></button>
+                                        <div className="flex items-center justify-end gap-2">
+                                            <button
+                                                onClick={() => handleEdit(op)}
+                                                className="p-2 text-blue-600 hover:bg-blue-50 rounded transition-colors"
+                                                title="Edit"
+                                            >
+                                                <FaEdit />
+                                            </button>
+                                            <button
+                                                onClick={() => handleDelete(op.id)}
+                                                className="p-2 text-red-600 hover:bg-red-50 rounded transition-colors"
+                                                title="Delete"
+                                            >
+                                                <FaTrash />
+                                            </button>
                                         </div>
                                     </td>
                                 </tr>
@@ -278,10 +630,10 @@ export default function JobOpeningManagement() {
 
             <CustomDialog
                 isOpen={dialog.isOpen}
-                onClose={() => setDialog({ ...dialog, isOpen: false })}
                 title={dialog.title}
                 message={dialog.message}
                 type={dialog.type}
+                onClose={() => setDialog({ ...dialog, isOpen: false })}
             />
         </div>
     );

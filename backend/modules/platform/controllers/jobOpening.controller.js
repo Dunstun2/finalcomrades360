@@ -27,27 +27,43 @@ const createJobOpening = async (req, res) => {
             });
         }
 
+        const parsedTargetCount = parseInt(targetCount, 10);
+        if (!Number.isFinite(parsedTargetCount) || parsedTargetCount < 1) {
+            return res.status(400).json({
+                success: false,
+                message: 'Number of positions must be at least 1.'
+            });
+        }
+
+        const parsedDeadline = (deadline && String(deadline).trim() !== '' && !isNaN(new Date(deadline).getTime()))
+            ? new Date(deadline)
+            : null;
+
+        const normalizedResponsibilities = responsibilities == null
+            ? null
+            : (typeof responsibilities === 'string' ? responsibilities : JSON.stringify(responsibilities));
+
         const jobOpening = await JobOpening.create({
             role,
-            title,
-            description,
+            title: String(title).trim(),
+            description: String(description).trim(),
             imageUrl,
-            jobDescription,
-            responsibilities,
-            requirements,
-            qualifications,
-            skillsRequired,
-            experienceRequired,
-            workingLocation,
-            workingHours,
-            employmentType,
-            remuneration,
-            benefits,
-            reportingStructure,
-            applicationProcedure,
-            selectionProcess,
-            targetCount,
-            deadline,
+            jobDescription: jobDescription || null,
+            responsibilities: normalizedResponsibilities,
+            requirements: requirements || null,
+            qualifications: qualifications || null,
+            skillsRequired: skillsRequired || null,
+            experienceRequired: experienceRequired || null,
+            workingLocation: workingLocation || null,
+            workingHours: workingHours || null,
+            employmentType: employmentType || null,
+            remuneration: remuneration || null,
+            benefits: benefits || null,
+            reportingStructure: reportingStructure || null,
+            applicationProcedure: applicationProcedure || null,
+            selectionProcess: selectionProcess || null,
+            targetCount: parsedTargetCount,
+            deadline: parsedDeadline,
             createdBy: req.user?.id || null, // Get from authenticated user
             status: 'active'
         });
@@ -135,12 +151,24 @@ const updateJobOpening = async (req, res) => {
             return res.status(404).json({ success: false, message: 'Job opening not found' });
         }
 
+        const parsedDeadline = deadline === undefined
+            ? jobOpening.deadline
+            : (deadline && String(deadline).trim() !== '' && !isNaN(new Date(deadline).getTime()) ? new Date(deadline) : null);
+
+        const parsedTargetCount = targetCount !== undefined && targetCount !== ''
+            ? (parseInt(targetCount, 10) || jobOpening.targetCount)
+            : jobOpening.targetCount;
+
+        const normalizedResponsibilities = responsibilities === undefined
+            ? jobOpening.responsibilities
+            : (responsibilities == null ? null : (typeof responsibilities === 'string' ? responsibilities : JSON.stringify(responsibilities)));
+
         await jobOpening.update({
             title: title || jobOpening.title,
             description: description || jobOpening.description,
             imageUrl: imageUrl !== undefined ? imageUrl : jobOpening.imageUrl,
             jobDescription: jobDescription !== undefined ? jobDescription : jobOpening.jobDescription,
-            responsibilities: responsibilities !== undefined ? responsibilities : jobOpening.responsibilities,
+            responsibilities: normalizedResponsibilities,
             requirements: requirements !== undefined ? requirements : jobOpening.requirements,
             qualifications: qualifications !== undefined ? qualifications : jobOpening.qualifications,
             skillsRequired: skillsRequired !== undefined ? skillsRequired : jobOpening.skillsRequired,
@@ -153,8 +181,8 @@ const updateJobOpening = async (req, res) => {
             reportingStructure: reportingStructure !== undefined ? reportingStructure : jobOpening.reportingStructure,
             applicationProcedure: applicationProcedure !== undefined ? applicationProcedure : jobOpening.applicationProcedure,
             selectionProcess: selectionProcess !== undefined ? selectionProcess : jobOpening.selectionProcess,
-            targetCount: targetCount || jobOpening.targetCount,
-            deadline: deadline || jobOpening.deadline,
+            targetCount: parsedTargetCount,
+            deadline: parsedDeadline,
             status: status || jobOpening.status
         });
 

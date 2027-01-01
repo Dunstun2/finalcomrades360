@@ -103,22 +103,32 @@ export default function CustomerBenefitPackages() {
 
   const formatBulletBenefit = (benefit) => {
     const name = benefit.feature?.name || benefit.featureName || benefit.featureCode || 'Feature';
+    const code = benefit.featureCode || benefit.feature?.code || '';
     const val = benefit.value || {};
 
-    if (benefit.limitType === 'rate') {
-      let desc = `${val.discountPercent}% Off ${name}`;
-      if (val.conditions?.minOrderValue) desc += ` (Min: KES ${val.conditions.minOrderValue})`;
+    if (code === 'free_meals') {
+      return `${val.limit || 0} Free Meals${val.maxMealValue ? ` (up to KES ${val.maxMealValue} each)` : ''}`;
+    }
+
+    if (code === 'free_delivery') {
+      let desc = 'Free Delivery';
+      if (val.maxFreeDeliveries || val.limit) desc += ` (Up to ${val.maxFreeDeliveries || val.limit})`;
+      if (val.conditions?.minOrderValue || val.minOrderValue) desc += ` (Min: KES ${val.conditions?.minOrderValue || val.minOrderValue})`;
       return desc;
     }
-    
-    if (benefit.limitType === 'boolean') {
-      if (benefit.featureCode === 'free_delivery' || benefit.feature?.code === 'free_delivery') {
-        let desc = 'Free Delivery';
-        if (val.maxFreeDeliveries) desc += ` (Up to ${val.maxFreeDeliveries})`;
-        if (val.conditions?.minOrderValue) desc += ` (Min: KES ${val.conditions.minOrderValue})`;
-        return desc;
-      }
-      return name;
+
+    if (code === 'reduced_delivery_fee') {
+      return `${val.discountPercent || val.amount || 0}% Off Delivery`;
+    }
+
+    if (code === 'meal_discount' || code === 'disc' || benefit.limitType === 'rate') {
+      let desc = `${val.discountPercent || val.amount || 0}% Off ${name}`;
+      if (val.conditions?.minOrderValue || val.minOrderValue) desc += ` (Min: KES ${val.conditions?.minOrderValue || val.minOrderValue})`;
+      return desc;
+    }
+
+    if (code === 'cashback_orders') {
+      return `${val.cashbackPercent || val.amount || 0}% Cashback on Orders`;
     }
 
     if (benefit.limitType === 'value') {

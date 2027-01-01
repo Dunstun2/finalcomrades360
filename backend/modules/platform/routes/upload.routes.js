@@ -16,18 +16,20 @@ const storage = multer.diskStorage({
   filename: (req, file, cb) => cb(null, uuidv4() + path.extname(file.originalname))
 });
 
-// File filter to allow images and videos
+// File filter to allow images, documents (PDF/DOC/DOCX), and videos
 const fileFilter = (req, file, cb) => {
   const allowedTypes = [
     'image/jpeg', 'image/png', 'image/gif', 'image/webp',
     'application/pdf',
+    'application/msword',
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
     'video/mp4', 'video/webm', 'video/ogg', 'video/quicktime'
   ];
 
   if (allowedTypes.includes(file.mimetype)) {
     cb(null, true);
   } else {
-    cb(new Error(`Invalid file type: ${file.mimetype}. Only images and videos are allowed.`), false);
+    cb(new Error(`Invalid file type: ${file.mimetype}. Only images, PDF/DOC/DOCX documents, and videos are allowed.`), false);
   }
 };
 

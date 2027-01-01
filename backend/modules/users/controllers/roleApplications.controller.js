@@ -142,6 +142,10 @@ const saveDraftApplication = async (req, res) => {
       studentIdBackUrl = handleFileUpload(req.files['studentIdBack'][0], 'student-ids');
     }
 
+    const normalizedJobOpeningId = (jobOpeningId !== undefined && jobOpeningId !== null && String(jobOpeningId).trim() !== '')
+      ? parseInt(jobOpeningId, 10) || null
+      : null;
+
     const applicationData = {
       userId,
       appliedRole: normalizedAppliedRole,
@@ -149,7 +153,7 @@ const saveDraftApplication = async (req, res) => {
       university: university || null,
       studentId: studentId || null,
       referees: parsedReferees,
-      jobOpeningId: jobOpeningId || null,
+      jobOpeningId: normalizedJobOpeningId,
       ipAddress: req.ip,
       userAgent: req.get('User-Agent'),
       status: 'draft'
@@ -269,9 +273,13 @@ const createRoleApplication = async (req, res) => {
       });
     }
 
+    const normalizedJobOpeningId = (jobOpeningId !== undefined && jobOpeningId !== null && String(jobOpeningId).trim() !== '')
+      ? parseInt(jobOpeningId, 10) || null
+      : null;
+
     // jobOpeningId is optional — applications can be submitted without a specific posting
-    if (jobOpeningId) {
-      const jobOpening = await JobOpening.findByPk(jobOpeningId, {
+    if (normalizedJobOpeningId) {
+      const jobOpening = await JobOpening.findByPk(normalizedJobOpeningId, {
         include: [{ model: RoleApplication, as: 'applications', where: { status: 'approved' }, required: false }]
       });
 
@@ -320,11 +328,11 @@ const createRoleApplication = async (req, res) => {
 
 
 
-    if (!reason) {
-      console.log('❌ Missing reason');
+    if (!motivationLetterUrl && (!reason || reason.trim().length < 50)) {
+      console.log('❌ Missing motivation (neither typed >=50 chars nor uploaded letter)');
       return res.status(400).json({
         success: false,
-        message: 'Please provide a reason for your application.'
+        message: 'Please provide a motivation of at least 50 characters, or upload a motivation letter.'
       });
     }
 
@@ -378,14 +386,23 @@ const createRoleApplication = async (req, res) => {
       }]
     });
 
+    const parseSupportingDocs = (docs) => {
+      if (!docs) return [];
+      if (Array.isArray(docs)) return docs;
+      if (typeof docs === 'string') {
+        try { return JSON.parse(docs); } catch { return []; }
+      }
+      return [];
+    };
+
     let application;
     if (existingDraft) {
       // Update existing draft to pending
       await existingDraft.update({
-        reason,
+        reason: reason ? reason.trim() : null,
         university: university || null,
         studentId: studentId || null,
-        jobOpeningId,
+        jobOpeningId: normalizedJobOpeningId,
         studentIdFrontUrl,
         studentIdBackUrl,
         referees: parsedReferees,
@@ -393,9 +410,9 @@ const createRoleApplication = async (req, res) => {
         userAgent: req.get('User-Agent'),
         status: 'pending',
         // Framework fields
-        fullName: fullName || null,
-        phoneNumber: phoneNumber || null,
-        emailAddress: emailAddress || null,
+        fullName: fullName || user.name || null,
+        phoneNumber: phoneNumber || user.phone || null,
+        emailAddress: emailAddress || user.email || null,
         currentLocation: currentLocation || null,
         education: education || null,
         experience: experience || null,
@@ -404,23 +421,19 @@ const createRoleApplication = async (req, res) => {
         expectedRemuneration: expectedRemuneration || null,
         motivationLetterUrl: motivationLetterUrl || null,
         cvUrl: cvUrl || null,
-        supportingDocuments: supportingDocuments ? (typeof supportingDocuments === 'string' ? JSON.parse(supportingDocuments) : supportingDocuments) : []
+        supportingDocuments: parseSupportingDocs(supportingDocuments)
       });
 
-      // Also update the user's applicationStatus
-      if (existingDraft.user) {
-        await existingDraft.user.update({ applicationStatus: 'pending' });
-      }
-
+      await user.update({ applicationStatus: 'pending' });
       application = existingDraft;
     } else {
       application = await RoleApplication.create({
         userId,
         appliedRole: normalizedAppliedRole,
-        reason,
+        reason: reason ? reason.trim() : null,
         university: university || null,
         studentId: studentId || null,
-        jobOpeningId,
+        jobOpeningId: normalizedJobOpeningId,
         studentIdFrontUrl,
         studentIdBackUrl,
         referees: parsedReferees,
@@ -428,9 +441,9 @@ const createRoleApplication = async (req, res) => {
         userAgent: req.get('User-Agent'),
         status: 'pending',
         // Framework fields
-        fullName: fullName || null,
-        phoneNumber: phoneNumber || null,
-        emailAddress: emailAddress || null,
+        fullName: fullName || user.name || null,
+        phoneNumber: phoneNumber || user.phone || null,
+        emailAddress: emailAddress || user.email || null,
         currentLocation: currentLocation || null,
         education: education || null,
         experience: experience || null,
@@ -439,19 +452,10 @@ const createRoleApplication = async (req, res) => {
         expectedRemuneration: expectedRemuneration || null,
         motivationLetterUrl: motivationLetterUrl || null,
         cvUrl: cvUrl || null,
-        supportingDocuments: supportingDocuments ? (typeof supportingDocuments === 'string' ? JSON.parse(supportingDocuments) : supportingDocuments) : []
-      }, {
-        include: [{
-          model: User,
-          as: 'user',
-          attributes: ['id', 'businessName']
-        }]
+        supportingDocuments: parseSupportingDocs(supportingDocuments)
       });
 
-      // Also update the user's applicationStatus
-      if (application.user) {
-        await application.user.update({ applicationStatus: 'pending' });
-      }
+      await user.update({ applicationStatus: 'pending' });
     }
 
     // --- NOTIFICATION START ---
@@ -866,9 +870,13 @@ const createGuestRoleApplication = async (req, res) => {
 
     const normalizedAppliedRole = appliedRole.toLowerCase().replace(/ /g, '_');
 
+    const normalizedJobOpeningId = (jobOpeningId !== undefined && jobOpeningId !== null && String(jobOpeningId).trim() !== '')
+      ? parseInt(jobOpeningId, 10) || null
+      : null;
+
     // Validate job opening — optional, only validate if provided
-    if (jobOpeningId) {
-      const jobOpening = await JobOpening.findByPk(jobOpeningId, {
+    if (normalizedJobOpeningId) {
+      const jobOpening = await JobOpening.findByPk(normalizedJobOpeningId, {
         include: [{ model: RoleApplication, as: 'applications', where: { status: 'approved' }, required: false }]
       });
 
@@ -931,6 +939,14 @@ const createGuestRoleApplication = async (req, res) => {
       studentIdBackUrl = handleFileUpload(req.files['studentIdBack'][0], 'student-ids');
     }
 
+    let parsedGuestDocs = [];
+    if (supportingDocuments) {
+      if (Array.isArray(supportingDocuments)) parsedGuestDocs = supportingDocuments;
+      else if (typeof supportingDocuments === 'string') {
+        try { parsedGuestDocs = JSON.parse(supportingDocuments); } catch { parsedGuestDocs = []; }
+      }
+    }
+
     const application = await RoleApplication.create({
       userId: null,           // guest — no account
       guestName: guestName.trim(),
@@ -943,7 +959,7 @@ const createGuestRoleApplication = async (req, res) => {
       studentIdFrontUrl,
       studentIdBackUrl,
       referees: parsedReferees,
-      jobOpeningId,
+      jobOpeningId: normalizedJobOpeningId,
       status: 'pending',
       ipAddress: req.ip,
       userAgent: req.get('User-Agent'),
@@ -959,7 +975,7 @@ const createGuestRoleApplication = async (req, res) => {
       expectedRemuneration: expectedRemuneration || null,
       motivationLetterUrl: motivationLetterUrl || null,
       cvUrl: cvUrl || null,
-      supportingDocuments: supportingDocuments ? (typeof supportingDocuments === 'string' ? JSON.parse(supportingDocuments) : supportingDocuments) : []
+      supportingDocuments: parsedGuestDocs
     });
 
     res.status(201).json({

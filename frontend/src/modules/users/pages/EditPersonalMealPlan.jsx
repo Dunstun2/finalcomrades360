@@ -210,13 +210,30 @@ export default function EditPersonalMealPlan() {
   const handleConfirmSubscription = async (plan, paymentData) => {
     setIsSubmitting(true);
     try {
+      const cleanSchedule = (plan.templateSchedule || []).map(entry => ({
+        dayOfWeek: entry.dayOfWeek,
+        mealTimeType: entry.mealTimeType,
+        preferredTime: entry.preferredTime,
+        ...(entry.fastFoodItemIds?.length ? { fastFoodItemIds: entry.fastFoodItemIds } : {}),
+        ...(entry.fastFoodItemId ? { fastFoodItemId: entry.fastFoodItemId } : {}),
+        ...(entry.deliveryAddress ? { deliveryAddress: entry.deliveryAddress } : {}),
+        ...(entry.pickupStationId ? { pickupStationId: entry.pickupStationId } : {})
+      }));
+      const isFreeBenefit = paymentData.paymentSubMethod === 'free_benefit';
+      const resolvedMethod = isFreeBenefit
+        ? 'Free Benefit'
+        : `Prepay - ${paymentData.paymentSubMethod.replace('_', ' ').replace(/\b\w/g, l => l.toUpperCase())}`;
+      const resolvedSubType = isFreeBenefit
+        ? 'free_benefit'
+        : (paymentData.paymentSubMethod === 'mpesa' ? 'mpesa_prepay' : (paymentData.paymentSubMethod === 'airtel_money' ? 'airtel_money_prepay' : (paymentData.paymentSubMethod === 'bank_transfer' ? 'bank_transfer_prepay' : paymentData.paymentSubMethod)));
+
       if (plan.subscriptionId) {
         // Activate/pay for existing pending subscription
         const res = await subscriptionService.confirmSubscriptionPayment(plan.subscriptionId, {
           subscriptionId: plan.subscriptionId,
-          paymentProofUrl: paymentData.paymentProofUrl,
-          paymentMethod: `Prepay - ${paymentData.paymentSubMethod.replace('_', ' ').replace(/\b\w/g, l => l.toUpperCase())}`,
-          paymentSubType: paymentData.paymentSubMethod === 'mpesa' ? 'mpesa_prepay' : (paymentData.paymentSubMethod === 'airtel_money' ? 'airtel_money_prepay' : (paymentData.paymentSubMethod === 'bank_transfer' ? 'bank_transfer_prepay' : paymentData.paymentSubMethod)),
+          paymentProofUrl: paymentData.paymentProofUrl || '',
+          paymentMethod: resolvedMethod,
+          paymentSubType: resolvedSubType,
         });
 
         if (res?.status === 'pending_verification') {
@@ -228,10 +245,10 @@ export default function EditPersonalMealPlan() {
         // Create new subscription with payment verification
         const subscriptionPayload = {
           planId: plan.id,
-          customSchedule: plan.templateSchedule,
-          paymentProofUrl: paymentData.paymentProofUrl,
-          paymentMethod: `Prepay - ${paymentData.paymentSubMethod.replace('_', ' ').replace(/\b\w/g, l => l.toUpperCase())}`,
-          paymentSubType: paymentData.paymentSubMethod === 'mpesa' ? 'mpesa_prepay' : (paymentData.paymentSubMethod === 'airtel_money' ? 'airtel_money_prepay' : (paymentData.paymentSubMethod === 'bank_transfer' ? 'bank_transfer_prepay' : paymentData.paymentSubMethod)),
+          customSchedule: cleanSchedule,
+          paymentProofUrl: paymentData.paymentProofUrl || '',
+          paymentMethod: resolvedMethod,
+          paymentSubType: resolvedSubType,
         };
 
         if (paymentData.guestData) {
@@ -253,7 +270,7 @@ export default function EditPersonalMealPlan() {
 
       setShowConfirmation(false);
       setSelectedPlanForModal(null);
-      navigate('/customer/orders');
+      navigate('/customer/subscriptions');
     } catch (err) {
       toast.error(err.response?.data?.error || err.message || 'Subscription failed');
     } finally {

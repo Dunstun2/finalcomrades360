@@ -23,6 +23,7 @@ module.exports = (sequelize) => {
         imageUrl: {
             type: DataTypes.STRING,
             allowNull: false,
+            defaultValue: '',
             comment: 'URL of job opening cover image (required)'
         },
         // Framework fields
@@ -118,6 +119,8 @@ module.exports = (sequelize) => {
             }
         }
     }, {
+        freezeTableName: true,
+        tableName: 'JobOpening',
         timestamps: true,
         paranoid: true // Soft deletes
     });

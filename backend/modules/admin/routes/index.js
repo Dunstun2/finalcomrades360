@@ -311,7 +311,7 @@ router.get(['/payments/pending-verification', '/payments/pending'], adminOnly, a
         isResubmitted,
         customerInfo: customerInfo,
         user: order.user,
-        planName: order.subscription?.plan?.name || 'Unknown Plan',
+        planName: order.subscription?.plan?.name || (order.subscription ? 'Custom Meal Plan' : 'Unknown Plan'),
         planDescription: order.subscription?.plan?.description || '',
         subscriptionStatus: order.subscription?.status,
         customerMessages,
@@ -464,24 +464,70 @@ router.post('/payments/approve', adminOnly, async (req, res) => {
       } : {})
     });
 
-    // Create SubscriptionInvoice record for this payment (Bug #20)
+    // Update existing pending SubscriptionInvoice or create a valid one (ENUM strictly accepts 'wallet' | 'mpesa')
     try {
       const order = await Order.findByPk(orderId);
-      await SubscriptionInvoice.create({
+      const { SubscriptionEvent } = require('../../../database/models.registry');
+      const resolvedPaymentMethod = String(order?.paymentSubType || order?.paymentMethod || '')
+        .toLowerCase()
+        .includes('wallet')
+        ? 'wallet'
+        : 'mpesa';
+      const pendingInvoice = await SubscriptionInvoice.findOne({
+        where: { subscriptionId, status: 'pending' },
+        order: [['createdAt', 'DESC']]
+      });
+
+      if (pendingInvoice) {
+        await pendingInvoice.update({
+          amount: order?.total ?? pendingInvoice.amount,
+          status: 'paid',
+          paidAt: now,
+          paymentReference: order?.orderNumber || String(orderId),
+          paymentMethod: resolvedPaymentMethod
+        });
+      } else {
+        await SubscriptionInvoice.create({
+          subscriptionId,
+          amount: order?.total || subscription.customPrice || subscription.plan?.price || 0,
+          status: 'paid',
+          paidAt: now,
+          paymentReference: order?.orderNumber || String(orderId),
+          dueDate: now,
+          paymentMethod: resolvedPaymentMethod
+        });
+      }
+
+      await SubscriptionEvent.create({
         subscriptionId,
-        amount: order?.total || subscription.plan?.price || 0,
-        currency: subscription.plan?.currency || 'KES',
-        status: 'paid',
-        paidAt: now,
-        paymentReference: order?.orderNumber || String(orderId),
-        dueDate: now,
-        billingPeriodStart: subscription.startDate || now,
-        billingPeriodEnd: subscription.expiryDate || now,
-        paymentMethod: order?.paymentSubType || 'manual',
-        adminVerifiedBy: req.user.id
+        userId: subscription.userId || null,
+        eventType: 'PaymentApproved',
+        performedBy: req.user.id,
+        reason: 'Admin verified and approved payment proof',
+        metadata: {
+          orderId,
+          orderNumber: order?.orderNumber || null,
+          amount: order?.total || subscription.customPrice || subscription.plan?.price || 0
+        }
       });
     } catch (invoiceErr) {
-      console.error('[Approve] Failed to create SubscriptionInvoice:', invoiceErr);
+      console.error('[Approve] Failed to update/create SubscriptionInvoice or event:', invoiceErr);
+    }
+
+    // Trigger same-day meal generation immediately if this is a meal subscription
+    if (!subscription.plan || subscription.plan.type === 'meal') {
+      try {
+        const MealSubscriptionService = require('../../subscriptions/services/MealSubscriptionService');
+        const todayDateStr = new Date().toISOString().split('T')[0];
+        MealSubscriptionService.generateDailyOccurrences(todayDateStr, {
+          isSameDay: true,
+          subscriptionId: subscription.id
+        }).catch(err => {
+          console.error(`[Approve] Failed to generate same-day occurrences for Sub #${subscription.id}:`, err);
+        });
+      } catch (mealGenErr) {
+        console.error('[Approve] Error scheduling same-day meal generation:', mealGenErr);
+      }
     }
 
     // Reactivate seller benefits if seller plan (Bug #3)
@@ -616,6 +662,21 @@ router.post('/payments/reject', adminOnly, async (req, res) => {
     }, {
       where: { id: subscriptionId }
     });
+
+    try {
+      const { SubscriptionEvent } = require('../../../database/models.registry');
+      const existingSub = await Subscription.findByPk(subscriptionId, { attributes: ['id', 'userId'] });
+      await SubscriptionEvent.create({
+        subscriptionId,
+        userId: existingSub?.userId || null,
+        eventType: 'PaymentRejected',
+        performedBy: req.user.id,
+        reason,
+        metadata: { orderId: orderId || null }
+      });
+    } catch (eventErr) {
+      console.error('[Reject] Failed to log SubscriptionEvent:', eventErr);
+    }
 
     // Audit log (Bug #21)
     console.log(`[ADMIN_AUDIT] Payment rejected by admin ${req.user.id} (${req.user.name || req.user.email}) for subscription ${subscriptionId}, order ${orderId}, reason: ${reason}`);

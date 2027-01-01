@@ -1,4 +1,4 @@
-﻿/**
+/**
  * MealPlanBuilder — shared component used by both the admin plan editor and the
  * customer custom-builder tab.
  *
@@ -638,19 +638,6 @@ export default function MealPlanBuilder({
     onScheduleChange?.(next);
   }, [onScheduleChange]);
 
-  // ── Recompute price whenever slots or food list changes ────────────────────
-  useEffect(() => {
-    const total = slots.reduce((sum, slot) => {
-      const qtys = slot.fastFoodItemQtys || {};
-      return sum + Object.entries(qtys).reduce((s, [id, qty]) => {
-        const item = fastFoodItems.find(f => f.id === Number(id));
-        return s + getCustomerPrice(item) * qty;
-      }, 0);
-    }, 0);
-    const multiplier = billingCycle === 'monthly' ? 4 : 1;
-    onPriceChange?.(parseFloat((total * multiplier).toFixed(2)));
-  }, [slots, fastFoodItems, billingCycle, onPriceChange]);
-
   // Auto-select first slot if current active was removed
   useEffect(() => {
     if (slots.length === 0) { setActiveSlotId(null); return; }
@@ -703,7 +690,14 @@ export default function MealPlanBuilder({
         const food = fastFoodItems.find(f => f.id === Number(id));
         if (food) {
           for (let q = 0; q < qty; q++) {
-            grouped[key].push({ food, basePrice: getCustomerPrice(food), sellerId: food.sellerId || 'x', deliveryFee: parseFloat(food.deliveryFee || FALLBACK_FEE) });
+            const rawDel = food.readyToOrderDeliveryFee ?? food.prepareOnOrderDeliveryFee ?? food.deliveryFee;
+            const parsedDel = parseFloat(rawDel);
+            grouped[key].push({
+              food,
+              basePrice: getCustomerPrice(food),
+              sellerId: food.vendor || food.sellerId || 'unknown',
+              deliveryFee: Number.isFinite(parsedDel) ? parsedDel : FALLBACK_FEE
+            });
           }
         }
       });
@@ -759,6 +753,11 @@ export default function MealPlanBuilder({
     const total = finalFood + finalDel;
     return parseFloat((total * (billingCycle === 'monthly' ? 4 : 1)).toFixed(2));
   }, [slots, fastFoodItems, benefitPackages, selectedPackageId, activeBenefits, billingCycle]);
+
+  // Keep parent price state aligned with projected net price (including delivery & benefits)
+  useEffect(() => {
+    onPriceChange?.(displayPrice);
+  }, [displayPrice, onPriceChange]);
 
   // Group slots by date for rendering
   const groupedSlots = useMemo(() => {

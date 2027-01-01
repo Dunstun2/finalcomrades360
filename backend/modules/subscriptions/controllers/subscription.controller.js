@@ -619,12 +619,22 @@ class SubscriptionController {
         await sub.save();
 
         // Mark invoice as paid
-        const invoice = await SubscriptionInvoice.findOne({ where: { subscriptionId: sub.id, status: 'pending_verification' } });
+        const invoice = await SubscriptionInvoice.findOne({ where: { subscriptionId: sub.id, status: 'pending' } });
         if (invoice) {
           invoice.status = 'paid';
           invoice.paidAt = new Date();
           invoice.paymentReference = paymentId || order?.orderNumber;
           await invoice.save();
+        }
+
+        // Trigger same-day meal generation if this is a meal subscription
+        if (!plan || plan.type === 'meal') {
+          const MealSubscriptionService = require('../services/MealSubscriptionService');
+          const todayDateStr = new Date().toISOString().split('T')[0];
+          MealSubscriptionService.generateDailyOccurrences(todayDateStr, {
+            isSameDay: true,
+            subscriptionId: sub.id
+          }).catch(err => console.error(`[ConfirmPayment] Failed same-day meal generation for Sub #${sub.id}:`, err));
         }
 
         // Reactivate seller benefits if it's a seller plan
@@ -1654,14 +1664,21 @@ class SubscriptionController {
 
   async createBenefitPackage(req, res) {
     try {
-      const { name, description, type, benefits } = req.body;
+      const { name, description, type, isActive, benefits } = req.body;
       try {
         this.validatePlanBenefits(type, benefits);
       } catch (err) {
         return res.status(400).json({ error: err.message });
       }
       const pkg = await sequelize.transaction(async (t) => {
-        const createdPkg = await BenefitPackage.create({ name, description, type }, { transaction: t });
+        const createdPkg = await BenefitPackage.create({
+          name,
+          description,
+          type,
+          ...(isActive !== undefined ? { isActive } : {}),
+          createdBy: req.user?.id || null,
+          updatedBy: req.user?.id || null
+        }, { transaction: t });
         if (benefits && benefits.length > 0) {
           await this.syncPackageBenefits(createdPkg.id, benefits, t);
         }
@@ -1683,7 +1700,7 @@ class SubscriptionController {
       const pkg = await BenefitPackage.findByPk(req.params.id);
       if (!pkg) return res.status(404).json({ error: 'Package not found' });
 
-      const { name, description, type, benefits } = req.body;
+      const { name, description, type, isActive, benefits } = req.body;
       try {
         const pkgType = type || pkg.type;
         this.validatePlanBenefits(pkgType, benefits);
@@ -1692,7 +1709,13 @@ class SubscriptionController {
       }
 
       await sequelize.transaction(async (t) => {
-        await pkg.update({ name, description, type }, { transaction: t });
+        await pkg.update({
+          ...(name !== undefined ? { name } : {}),
+          ...(description !== undefined ? { description } : {}),
+          ...(type !== undefined ? { type } : {}),
+          ...(isActive !== undefined ? { isActive } : {}),
+          updatedBy: req.user?.id || null
+        }, { transaction: t });
         if (benefits) {
           await this.syncPackageBenefits(pkg.id, benefits, t);
         }
@@ -1727,32 +1750,40 @@ class SubscriptionController {
       const userId = req.user.id;
       const { name, description, billingCycle, benefitPackageId, templateSchedule, status } = req.body;
 
-      // Validate required fields
-      if (!name || !billingCycle || !templateSchedule || templateSchedule.length === 0) {
-        return res.status(400).json({ error: 'Name, billingCycle, and templateSchedule are required' });
+      // Validate required fields (billingCycle is optional/one_time for personal meal plans)
+      if (!templateSchedule || templateSchedule.length === 0) {
+        return res.status(400).json({ error: 'A meal schedule (templateSchedule) is required' });
       }
 
-      // Validate benefit package exists (if provided)
+      const planName = (name && String(name).trim()) || 'My Personal Meal Plan';
+      const normalizedBillingCycle = billingCycle || 'one_time';
+
+      // Validate benefit package exists and is active (if provided)
       if (benefitPackageId) {
         const pkg = await BenefitPackage.findByPk(benefitPackageId);
-        if (!pkg) {
-          return res.status(400).json({ error: 'Selected benefit package not found' });
+        if (!pkg || pkg.isActive === false) {
+          return res.status(400).json({ error: 'Selected benefit package not found or inactive' });
         }
       }
 
       // Create the plan
       const result = await sequelize.transaction(async (t) => {
-        // Calculate custom price from schedule
-        const customPrice = await this.calculateCustomPriceFromSchedule(templateSchedule, t);
+        // Calculate projected net price (including delivery fees & selected benefit package)
+        const customPrice = await this.calculateCustomPriceFromSchedule(
+          templateSchedule,
+          t,
+          benefitPackageId || null,
+          normalizedBillingCycle
+        );
 
         // Create user's personal plan
         const userPlan = await Plan.create({
-          name,
+          name: planName,
           description: description || '',
           type: 'meal',
           status: status || 'Draft',
           price: customPrice,
-          billingCycle,
+          billingCycle: normalizedBillingCycle,
           gracePeriodDays: 0,
           isVisible: false, // Hide personal plans from global catalog
           creatorId: req.user?.id || null,
@@ -1767,7 +1798,11 @@ class SubscriptionController {
       const planWithBenefits = await Plan.findByPk(result.plan.id, {
         include: [
           { model: PlanBenefit, as: 'benefits', include: [{ model: Feature, as: 'feature' }] },
-          { model: BenefitPackage, as: 'benefitPackage' }
+          {
+            model: BenefitPackage,
+            as: 'benefitPackage',
+            include: [{ model: PackageBenefit, as: 'benefits', include: [{ model: Feature, as: 'feature' }] }]
+          }
         ]
       });
 
@@ -1813,77 +1848,48 @@ class SubscriptionController {
       // Validate benefit package if provided
       if (benefitPackageId) {
         const pkg = await BenefitPackage.findByPk(benefitPackageId);
-        if (!pkg) {
-          return res.status(400).json({ error: 'Benefit package not found' });
+        if (!pkg || pkg.isActive === false) {
+          return res.status(400).json({ error: 'Benefit package not found or inactive' });
         }
       }
 
-      // Recalculate price from the new schedule
-      const customPrice = await this.calculateCustomPriceFromSchedule(templateSchedule || plan.templateSchedule);
+      const nextSchedule = templateSchedule || plan.templateSchedule;
+      const nextPkgId = benefitPackageId !== undefined ? (benefitPackageId || null) : plan.benefitPackageId;
+      const nextBillingCycle = billingCycle !== undefined ? (billingCycle || 'one_time') : (plan.billingCycle || 'one_time');
+
+      // Recalculate projected price (food + delivery - benefits) from the updated schedule
+      const customPrice = await this.calculateCustomPriceFromSchedule(
+        nextSchedule,
+        null,
+        nextPkgId,
+        nextBillingCycle
+      );
 
       // Update the plan
       await plan.update({
         name: name || plan.name,
         description: description !== undefined ? description : plan.description,
-        billingCycle: billingCycle || plan.billingCycle,
+        status: status || plan.status,
+        billingCycle: nextBillingCycle,
         price: customPrice,
-        benefitPackageId: benefitPackageId !== undefined ? (benefitPackageId || null) : plan.benefitPackageId,
-        templateSchedule: templateSchedule || plan.templateSchedule
+        benefitPackageId: nextPkgId,
+        templateSchedule: nextSchedule
       });
-
-      // If this plan has active subscriptions, update their price and active meal schedule too!
-      // (activeSubs is already fetched above)
-      if (activeSubs.length > 0) {
-        console.log(`📝 Updating ${activeSubs.length} active subscription(s) with new price: ${customPrice} and template schedule`);
-        await sequelize.transaction(async (t) => {
-          for (const sub of activeSubs) {
-            // Update subscription price
-            await sub.update({ price: customPrice }, { transaction: t });
-
-            // Clear old MealSchedule entries
-            await MealSchedule.destroy({
-              where: { subscriptionId: sub.id },
-              transaction: t
-            });
-
-            // Re-create MealSchedule entries from the updated templateSchedule
-            const targetSchedule = templateSchedule || plan.templateSchedule;
-            if (targetSchedule && targetSchedule.length > 0) {
-              const scheduleToCreate = targetSchedule.flatMap(entry => {
-                const ids = entry.fastFoodItemIds?.length
-                  ? entry.fastFoodItemIds
-                  : entry.fastFoodItemId ? [entry.fastFoodItemId] : [null];
-                return ids.map(id => ({
-                  subscriptionId: sub.id,
-                  dayOfWeek: entry.dayOfWeek.toLowerCase(),
-                  mealTimeType: entry.mealTimeType.toLowerCase(),
-                  preferredTime: entry.preferredTime,
-                  pickupStationId: null,
-                  deliveryAddress: sub.guestDeliveryAddress || null,
-                  preferredFastFoodItemId: id || null
-                }));
-              });
-
-              for (const schedItem of scheduleToCreate) {
-                await MealSchedule.create(schedItem, { transaction: t });
-              }
-            }
-          }
-        });
-      }
 
       // Return updated plan with benefits
       const updatedPlan = await Plan.findByPk(plan.id, {
         include: [
           { model: PlanBenefit, as: 'benefits', include: [{ model: Feature, as: 'feature' }] },
-          { model: BenefitPackage, as: 'benefitPackage' }
+          {
+            model: BenefitPackage,
+            as: 'benefitPackage',
+            include: [{ model: PackageBenefit, as: 'benefits', include: [{ model: Feature, as: 'feature' }] }]
+          }
         ]
       });
 
       return res.json({
-        message: activeSubs.length > 0
-          ? `Plan updated! ${activeSubs.length} active subscription(s) updated with new price.`
-          : 'Your personal meal plan has been updated!',
+        message: 'Your personal meal plan has been updated!',
         plan: updatedPlan
       });
     } catch (err) {
@@ -1893,25 +1899,56 @@ class SubscriptionController {
   }
 
   /**
-   * Helper to calculate custom price from schedule items.
+   * Helper to calculate projected custom price (food + delivery - package benefits) from schedule items.
    * Each entry may carry fastFoodItemIds[] (multi, new) or fastFoodItemId (legacy single).
    */
-  async calculateCustomPriceFromSchedule(schedule, transaction) {
+  async calculateCustomPriceFromSchedule(schedule, transaction, benefitPackageId = null, billingCycle = 'one_time') {
+    if (!schedule || schedule.length === 0) return 0;
     const { FastFood } = require('../../../database/models.registry');
+    const { generateCostProjection, getCustomerPrice } = require('../utils/costProjectionCalculator');
+
+    const foodIds = new Set();
+    for (const entry of schedule) {
+      if (entry.fastFoodItemIds?.length) {
+        entry.fastFoodItemIds.forEach(id => { if (id) foodIds.add(Number(id)); });
+      } else if (entry.fastFoodItemId) {
+        foodIds.add(Number(entry.fastFoodItemId));
+      }
+    }
+
+    if (foodIds.size === 0) return 0;
+
+    const foodItems = await FastFood.findAll({
+      where: { id: Array.from(foodIds) },
+      attributes: [
+        'id', 'name', 'vendor', 'basePrice', 'displayPrice', 'discountPrice',
+        'deliveryFee', 'readyToOrderDeliveryFee', 'prepareOnOrderDeliveryFee'
+      ],
+      transaction
+    });
+
+    let activeBenefits = [];
+    if (benefitPackageId) {
+      activeBenefits = await PackageBenefit.findAll({
+        where: { packageId: benefitPackageId },
+        include: [{ model: Feature, as: 'feature' }],
+        transaction
+      });
+    }
+
+    const projection = await generateCostProjection(schedule, foodItems, activeBenefits, billingCycle || 'one_time');
+    if (projection && projection.totals) {
+      return parseFloat((projection.totals.finalTotal || 0).toFixed(2));
+    }
+
+    const foodMap = Object.fromEntries(foodItems.map(f => [f.id, f]));
     let total = 0;
     for (const entry of schedule) {
       const ids = entry.fastFoodItemIds?.length
         ? entry.fastFoodItemIds
         : entry.fastFoodItemId ? [entry.fastFoodItemId] : [];
-
       for (const id of ids) {
-        const item = await FastFood.findByPk(id, {
-          attributes: ['basePrice'],
-          transaction
-        });
-        if (item) {
-          total += parseFloat(item.basePrice) || 0;
-        }
+        if (foodMap[id]) total += getCustomerPrice(foodMap[id]);
       }
     }
     return parseFloat(total.toFixed(2));
@@ -2057,7 +2094,7 @@ class SubscriptionController {
   async getAvailablePackages(req, res) {
     try {
       const packages = await BenefitPackage.findAll({
-        where: { type: 'meal' },
+        where: { type: 'meal', isActive: true },
         include: [
           { model: PackageBenefit, as: 'benefits', include: [{ model: Feature, as: 'feature' }] }
         ]

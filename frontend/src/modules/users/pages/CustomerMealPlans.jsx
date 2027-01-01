@@ -134,11 +134,15 @@ const computeOriginalPrice = (plan) => {
     const key = `${entry.dayOfWeek}|${entry.preferredTime}`;
     if (!grouped[key]) grouped[key] = [];
     const items = entry.fastFoodItems || (entry.fastFoodItem ? [entry.fastFoodItem] : []);
-    items.forEach(f => grouped[key].push({
-      basePrice: parseFloat(f.discountPrice || f.displayPrice || f.basePrice || 0),
-      sellerId: f.sellerId || 'x',
-      deliveryFee: parseFloat(f.deliveryFee || FALLBACK_FEE)
-    }));
+    items.forEach(f => {
+      const rawDel = f.readyToOrderDeliveryFee ?? f.prepareOnOrderDeliveryFee ?? f.deliveryFee;
+      const parsedDel = parseFloat(rawDel);
+      grouped[key].push({
+        basePrice: parseFloat(f.discountPrice || f.displayPrice || f.basePrice || 0),
+        sellerId: f.vendor || f.sellerId || 'unknown',
+        deliveryFee: Number.isFinite(parsedDel) ? parsedDel : FALLBACK_FEE
+      });
+    });
   });
 
   let totalFood = 0;
@@ -192,11 +196,15 @@ const computeFinalPrice = (plan) => {
     const key = `${entry.dayOfWeek}|${entry.preferredTime}`;
     if (!grouped[key]) grouped[key] = [];
     const items = entry.fastFoodItems || (entry.fastFoodItem ? [entry.fastFoodItem] : []);
-    items.forEach(f => grouped[key].push({
-      basePrice: parseFloat(f.discountPrice || f.displayPrice || f.basePrice || 0),
-      sellerId: f.sellerId || 'x',
-      deliveryFee: parseFloat(f.deliveryFee || FALLBACK_FEE)
-    }));
+    items.forEach(f => {
+      const rawDel = f.readyToOrderDeliveryFee ?? f.prepareOnOrderDeliveryFee ?? f.deliveryFee;
+      const parsedDel = parseFloat(rawDel);
+      grouped[key].push({
+        basePrice: parseFloat(f.discountPrice || f.displayPrice || f.basePrice || 0),
+        sellerId: f.vendor || f.sellerId || 'unknown',
+        deliveryFee: Number.isFinite(parsedDel) ? parsedDel : FALLBACK_FEE
+      });
+    });
   });
 
   let freeMealsUsed = 0;
@@ -379,23 +387,47 @@ export default function CustomerMealPlans() {
       // Create subscription with payment verification data
       console.log('📋 Creating subscription...');
 
-      // If past dates were stripped, send as customSchedule (no planId) so the backend
-      // uses only the future entries and calculates the correct reduced price.
+      // If past dates were stripped, send as customSchedule (no planId) alongside benefitPackageId
+      // so the backend applies the bundled benefit package and calculates the adjusted price cleanly.
+      const sanitizeSchedule = (entries = []) => entries.map(entry => ({
+        dayOfWeek: entry.dayOfWeek,
+        mealTimeType: entry.mealTimeType,
+        preferredTime: entry.preferredTime,
+        ...(entry.fastFoodItemIds?.length ? { fastFoodItemIds: entry.fastFoodItemIds } : {}),
+        ...(entry.fastFoodItemId ? { fastFoodItemId: entry.fastFoodItemId } : {}),
+        ...(entry.deliveryAddress ? { deliveryAddress: entry.deliveryAddress } : {}),
+        ...(entry.pickupStationId ? { pickupStationId: entry.pickupStationId } : {})
+      }));
+
+      const isFreeBenefit = paymentData.paymentSubMethod === 'free_benefit';
+      const resolvedSubType = isFreeBenefit
+        ? 'free_benefit'
+        : paymentData.paymentSubMethod === 'mpesa'
+          ? 'mpesa_prepay'
+          : paymentData.paymentSubMethod === 'airtel_money'
+            ? 'airtel_money_prepay'
+            : paymentData.paymentSubMethod === 'bank_transfer'
+              ? 'bank_transfer_prepay'
+              : paymentData.paymentSubMethod;
+
       const wasStripped = !!plan._strippedFromPlanId;
       const subscriptionPayload = wasStripped ? {
-        // No planId — backend treats this as a custom meal plan with the provided schedule
-        customSchedule: plan.templateSchedule,
-        // Add payment verification fields
-        paymentProofUrl: paymentData.paymentProofUrl,
-        paymentMethod: `Prepay - ${paymentData.paymentSubMethod.replace('_', ' ').replace(/\b\w/g, l => l.toUpperCase())}`,
-        paymentSubType: paymentData.paymentSubMethod === 'mpesa' ? 'mpesa_prepay' : (paymentData.paymentSubMethod === 'airtel_money' ? 'airtel_money_prepay' : (paymentData.paymentSubMethod === 'bank_transfer' ? 'bank_transfer_prepay' : paymentData.paymentSubMethod))
+        // No planId — backend treats this as a custom meal plan with the provided schedule & package
+        customSchedule: sanitizeSchedule(plan.templateSchedule),
+        benefitPackageId: plan.benefitPackageId || plan.benefitPackage?.id || null,
+        paymentProofUrl: paymentData.paymentProofUrl || '',
+        paymentMethod: isFreeBenefit
+          ? 'Free Benefit'
+          : `Prepay - ${paymentData.paymentSubMethod.replace('_', ' ').replace(/\b\w/g, l => l.toUpperCase())}`,
+        paymentSubType: resolvedSubType
       } : {
         planId: plan.id,
-        customSchedule: plan.templateSchedule,
-        // Add payment verification fields
-        paymentProofUrl: paymentData.paymentProofUrl,
-        paymentMethod: `Prepay - ${paymentData.paymentSubMethod.replace('_', ' ').replace(/\b\w/g, l => l.toUpperCase())}`,
-        paymentSubType: paymentData.paymentSubMethod === 'mpesa' ? 'mpesa_prepay' : (paymentData.paymentSubMethod === 'airtel_money' ? 'airtel_money_prepay' : (paymentData.paymentSubMethod === 'bank_transfer' ? 'bank_transfer_prepay' : paymentData.paymentSubMethod))
+        customSchedule: sanitizeSchedule(plan.templateSchedule),
+        paymentProofUrl: paymentData.paymentProofUrl || '',
+        paymentMethod: isFreeBenefit
+          ? 'Free Benefit'
+          : `Prepay - ${paymentData.paymentSubMethod.replace('_', ' ').replace(/\b\w/g, l => l.toUpperCase())}`,
+        paymentSubType: resolvedSubType
       };
 
       // Add guest data if user is not logged in
@@ -437,9 +469,7 @@ export default function CustomerMealPlans() {
           toast.info('📧 Subscription details sent to your email.');
         }
       } else {
-        // For registered users, redirect to orders page
-        navigate('/customer/orders');
-        toast.info('💡 Track your subscription status in "My Orders".');
+        navigate('/customer/subscriptions');
       }
 
     } catch (err) {

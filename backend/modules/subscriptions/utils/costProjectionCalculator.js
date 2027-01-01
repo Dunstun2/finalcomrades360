@@ -117,14 +117,20 @@ async function generateCostProjection(schedule, fastFoodItems, activeBenefits = 
       };
     }
 
-    // Support multiple data formats
-    const qtys = slot.fastFoodItemQtys && Object.keys(slot.fastFoodItemQtys).length
-      ? slot.fastFoodItemQtys
-      : slot.fastFoodItemIds?.length
-        ? Object.fromEntries(slot.fastFoodItemIds.map(id => [id, 1]))
-        : slot.fastFoodItemId ? { [slot.fastFoodItemId]: 1 }
-        : slot.preferredFastFoodItemId ? { [slot.preferredFastFoodItemId]: 1 }
-        : {};
+    // Support multiple data formats (count duplicate IDs in fastFoodItemIds so qty > 1 is preserved)
+    let qtys = {};
+    if (slot.fastFoodItemQtys && Object.keys(slot.fastFoodItemQtys).length) {
+      qtys = slot.fastFoodItemQtys;
+    } else if (slot.fastFoodItemIds?.length) {
+      qtys = slot.fastFoodItemIds.reduce((acc, id) => {
+        if (id != null) acc[id] = (acc[id] || 0) + 1;
+        return acc;
+      }, {});
+    } else if (slot.fastFoodItemId) {
+      qtys = { [slot.fastFoodItemId]: 1 };
+    } else if (slot.preferredFastFoodItemId) {
+      qtys = { [slot.preferredFastFoodItemId]: 1 };
+    }
 
     Object.entries(qtys).forEach(([id, qty]) => {
       const food = fastFoodItems.find(f => f.id === Number(id));

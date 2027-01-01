@@ -17,6 +17,7 @@ class SubscriptionEngine {
 
     // Dynamically require FastFood model
     const { FastFood } = require('../../../database/models.registry');
+    const { getCustomerPrice } = require('../utils/costProjectionCalculator');
 
     let total = 0;
     for (const entry of customSchedule) {
@@ -27,10 +28,10 @@ class SubscriptionEngine {
 
       for (const id of ids) {
         const item = await FastFood.findByPk(id, {
-          attributes: ['id', 'basePrice', 'name']
+          attributes: ['id', 'basePrice', 'displayPrice', 'discountPrice', 'name']
         });
         if (!item) throw new Error(`Fast food item #${id} not found`);
-        total += parseFloat(item.basePrice) || 0;
+        total += getCustomerPrice(item);
       }
     }
     return parseFloat(total.toFixed(2));
@@ -45,6 +46,7 @@ class SubscriptionEngine {
   async subscribe(userId, payload = {}) {
     const {
       planId, customSchedule, billingCycle = 'weekly',
+      benefitPackageId = null,
       guestName, guestEmail, guestPhone, guestDeliveryAddress,
       paymentProofUrl, paymentMethod, paymentSubType,
       allowPendingStkPush = false
@@ -86,10 +88,14 @@ class SubscriptionEngine {
     let price = 0;
     let cycleDays = 7;
     let scheduleToCreate = null; // Will hold the final schedule entries
+    let precomputedCostProjection = null;
+    const { Benefit, Feature, FastFood, BenefitPackage } = require('../../../database/models.registry');
 
     if (planId) {
       // Standard plan subscription
-      plan = await Plan.findByPk(planId);
+      plan = await Plan.findByPk(planId, {
+        include: [{ model: Benefit, as: 'benefits', include: [{ model: Feature, as: 'feature' }] }]
+      });
       if (!plan) throw new Error('Subscription plan not found');
       if (plan.status !== 'Published' && (!plan.creatorId || plan.creatorId !== userId)) {
         throw new Error('This plan is not available for purchase');
@@ -141,10 +147,60 @@ class SubscriptionEngine {
         });
       }
     } else {
-      // Custom meal plan — price dynamically computed from food items
+      // Custom meal plan — price dynamically computed from food items + delivery + optional benefit package
       price = await this.calculateCustomPrice(customSchedule);
       cycleDays = billingCycle === 'monthly' ? 30 : (billingCycle === 'daily' ? 1 : 7);
       scheduleToCreate = customSchedule;
+    }
+
+    // Compute exact cost projection (food + delivery - package benefits) up front for meal subscriptions
+    // so price, Order.total, and SubscriptionInvoice.amount always match the confirmed payable amount.
+    const isMealSubscription = plan?.type === 'meal' || isCustomMeal;
+    if (isMealSubscription && scheduleToCreate && scheduleToCreate.length > 0) {
+      try {
+        const foodIds = new Set();
+        scheduleToCreate.forEach(entry => {
+          if (entry.fastFoodItemIds?.length) {
+            entry.fastFoodItemIds.forEach(id => { if (id) foodIds.add(Number(id)); });
+          } else if (entry.fastFoodItemId) {
+            foodIds.add(Number(entry.fastFoodItemId));
+          }
+        });
+
+        if (foodIds.size > 0) {
+          const foodItems = await FastFood.findAll({
+            where: { id: Array.from(foodIds) }
+          });
+
+          const targetPkgId = plan?.benefitPackageId || benefitPackageId || null;
+          let activeBenefits = [];
+          if (targetPkgId) {
+            const pkg = await BenefitPackage.findByPk(targetPkgId);
+            if (pkg && pkg.isActive !== false) {
+              activeBenefits = await Benefit.findAll({
+                where: { packageId: targetPkgId },
+                include: [{ model: Feature, as: 'feature' }]
+              });
+            }
+          }
+          if (plan?.benefits?.length) {
+            activeBenefits = [...activeBenefits, ...plan.benefits];
+          }
+
+          precomputedCostProjection = await generateCostProjection(
+            scheduleToCreate,
+            foodItems,
+            activeBenefits,
+            plan?.billingCycle || billingCycle || 'one_time'
+          );
+
+          if (precomputedCostProjection?.totals && typeof precomputedCostProjection.totals.finalTotal === 'number') {
+            price = parseFloat(precomputedCostProjection.totals.finalTotal.toFixed(2));
+          }
+        }
+      } catch (projErr) {
+        console.error('⚠️ Failed to precompute meal cost projection:', projErr.message);
+      }
     }
 
     // Require valid payment proof upfront before creating any subscription records:
@@ -233,30 +289,32 @@ class SubscriptionEngine {
 
       const sub = await Subscription.create(subData, { transaction: t });
 
-      // Generate cost projection snapshot for meal subscriptions
-      if (scheduleToCreate && scheduleToCreate.length > 0 && (plan?.type === 'meal' || isCustomMeal)) {
+      // Persist precomputed cost projection snapshot (or generate fallback if not yet built)
+      if (precomputedCostProjection) {
+        sub.costProjectionSnapshot = precomputedCostProjection;
+        await sub.save({ transaction: t });
+        console.log(`✅ Cost projection snapshot saved for subscription #${sub.id}`);
+      } else if (scheduleToCreate && scheduleToCreate.length > 0 && (plan?.type === 'meal' || isCustomMeal)) {
         try {
-          // Fetch food items referenced in the schedule
           const foodIds = new Set();
           scheduleToCreate.forEach(entry => {
             if (entry.fastFoodItemIds?.length) {
-              entry.fastFoodItemIds.forEach(id => foodIds.add(id));
+              entry.fastFoodItemIds.forEach(id => { if (id) foodIds.add(id); });
             } else if (entry.fastFoodItemId) {
               foodIds.add(entry.fastFoodItemId);
             }
           });
 
-          const { FastFood, Benefit, Feature } = require('../../../database/models.registry');
           const foodItems = await FastFood.findAll({
             where: { id: Array.from(foodIds) },
             transaction: t
           });
 
-          // Get active benefits for this subscription
           let benefits = [];
-          if (plan?.benefitPackageId) {
+          const targetPkgId = plan?.benefitPackageId || benefitPackageId || null;
+          if (targetPkgId) {
             const packageBenefits = await Benefit.findAll({
-              where: { packageId: plan.benefitPackageId },
+              where: { packageId: targetPkgId },
               include: [{ model: Feature, as: 'feature' }],
               transaction: t
             });
@@ -266,12 +324,11 @@ class SubscriptionEngine {
             benefits = [...benefits, ...plan.benefits];
           }
 
-          // Generate the cost projection snapshot
           const costProjection = await generateCostProjection(
             scheduleToCreate,
             foodItems,
             benefits,
-            plan?.billingCycle || billingCycle || 'weekly'
+            plan?.billingCycle || billingCycle || 'one_time'
           );
 
           if (costProjection) {
@@ -281,18 +338,26 @@ class SubscriptionEngine {
           }
         } catch (err) {
           console.error(`⚠️ Failed to generate cost projection snapshot for subscription #${sub.id}:`, err.message);
-          // Don't fail the subscription creation if snapshot generation fails
         }
       }
 
-      // Create pending invoice
+      // SubscriptionInvoice.paymentMethod ENUM strictly accepts ('wallet', 'mpesa')
+      const invoicePaymentMethod = (cleanProofUrl && price > 0)
+        ? (String(paymentSubType || paymentMethod || '').toLowerCase().includes('wallet') ? 'wallet' : 'mpesa')
+        : (isGuest ? 'mpesa' : 'wallet');
+
+      // Create pending invoice (SubscriptionInvoice.status ENUM strictly accepts 'pending', 'paid', 'failed')
       const invoice = await SubscriptionInvoice.create({
         subscriptionId: sub.id,
         amount: price,
         status: 'pending',
-        paymentMethod: isGuest ? 'mpesa' : 'wallet',
+        paymentMethod: invoicePaymentMethod,
         dueDate: now
       }, { transaction: t });
+
+      let customerData = isGuest
+        ? { name: guestName, email: guestEmail || null, phone: guestPhone }
+        : null;
 
       if (isGuest) {
         // For guests: paid subscriptions require payment proof and create an Order immediately
@@ -320,31 +385,23 @@ class SubscriptionEngine {
             paymentVerificationStatus: 'pending',
             guestData: { name: guestName, phone: guestPhone, email: guestEmail || null }
           }, { transaction: t });
-
-          invoice.status = 'pending_verification';
-          await invoice.save({ transaction: t });
         } else if (price <= 0) {
           invoice.status = 'paid';
           invoice.paidAt = now;
           invoice.paymentReference = `FREE-${Date.now()}`;
           await invoice.save({ transaction: t });
           sub.status = 'Active';
+          sub.activatedAt = now;
           await sub.save({ transaction: t });
         }
 
         console.log(`[Guest Subscription] Created for ${guestName} (${guestPhone}). Token: ${sub.guestManageToken}${cleanProofUrl ? ' — payment proof submitted, order created for admin review' : ''}`);
-        // TODO: trigger M-Pesa STK push to guestPhone for ${price}
 
       } else {
         // Registered user: for prepay subscriptions with payment verification
-        // Check if this is a prepay with payment proof (manual verification)
-
         if (cleanProofUrl && price > 0) {
-          // Create an order for payment verification instead of charging wallet immediately
           const { Order, User } = require('../../../database/models.registry');
 
-          // Get user information for registered users
-          let customerData = null;
           if (userId) {
             const user = await User.findByPk(userId, {
               attributes: ['id', 'name', 'email', 'phone'],
@@ -385,16 +442,12 @@ class SubscriptionEngine {
 
           await Order.create(orderData, { transaction: t });
 
-          // Keep subscription as Pending until payment is verified
+          // Keep subscription as Pending until payment is verified (invoice stays 'pending')
           sub.status = 'Pending';
           await sub.save({ transaction: t });
 
-          // Mark invoice as pending payment verification
-          invoice.status = 'pending_verification';
-          await invoice.save({ transaction: t });
-
         } else {
-          // Free plan, no payment proof, or use existing wallet logic
+          // Free plan (100% benefit-covered) or internal wallet charge
           if (price > 0) {
             await BillingService.chargeWallet(
               userId,
@@ -419,6 +472,7 @@ class SubscriptionEngine {
           // Set Active status
           const trialDays = plan?.trialPeriodDays || 0;
           sub.status = trialDays > 0 ? 'Trial' : 'Active';
+          sub.activatedAt = now;
           if (trialDays > 0) {
             const trialExpiry = new Date();
             trialExpiry.setDate(trialExpiry.getDate() + trialDays);
@@ -467,9 +521,11 @@ class SubscriptionEngine {
 
       return {
         subscription: sub,
+        customerName: customerData?.name || null,
         guestManageToken: isGuest ? sub.guestManageToken : null,
         customPrice: isCustomMeal ? price : null,
-        needsPaymentVerification: Boolean(cleanProofUrl && price > 0)
+        finalPrice: price,
+        needsPaymentVerification: Boolean(cleanProofUrl && !isInternalStkToken && price > 0)
       };
     });
 
@@ -489,7 +545,7 @@ class SubscriptionEngine {
     }
 
     // Real-time alert to admins for new payment verification submissions (Gap #7)
-    if (cleanProofUrl && price > 0) {
+    if (cleanProofUrl && !isInternalStkToken && price > 0) {
       (async () => {
         try {
           const { User } = require('../../../database/models.registry');
@@ -500,7 +556,7 @@ class SubscriptionEngine {
             attributes: ['id']
           });
           const planName = plan ? plan.name : 'Custom Meal Plan';
-          const customerName = customerData?.name || (userId ? `User #${userId}` : 'Guest Customer');
+          const customerName = result.customerName || (userId ? `User #${userId}` : (guestName || 'Guest Customer'));
           const amountFormatted = `KES ${Number(price).toLocaleString()}`;
           admins.forEach(admin => {
             createNotification(

@@ -185,12 +185,27 @@ export default function CreatePersonalMealPlan() {
   const handleConfirmSubscription = async (plan, paymentData) => {
     setIsSubmitting(true);
     try {
+      const cleanSchedule = (plan.templateSchedule || []).map(entry => ({
+        dayOfWeek: entry.dayOfWeek,
+        mealTimeType: entry.mealTimeType,
+        preferredTime: entry.preferredTime,
+        ...(entry.fastFoodItemIds?.length ? { fastFoodItemIds: entry.fastFoodItemIds } : {}),
+        ...(entry.fastFoodItemId ? { fastFoodItemId: entry.fastFoodItemId } : {}),
+        ...(entry.deliveryAddress ? { deliveryAddress: entry.deliveryAddress } : {}),
+        ...(entry.pickupStationId ? { pickupStationId: entry.pickupStationId } : {})
+      }));
+
+      const isFreeBenefit = paymentData.paymentSubMethod === 'free_benefit';
       const subscriptionPayload = {
         planId: plan.id,
-        customSchedule: plan.templateSchedule,
-        paymentProofUrl: paymentData.paymentProofUrl,
-        paymentMethod: `Prepay - ${paymentData.paymentSubMethod.replace('_', ' ').replace(/\b\w/g, l => l.toUpperCase())}`,
-        paymentSubType: paymentData.paymentSubMethod === 'mpesa' ? 'mpesa_prepay' : (paymentData.paymentSubMethod === 'airtel_money' ? 'airtel_money_prepay' : (paymentData.paymentSubMethod === 'bank_transfer' ? 'bank_transfer_prepay' : paymentData.paymentSubMethod)),
+        customSchedule: cleanSchedule,
+        paymentProofUrl: paymentData.paymentProofUrl || '',
+        paymentMethod: isFreeBenefit
+          ? 'Free Benefit'
+          : `Prepay - ${paymentData.paymentSubMethod.replace('_', ' ').replace(/\b\w/g, l => l.toUpperCase())}`,
+        paymentSubType: isFreeBenefit
+          ? 'free_benefit'
+          : (paymentData.paymentSubMethod === 'mpesa' ? 'mpesa_prepay' : (paymentData.paymentSubMethod === 'airtel_money' ? 'airtel_money_prepay' : (paymentData.paymentSubMethod === 'bank_transfer' ? 'bank_transfer_prepay' : paymentData.paymentSubMethod))),
       };
 
       if (paymentData.guestData) {
@@ -201,7 +216,7 @@ export default function CreatePersonalMealPlan() {
       }
 
       const subscriptionResponse = await api.post('/subscriptions/subscribe', subscriptionPayload);
-      const { paymentStatus } = subscriptionResponse.data;
+      const { paymentStatus, manageUrl } = subscriptionResponse.data;
 
       if (paymentStatus === 'pending_verification') {
         toast.success('Subscription created! Your payment is being verified. You will be notified once approved.', { duration: 6000 });
@@ -211,7 +226,11 @@ export default function CreatePersonalMealPlan() {
 
       setShowConfirmation(false);
       setSelectedPlanForModal(null);
-      navigate('/customer/orders');
+      if (paymentData.guestData && manageUrl) {
+        toast.info(`Manage link: ${window.location.origin}${manageUrl}`);
+      } else {
+        navigate('/customer/subscriptions');
+      }
     } catch (err) {
       toast.error(err.response?.data?.error || err.message || 'Subscription failed');
     } finally {
@@ -381,17 +400,29 @@ export default function CreatePersonalMealPlan() {
                     <div className="space-y-2 mb-4">
                       {pkg.benefits?.map((benefit, bIdx) => {
                         const name = benefit.feature?.name || benefit.featureName || benefit.featureCode || 'Feature';
+                        const code = benefit.featureCode || benefit.feature?.code || '';
                         const val = benefit.value || {};
-                        
+
                         let desc = '';
-                        if (benefit.limitType === 'rate') {
-                          desc = `${val.discountPercent}% Off ${name}`;
-                          if (val.conditions?.minOrderValue) desc += ` (Min: KES ${val.conditions.minOrderValue})`;
-                        } else if (benefit.limitType === 'boolean' && (benefit.featureCode === 'free_delivery' || benefit.feature?.code === 'free_delivery')) {
-                          desc = `Free Delivery`;
-                          if (val.maxFreeDeliveries) desc += ` (Up to ${val.maxFreeDeliveries})`;
+                        if (code === 'free_meals') {
+                          desc = `${val.limit || 0} Free Meals${val.maxMealValue ? ` (up to KES ${val.maxMealValue} each)` : ''}`;
+                        } else if (code === 'free_delivery') {
+                          desc = 'Free Delivery';
+                          if (val.maxFreeDeliveries || val.limit) desc += ` (Up to ${val.maxFreeDeliveries || val.limit})`;
+                          if (val.conditions?.minOrderValue || val.minOrderValue) desc += ` (Min: KES ${val.conditions?.minOrderValue || val.minOrderValue})`;
+                        } else if (code === 'reduced_delivery_fee') {
+                          desc = `${val.discountPercent || val.amount || 0}% Off Delivery`;
+                        } else if (code === 'meal_discount' || code === 'disc' || benefit.limitType === 'rate') {
+                          desc = `${val.discountPercent || val.amount || 0}% Off ${name}`;
+                          if (val.conditions?.minOrderValue || val.minOrderValue) desc += ` (Min: KES ${val.conditions?.minOrderValue || val.minOrderValue})`;
+                        } else if (code === 'cashback_orders') {
+                          desc = `${val.cashbackPercent || val.amount || 0}% Cashback on Orders`;
+                        } else if (benefit.limitType === 'value') {
+                          desc = `${val.amount || 0} ${val.unit || 'KES'} ${name}`;
+                        } else if (benefit.limitType === 'counter') {
+                          desc = `${val.limit || 0} ${name} / ${val.resetPeriod || 'month'}`;
                         } else {
-                          desc = `${name}`;
+                          desc = name;
                         }
 
                         return (

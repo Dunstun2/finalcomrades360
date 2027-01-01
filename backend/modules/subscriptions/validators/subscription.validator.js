@@ -93,7 +93,8 @@ const subscribeSchema = Joi.object({
   paymentPhone: Joi.string().optional(), // For M-Pesa STK push on checkout
 
   // Payment & Billing specifications
-  billingCycle: Joi.string().valid('weekly', 'monthly', 'trial', 'daily').optional(),
+  billingCycle: Joi.string().valid('weekly', 'monthly', 'trial', 'daily', 'one_time').allow(null).optional(),
+  benefitPackageId: Joi.number().integer().allow(null).optional(),
   paymentMethod: Joi.string().allow('', null).optional(),
   paymentSubType: Joi.string().allow('', null).optional(),
   paymentProofUrl: Joi.string()
@@ -148,8 +149,9 @@ const updateAddressSchema = Joi.object({
 // Customer-facing: Create personal meal plan (can only select from existing packages)
 const userPlanSchema = Joi.object({
   name: Joi.string().allow('', null).optional(),
-  description: Joi.string().allow('').optional(),
+  description: Joi.string().allow('', null).optional(),
   status: Joi.string().valid('Draft', 'Published').optional(),
+  billingCycle: Joi.string().valid('weekly', 'monthly', 'daily', 'one_time').allow(null).optional(),
   benefitPackageId: Joi.number().integer().allow(null).optional(), // Can only select existing package
   templateSchedule: Joi.array().items(templateSlotSchema).min(1).required()
 });
@@ -157,7 +159,9 @@ const userPlanSchema = Joi.object({
 // Customer-facing: Update personal meal plan
 const updateUserPlanSchema = Joi.object({
   name: Joi.string().optional(),
-  description: Joi.string().allow('').optional(),
+  description: Joi.string().allow('', null).optional(),
+  status: Joi.string().valid('Draft', 'Published').optional(),
+  billingCycle: Joi.string().valid('weekly', 'monthly', 'daily', 'one_time').allow(null).optional(),
   benefitPackageId: Joi.number().integer().allow(null).optional(),
   templateSchedule: Joi.array().items(templateSlotSchema).min(1).optional()
 });

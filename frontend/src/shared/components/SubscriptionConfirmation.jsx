@@ -73,16 +73,23 @@ export default function SubscriptionConfirmation({ plan, onConfirm, onCancel, is
 
     // Group by delivery trip (same day+time)
     const grouped = {};
+    let hasHydratedItems = false;
     schedule.forEach(entry => {
       const key = `${entry.dayOfWeek}|${entry.preferredTime}`;
       if (!grouped[key]) grouped[key] = [];
       const items = entry.fastFoodItems || (entry.fastFoodItem ? [entry.fastFoodItem] : entry.preferredFastFoodItem ? [entry.preferredFastFoodItem] : []);
-      items.forEach(f => grouped[key].push({
-        basePrice: parseFloat(f.discountPrice || f.displayPrice || f.basePrice || 0),
-        sellerId: f.sellerId || 'x',
-        deliveryFee: parseFloat(f.deliveryFee || FALLBACK_FEE)
-      }));
+      if (items.length > 0) hasHydratedItems = true;
+      items.forEach(f => {
+        const rawDel = f.readyToOrderDeliveryFee ?? f.prepareOnOrderDeliveryFee ?? f.deliveryFee;
+        const parsedDel = parseFloat(rawDel);
+        grouped[key].push({
+          basePrice: parseFloat(f.discountPrice || f.displayPrice || f.basePrice || 0),
+          sellerId: f.vendor || f.sellerId || 'unknown',
+          deliveryFee: Number.isFinite(parsedDel) ? parsedDel : FALLBACK_FEE
+        });
+      });
     });
+    if (!hasHydratedItems) return null;
 
     let freeMealsUsed = 0;
     let freeDeliveriesUsed = 0;
@@ -188,9 +195,10 @@ export default function SubscriptionConfirmation({ plan, onConfirm, onCancel, is
   };
 
   const calculatedPrice = computeFinalPrice(plan);
-  const finalPrice = calculatedPrice > 0 ? calculatedPrice : (plan.finalPrice || plan.customPrice || plan.price || 0);
-  const originalPrice = plan.originalPrice || plan.price || (calculatedPrice > 0 ? calculatedPrice : finalPrice);
+  const finalPrice = calculatedPrice !== null ? calculatedPrice : (plan.finalPrice ?? plan.customPrice ?? plan.price ?? 0);
+  const originalPrice = plan.originalPrice || plan.price || (calculatedPrice !== null ? calculatedPrice : finalPrice);
   const savings = originalPrice > finalPrice ? originalPrice - finalPrice : 0;
+  const requiresPaymentProof = finalPrice > 0;
   const { startDate, endDate, duration, uniqueDays, totalMeals } = getScheduleDateRange(plan);
 
   const benefits = plan.benefitPackage?.benefits || plan.benefits || [];
@@ -328,17 +336,17 @@ export default function SubscriptionConfirmation({ plan, onConfirm, onCancel, is
 
   const isFormValid = () => {
     if (showGuestForm) {
-      // Phone verified + payment proof — same requirements as guest order placement
-      return isGuestPhoneVerified && paymentProofUrl;
+      // Phone verified + payment proof when amount > 0
+      return isGuestPhoneVerified && (!requiresPaymentProof || Boolean(paymentProofUrl));
     }
-    return paymentProofUrl;
+    return !requiresPaymentProof || Boolean(paymentProofUrl);
   };
 
   const handleConfirm = () => {
     const paymentData = {
-      paymentSubMethod: selectedPaymentMethod, // mpesa, airtel_money, bank_transfer
+      paymentSubMethod: requiresPaymentProof ? selectedPaymentMethod : 'free_benefit',
       phoneNumber: phoneNumber || guestData.phone,
-      paymentProofUrl: paymentProofUrl, // Include payment proof URL
+      paymentProofUrl: requiresPaymentProof ? paymentProofUrl : '',
       guestData: showGuestForm ? guestData : null
     };
     onConfirm(plan, paymentData);
@@ -551,72 +559,73 @@ export default function SubscriptionConfirmation({ plan, onConfirm, onCancel, is
             </div>
           </div>
 
-          {/* Payment Method */}
-          <div>
-            <h3 className="text-lg font-bold text-gray-900 mb-3">Payment Method</h3>
-            <div className="space-y-3">
-              {paymentMethods.map((method) => {
-                const isSelected = selectedPaymentMethod === method.value;
-                return (
-                  <label
-                    key={method.value}
-                    className={`flex items-center gap-3 p-3.5 border rounded-xl transition-all ${method.locked
-                        ? 'opacity-50 cursor-not-allowed border-gray-200 bg-gray-50'
-                        : isSelected
-                          ? 'border-blue-500 bg-blue-50/50 ring-1 ring-blue-500 cursor-pointer'
-                          : 'border-gray-200 hover:border-gray-300 hover:bg-gray-50 cursor-pointer'
-                      }`}
-                  >
-                    <input
-                      type="radio"
-                      name="paymentMethod"
-                      value={method.value}
-                      checked={isSelected}
-                      disabled={method.locked}
-                      onChange={(e) => !method.locked && setSelectedPaymentMethod(e.target.value)}
-                      className="sr-only"
-                    />
-                    {/* Dot section on the left */}
-                    <div
-                      className={`w-5 h-5 rounded-full border-2 flex items-center justify-center flex-shrink-0 transition-colors ${method.locked
-                          ? 'border-gray-300 bg-gray-100'
+          {/* Payment Method (skipped when 100% covered by benefit package / KES 0) */}
+          {requiresPaymentProof ? (
+            <div>
+              <h3 className="text-lg font-bold text-gray-900 mb-3">Payment Method</h3>
+              <div className="space-y-3">
+                {paymentMethods.map((method) => {
+                  const isSelected = selectedPaymentMethod === method.value;
+                  return (
+                    <label
+                      key={method.value}
+                      className={`flex items-center gap-3 p-3.5 border rounded-xl transition-all ${method.locked
+                          ? 'opacity-50 cursor-not-allowed border-gray-200 bg-gray-50'
                           : isSelected
-                            ? 'border-blue-600 bg-blue-600'
-                            : 'border-gray-300 bg-white'
+                            ? 'border-blue-500 bg-blue-50/50 ring-1 ring-blue-500 cursor-pointer'
+                            : 'border-gray-200 hover:border-gray-300 hover:bg-gray-50 cursor-pointer'
                         }`}
                     >
-                      {isSelected && !method.locked && <div className="w-2 h-2 rounded-full bg-white" />}
-                    </div>
+                      <input
+                        type="radio"
+                        name="paymentMethod"
+                        value={method.value}
+                        checked={isSelected}
+                        disabled={method.locked}
+                        onChange={(e) => !method.locked && setSelectedPaymentMethod(e.target.value)}
+                        className="sr-only"
+                      />
+                      {/* Dot section on the left */}
+                      <div
+                        className={`w-5 h-5 rounded-full border-2 flex items-center justify-center flex-shrink-0 transition-colors ${method.locked
+                            ? 'border-gray-300 bg-gray-100'
+                            : isSelected
+                              ? 'border-blue-600 bg-blue-600'
+                              : 'border-gray-300 bg-white'
+                          }`}
+                      >
+                        {isSelected && !method.locked && <div className="w-2 h-2 rounded-full bg-white" />}
+                      </div>
 
-                    <span className="text-2xl flex-shrink-0">{method.icon}</span>
-                    <span className={`font-semibold text-sm sm:text-base ${method.locked ? 'text-gray-400' : 'text-gray-900'}`}>
-                      {method.label}
-                    </span>
-                    {method.locked && (
-                      <span className="ml-auto text-[10px] font-bold bg-gray-200 text-gray-500 px-2 py-0.5 rounded-full uppercase tracking-wide">
-                        {method.lockReason}
+                      <span className="text-2xl flex-shrink-0">{method.icon}</span>
+                      <span className={`font-semibold text-sm sm:text-base ${method.locked ? 'text-gray-400' : 'text-gray-900'}`}>
+                        {method.label}
                       </span>
-                    )}
-                  </label>
-                );
-              })}
-            </div>
-
-            {/* M-Pesa Manual Instructions */}
-            {selectedPaymentMethod === 'mpesa' && (
-              <div className="mt-4">
-                <MpesaManualInstructions
-                  amount={finalPrice}
-                  orderId={plan.id}
-                  onScreenshotUpload={(url) => setPaymentProofUrl(url)}
-                  required={true}
-                />
+                      {method.locked && (
+                        <span className="ml-auto text-[10px] font-bold bg-gray-200 text-gray-500 px-2 py-0.5 rounded-full uppercase tracking-wide">
+                          {method.lockReason}
+                        </span>
+                      )}
+                    </label>
+                  );
+                })}
               </div>
-            )}
 
-            {/* Airtel Money Instructions - Same Paybill Flow as M-Pesa */}
-            {selectedPaymentMethod === 'airtel_money' && (
-              <div className="mt-4 bg-blue-50 border border-blue-200 rounded-lg p-4">
+              {/* M-Pesa Manual Instructions */}
+              {selectedPaymentMethod === 'mpesa' && (
+                <div className="mt-4">
+                  <MpesaManualInstructions
+                    amount={finalPrice}
+                    orderId={plan.id}
+                    onScreenshotUpload={(url) => setPaymentProofUrl(url)}
+                    required={true}
+                  />
+                </div>
+              )}
+
+              {/* Airtel Money Instructions - Same Paybill Flow as M-Pesa */}
+              {selectedPaymentMethod === 'airtel_money' && (
+                <div className="mt-4 bg-blue-50 border border-blue-200 rounded-lg p-4">
                 <div className="flex items-center mb-3">
                   <div className="w-8 h-8 rounded-full bg-blue-500 mr-3 flex items-center justify-center text-white font-bold text-xs">
                     A
@@ -781,6 +790,11 @@ export default function SubscriptionConfirmation({ plan, onConfirm, onCancel, is
 
             {/* Guest users enter phone in their info section */}
           </div>
+          ) : (
+            <div className="bg-green-50 border border-green-200 rounded-xl p-4 text-sm text-green-800 font-medium">
+              🎉 This meal plan is 100% covered (KES 0 payable) by your Benefit Package. Click below to activate immediately without payment proof.
+            </div>
+          )}
 
           {/* Guest User Form */}
           {showGuestForm && (
@@ -1038,7 +1052,7 @@ export default function SubscriptionConfirmation({ plan, onConfirm, onCancel, is
                 🔐 Verify your phone number above to continue
               </p>
             )}
-            {(!showGuestForm || isGuestPhoneVerified) && !paymentProofUrl && (
+            {requiresPaymentProof && (!showGuestForm || isGuestPhoneVerified) && !paymentProofUrl && (
               <p className="text-xs text-red-600 mb-2 text-center">
                 📷 Upload payment proof to activate subscription
               </p>
@@ -1055,8 +1069,8 @@ export default function SubscriptionConfirmation({ plan, onConfirm, onCancel, is
                 </>
               ) : (
                 <>
-                  <span>💳</span>
-                  Subscribe Now
+                  <span>{requiresPaymentProof ? '💳' : '🎉'}</span>
+                  {requiresPaymentProof ? 'Subscribe Now' : 'Activate Free Plan'}
                 </>
               )}
             </button>
