@@ -10,24 +10,39 @@ const createJobOpening = async (req, res) => {
             skillsRequired, experienceRequired, workingLocation, workingHours,
             employmentType, remuneration, benefits, reportingStructure,
             applicationProcedure, selectionProcess,
-            targetCount, deadline
+            contractDocumentUrl, contractDocumentName,
+            targetCount, deadline, status
         } = req.body;
 
-        if (!role || !title || !description || !targetCount) {
+        const requestedStatus = ['draft', 'active', 'closed', 'filled'].includes(status) ? status : 'active';
+        const isDraft = requestedStatus === 'draft';
+
+        if (!role) {
             return res.status(400).json({
                 success: false,
-                message: 'Missing required fields: role, title, description, and targetCount are required.'
+                message: 'Role is required.'
             });
         }
 
-        if (!imageUrl) {
-            return res.status(400).json({
-                success: false,
-                message: 'Cover image is required. Please upload an image.'
-            });
+        if (!isDraft) {
+            if (!title || !String(title).trim() || !description || !String(description).trim() || !targetCount) {
+                return res.status(400).json({
+                    success: false,
+                    message: 'Missing required fields: role, title, description, and targetCount are required.'
+                });
+            }
+
+            if (!imageUrl) {
+                return res.status(400).json({
+                    success: false,
+                    message: 'Cover image is required. Please upload an image.'
+                });
+            }
         }
 
-        const parsedTargetCount = parseInt(targetCount, 10);
+        const parsedTargetCount = targetCount !== undefined && targetCount !== ''
+            ? parseInt(targetCount, 10)
+            : 1;
         if (!Number.isFinite(parsedTargetCount) || parsedTargetCount < 1) {
             return res.status(400).json({
                 success: false,
@@ -45,9 +60,9 @@ const createJobOpening = async (req, res) => {
 
         const jobOpening = await JobOpening.create({
             role,
-            title: String(title).trim(),
-            description: String(description).trim(),
-            imageUrl,
+            title: title && String(title).trim() ? String(title).trim() : 'Untitled Job Opening',
+            description: description != null ? String(description).trim() : '',
+            imageUrl: imageUrl || '',
             jobDescription: jobDescription || null,
             responsibilities: normalizedResponsibilities,
             requirements: requirements || null,
@@ -62,15 +77,17 @@ const createJobOpening = async (req, res) => {
             reportingStructure: reportingStructure || null,
             applicationProcedure: applicationProcedure || null,
             selectionProcess: selectionProcess || null,
+            contractDocumentUrl: contractDocumentUrl || null,
+            contractDocumentName: contractDocumentName || null,
             targetCount: parsedTargetCount,
             deadline: parsedDeadline,
             createdBy: req.user?.id || null, // Get from authenticated user
-            status: 'active'
+            status: requestedStatus
         });
 
         res.status(201).json({
             success: true,
-            message: 'Job opening created successfully',
+            message: isDraft ? 'Job opening saved as draft' : 'Job opening created successfully',
             data: jobOpening
         });
     } catch (error) {
@@ -86,8 +103,19 @@ const createJobOpening = async (req, res) => {
 const getJobOpenings = async (req, res) => {
     try {
         const { status, role } = req.query;
+        const userRole = String(req.user?.role || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+        const userRoles = Array.isArray(req.user?.roles) ? req.user.roles.map(r => String(r).toLowerCase().replace(/[^a-z0-9]/g, '')) : [];
+        const isAdmin = userRole === 'admin' || userRole === 'superadmin' || userRoles.includes('admin') || userRoles.includes('superadmin');
+
         const whereClause = {};
-        if (status) whereClause.status = status;
+        if (status) {
+            if (status === 'draft' && !isAdmin) {
+                return res.json({ success: true, data: [] });
+            }
+            whereClause.status = status;
+        } else if (!isAdmin) {
+            whereClause.status = { [Op.ne]: 'draft' };
+        }
         if (role) whereClause.role = role;
 
         console.log('[DEBUG] Fetching job openings with where:', whereClause);
@@ -135,12 +163,13 @@ const updateJobOpening = async (req, res) => {
     try {
         const { id } = req.params;
         const {
-            title, description, imageUrl,
+            role, title, description, imageUrl,
             // Framework fields
             jobDescription, responsibilities, requirements, qualifications,
             skillsRequired, experienceRequired, workingLocation, workingHours,
             employmentType, remuneration, benefits, reportingStructure,
             applicationProcedure, selectionProcess,
+            contractDocumentUrl, contractDocumentName,
             targetCount, deadline, status
         } = req.body;
 
@@ -149,6 +178,24 @@ const updateJobOpening = async (req, res) => {
         const jobOpening = await JobOpening.findByPk(id);
         if (!jobOpening) {
             return res.status(404).json({ success: false, message: 'Job opening not found' });
+        }
+
+        const nextStatus = status !== undefined ? status : jobOpening.status;
+        const nextTitle = title !== undefined ? String(title).trim() : jobOpening.title;
+        const nextDescription = description !== undefined ? String(description).trim() : jobOpening.description;
+        const nextImageUrl = imageUrl !== undefined ? imageUrl : jobOpening.imageUrl;
+
+        // Enforce required fields when publishing or saving non-draft opening
+        if (nextStatus !== 'draft') {
+            if (!nextTitle || nextTitle === 'Untitled Job Opening') {
+                return res.status(400).json({ success: false, message: 'Job title is required before publishing.' });
+            }
+            if (!nextDescription) {
+                return res.status(400).json({ success: false, message: 'Brief description is required before publishing.' });
+            }
+            if (!nextImageUrl) {
+                return res.status(400).json({ success: false, message: 'Cover image is required before publishing.' });
+            }
         }
 
         const parsedDeadline = deadline === undefined
@@ -164,9 +211,10 @@ const updateJobOpening = async (req, res) => {
             : (responsibilities == null ? null : (typeof responsibilities === 'string' ? responsibilities : JSON.stringify(responsibilities)));
 
         await jobOpening.update({
-            title: title || jobOpening.title,
-            description: description || jobOpening.description,
-            imageUrl: imageUrl !== undefined ? imageUrl : jobOpening.imageUrl,
+            role: role || jobOpening.role,
+            title: nextTitle || jobOpening.title,
+            description: nextDescription !== undefined ? nextDescription : jobOpening.description,
+            imageUrl: nextImageUrl,
             jobDescription: jobDescription !== undefined ? jobDescription : jobOpening.jobDescription,
             responsibilities: normalizedResponsibilities,
             requirements: requirements !== undefined ? requirements : jobOpening.requirements,
@@ -181,9 +229,11 @@ const updateJobOpening = async (req, res) => {
             reportingStructure: reportingStructure !== undefined ? reportingStructure : jobOpening.reportingStructure,
             applicationProcedure: applicationProcedure !== undefined ? applicationProcedure : jobOpening.applicationProcedure,
             selectionProcess: selectionProcess !== undefined ? selectionProcess : jobOpening.selectionProcess,
+            contractDocumentUrl: contractDocumentUrl !== undefined ? (contractDocumentUrl || null) : jobOpening.contractDocumentUrl,
+            contractDocumentName: contractDocumentName !== undefined ? (contractDocumentName || null) : jobOpening.contractDocumentName,
             targetCount: parsedTargetCount,
             deadline: parsedDeadline,
-            status: status || jobOpening.status
+            status: nextStatus
         });
 
         console.log('[DEBUG] Job opening updated. New imageUrl:', jobOpening.imageUrl);

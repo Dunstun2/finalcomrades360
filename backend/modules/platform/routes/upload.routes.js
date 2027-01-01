@@ -87,6 +87,16 @@ router.post("/job-opening-image", upload.single("image"), handleMulterError, com
   res.json({ success: true, imageUrl });
 });
 
+// Job Opening Contract Document Upload (PDF, DOC, DOCX, or Image)
+router.post("/job-opening-contract", upload.single("document"), handleMulterError, (req, res) => {
+  if (!req.file) return res.status(400).json({ success: false, error: "No contract document uploaded" });
+
+  const documentUrl = "/uploads/" + req.file.filename;
+  const documentName = req.file.originalname || req.file.filename;
+  console.log('[Upload] Job opening contract document uploaded:', documentUrl);
+  res.json({ success: true, documentUrl, documentName });
+});
+
 // Supporting Document Upload (for applications)
 router.post("/supporting-document", upload.single("document"), handleMulterError, (req, res) => {
   if (!req.file) return res.status(400).json({ success: false, error: "No document uploaded" });

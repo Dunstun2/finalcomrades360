@@ -1,8 +1,9 @@
 ﻿import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate, useParams, useLocation } from 'react-router-dom';
-import { FaUserGraduate, FaUserTie, FaIdCard, FaUpload, FaArrowLeft, FaSave, FaSpinner, FaUsers, FaFilePdf, FaFileWord, FaFileImage, FaFile, FaTrash, FaPaperclip } from 'react-icons/fa';
+import { FaUserGraduate, FaUserTie, FaIdCard, FaUpload, FaArrowLeft, FaSave, FaSpinner, FaUsers, FaFilePdf, FaFileWord, FaFileImage, FaFile, FaTrash, FaPaperclip, FaFileContract, FaDownload } from 'react-icons/fa';
 import { useAuth } from '@/contexts/AuthContext';
 import api from '@/shared/services/api';
+import { resolveImageUrl } from '@/utils/imageUtils';
 import SystemFeedbackModal from '@/shared/components/SystemFeedbackModal';
 import { formatKenyanPhoneInput, validateKenyanPhone, PHONE_VALIDATION_ERROR } from '@/utils/validation';
 import { usePhoneVerification, GlobalPhoneVerifierModal } from '@/shared/components/GlobalPhoneVerifier';
@@ -87,6 +88,7 @@ export default function RoleApplicationForm() {
 
   const location = useLocation();
   const [jobOpeningId, setJobOpeningId] = useState(location.state?.jobId || null);
+  const [jobOpeningDetails, setJobOpeningDetails] = useState(location.state?.jobOpening || null);
 
   const [studentIdFront, setStudentIdFront] = useState(null);
   const [studentIdBack, setStudentIdBack] = useState(null);
@@ -110,16 +112,20 @@ export default function RoleApplicationForm() {
 
   const { verifyPhones, isOpen, phonesToVerify, handleVerificationComplete } = usePhoneVerification();
 
-  // Fetch job opening if missing
+  // Fetch active job opening (for linking ID and showing contract download)
   useEffect(() => {
     const fetchJobOpening = async () => {
-      if (jobOpeningId) return;
+      if (jobOpeningId && jobOpeningDetails) return;
 
       try {
         const role = String(formData.role).toLowerCase().replace(/ /g, '_');
         const response = await api.get('/job-openings', { params: { status: 'active', role } });
         if (response.data.success && response.data.data && response.data.data.length > 0) {
-          setJobOpeningId(response.data.data[0].id);
+          const matched = jobOpeningId
+            ? response.data.data.find(j => Number(j.id) === Number(jobOpeningId)) || response.data.data[0]
+            : response.data.data[0];
+          if (!jobOpeningId) setJobOpeningId(matched.id);
+          setJobOpeningDetails(matched);
         }
       } catch (err) {
         console.error('Error fetching job opening:', err);
@@ -127,7 +133,7 @@ export default function RoleApplicationForm() {
     };
 
     fetchJobOpening();
-  }, [formData.role, jobOpeningId]);
+  }, [formData.role, jobOpeningId, jobOpeningDetails]);
 
   // Load draft on component mount
   useEffect(() => {
@@ -826,6 +832,33 @@ export default function RoleApplicationForm() {
 
           <form onSubmit={handleSubmit} className="p-8 space-y-8">
             {error && <div className="p-4 bg-red-100 border-l-4 border-red-500 text-red-700 rounded-md font-medium">{error}</div>}
+
+            {jobOpeningDetails?.contractDocumentUrl && (
+              <div className="p-4 bg-blue-50 border border-blue-200 rounded-xl flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-10 h-10 rounded-lg bg-blue-600 text-white flex items-center justify-center shrink-0">
+                    <FaFileContract />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-sm font-bold text-blue-950 truncate">
+                      {jobOpeningDetails.contractDocumentName || `${jobOpeningDetails.title || formData.role} Contract Document`}
+                    </p>
+                    <p className="text-xs text-blue-700">
+                      Download and review the contract / terms for this role before submitting your application.
+                    </p>
+                  </div>
+                </div>
+                <a
+                  href={resolveImageUrl(jobOpeningDetails.contractDocumentUrl)}
+                  download={jobOpeningDetails.contractDocumentName || 'Role-Contract-Document'}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold rounded-lg transition-colors shrink-0"
+                >
+                  <FaDownload /> Download Contract
+                </a>
+              </div>
+            )}
 
             {/* Applicant Type Selection */}
             <div className="space-y-4">

@@ -1,8 +1,49 @@
 import React, { useEffect, useState } from 'react';
 import { jobOpeningApi } from '@/shared/services/api';
 import api from '@/shared/services/api';
-import { FaPlus, FaEdit, FaTrash, FaCheckCircle, FaTimesCircle, FaClock, FaImage, FaTimes } from 'react-icons/fa';
+import { FaPlus, FaEdit, FaTrash, FaCheckCircle, FaTimesCircle, FaClock, FaImage, FaTimes, FaSave, FaRocket, FaFileContract, FaDownload } from 'react-icons/fa';
 import CustomDialog from '@/shared/components/CustomDialog';
+import { resolveImageUrl } from '@/utils/imageUtils';
+
+const LOCAL_DRAFT_KEY = 'comrades360_job_opening_draft_v1';
+
+const INITIAL_FORM_DATA = {
+    role: 'seller',
+    title: '',
+    description: '',
+    imageUrl: '',
+    targetCount: 1,
+    deadline: '',
+    status: 'active',
+    jobDescription: '',
+    responsibilities: '',
+    requirements: '',
+    qualifications: '',
+    skillsRequired: '',
+    experienceRequired: 'not_required',
+    workingLocation: '',
+    workingHours: 'flexible',
+    employmentType: 'commission',
+    remuneration: '',
+    benefits: '',
+    reportingStructure: '',
+    applicationProcedure: '',
+    selectionProcess: '',
+    contractDocumentUrl: '',
+    contractDocumentName: ''
+};
+
+const readLocalDraft = () => {
+    try {
+        const raw = localStorage.getItem(LOCAL_DRAFT_KEY);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        if (!parsed || !parsed.formData) return null;
+        return parsed;
+    } catch {
+        return null;
+    }
+};
 
 export default function JobOpeningManagement() {
     const [openings, setOpenings] = useState([]);
@@ -10,35 +51,15 @@ export default function JobOpeningManagement() {
     const [error, setError] = useState(null);
     const [showForm, setShowForm] = useState(false);
     const [editingId, setEditingId] = useState(null);
-    const [formData, setFormData] = useState({
-        // Basic fields
-        role: 'seller',
-        title: '',
-        description: '',
-        imageUrl: '',
-        targetCount: 1,
-        deadline: '',
-        status: 'active',
-        // Framework fields
-        jobDescription: '',
-        responsibilities: '',
-        requirements: '',
-        qualifications: '',
-        skillsRequired: '',
-        experienceRequired: 'not_required',
-        workingLocation: '',
-        workingHours: 'flexible',
-        employmentType: 'commission',
-        remuneration: '',
-        benefits: '',
-        reportingStructure: '',
-        applicationProcedure: '',
-        selectionProcess: ''
-    });
+    const [formData, setFormData] = useState(INITIAL_FORM_DATA);
     const [submitting, setSubmitting] = useState(false);
+    const [savingDraft, setSavingDraft] = useState(false);
     const [uploadingImage, setUploadingImage] = useState(false);
+    const [uploadingContract, setUploadingContract] = useState(false);
     const [imagePreview, setImagePreview] = useState(null);
     const [currentSection, setCurrentSection] = useState(1);
+    const [hasLocalDraft, setHasLocalDraft] = useState(() => Boolean(readLocalDraft()));
+    const [localSavedAt, setLocalSavedAt] = useState(() => readLocalDraft()?.savedAt || null);
 
     // Dialog state
     const [dialog, setDialog] = useState({ isOpen: false, title: '', message: '', type: 'info' });
@@ -60,6 +81,77 @@ export default function JobOpeningManagement() {
     useEffect(() => {
         fetchOpenings();
     }, []);
+
+    // Auto-save unsaved new job opening progress to localStorage
+    useEffect(() => {
+        if (!showForm || editingId) return;
+
+        const hasMeaningfulContent = Boolean(
+            formData.title?.trim() ||
+            formData.description?.trim() ||
+            formData.imageUrl ||
+            formData.jobDescription?.trim() ||
+            formData.responsibilities?.trim() ||
+            formData.requirements?.trim() ||
+            formData.qualifications?.trim() ||
+            formData.skillsRequired?.trim() ||
+            formData.workingLocation?.trim() ||
+            formData.remuneration?.trim() ||
+            formData.benefits?.trim() ||
+            formData.reportingStructure?.trim() ||
+            formData.applicationProcedure?.trim() ||
+            formData.selectionProcess?.trim() ||
+            formData.contractDocumentUrl
+        );
+
+        if (!hasMeaningfulContent) return;
+
+        const savedAt = new Date().toISOString();
+        try {
+            localStorage.setItem(LOCAL_DRAFT_KEY, JSON.stringify({
+                formData,
+                imagePreview,
+                currentSection,
+                savedAt
+            }));
+            setHasLocalDraft(true);
+            setLocalSavedAt(savedAt);
+        } catch { /* ignore storage quota errors */ }
+    }, [formData, imagePreview, currentSection, showForm, editingId]);
+
+    const clearLocalDraft = () => {
+        try { localStorage.removeItem(LOCAL_DRAFT_KEY); } catch { /* ignore */ }
+        setHasLocalDraft(false);
+        setLocalSavedAt(null);
+    };
+
+    const resetFormState = () => {
+        setEditingId(null);
+        setFormData(INITIAL_FORM_DATA);
+        setImagePreview(null);
+        setCurrentSection(1);
+    };
+
+    const openNewOpeningModal = () => {
+        setEditingId(null);
+        const saved = readLocalDraft();
+        if (saved?.formData) {
+            setFormData({ ...INITIAL_FORM_DATA, ...saved.formData });
+            setImagePreview(saved.imagePreview || saved.formData.imageUrl || null);
+            setCurrentSection(saved.currentSection || 1);
+            setLocalSavedAt(saved.savedAt || null);
+        } else {
+            setFormData(INITIAL_FORM_DATA);
+            setImagePreview(null);
+            setCurrentSection(1);
+        }
+        setShowForm(true);
+    };
+
+    const handleDiscardLocalDraft = () => {
+        clearLocalDraft();
+        resetFormState();
+    };
 
     const handleEdit = (opening) => {
         setEditingId(opening.id);
@@ -84,7 +176,9 @@ export default function JobOpeningManagement() {
             benefits: opening.benefits || '',
             reportingStructure: opening.reportingStructure || '',
             applicationProcedure: opening.applicationProcedure || '',
-            selectionProcess: opening.selectionProcess || ''
+            selectionProcess: opening.selectionProcess || '',
+            contractDocumentUrl: opening.contractDocumentUrl || '',
+            contractDocumentName: opening.contractDocumentName || ''
         });
         setImagePreview(opening.imageUrl || null);
         setShowForm(true);
@@ -138,33 +232,97 @@ export default function JobOpeningManagement() {
         }
     };
 
+    const handleContractUpload = async (e) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+
+        if (file.size > 10 * 1024 * 1024) {
+            setDialog({ isOpen: true, title: 'Error', message: 'Contract document must be less than 10MB.', type: 'error' });
+            return;
+        }
+
+        const allowedTypes = [
+            'application/pdf',
+            'application/msword',
+            'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+            'image/jpeg',
+            'image/png',
+            'image/webp'
+        ];
+
+        if (!allowedTypes.includes(file.type)) {
+            setDialog({ isOpen: true, title: 'Error', message: 'Only PDF, DOC, DOCX, JPG, PNG, or WEBP files are allowed.', type: 'error' });
+            return;
+        }
+
+        setUploadingContract(true);
+        try {
+            const fd = new FormData();
+            fd.append('document', file);
+            const res = await api.post('/upload/job-opening-contract', fd, {
+                headers: { 'Content-Type': 'multipart/form-data' }
+            });
+            if (res.data?.success && res.data?.documentUrl) {
+                setFormData(prev => ({
+                    ...prev,
+                    contractDocumentUrl: res.data.documentUrl,
+                    contractDocumentName: res.data.documentName || file.name
+                }));
+                setDialog({ isOpen: true, title: 'Success', message: 'Contract document uploaded successfully.', type: 'success' });
+            }
+        } catch (err) {
+            console.error('Contract upload failed:', err);
+            setDialog({ isOpen: true, title: 'Error', message: err.response?.data?.error || 'Failed to upload contract document.', type: 'error' });
+        } finally {
+            setUploadingContract(false);
+            e.target.value = '';
+        }
+    };
+
     const handleSubmit = async (e) => {
-        e.preventDefault();
+        if (e && typeof e.preventDefault === 'function') e.preventDefault();
+        if (currentSection < 6) {
+            setCurrentSection(prev => Math.min(6, prev + 1));
+            return;
+        }
+        const isDraftStatus = formData.status === 'draft';
         setSubmitting(true);
         try {
-            if (!formData.imageUrl) {
-                setDialog({ isOpen: true, title: 'Error', message: 'Please upload a cover image for the job opening.', type: 'error' });
-                setSubmitting(false);
-                return;
+            if (!isDraftStatus) {
+                if (!formData.title?.trim()) {
+                    setCurrentSection(1);
+                    setDialog({ isOpen: true, title: 'Error', message: 'Please provide a job title before publishing.', type: 'error' });
+                    setSubmitting(false);
+                    return;
+                }
+                if (!formData.imageUrl) {
+                    setCurrentSection(1);
+                    setDialog({ isOpen: true, title: 'Error', message: 'Please upload a cover image for the job opening.', type: 'error' });
+                    setSubmitting(false);
+                    return;
+                }
+                if (!formData.description?.trim()) {
+                    setCurrentSection(2);
+                    setDialog({ isOpen: true, title: 'Error', message: 'Please provide a brief description in Section 2 before publishing.', type: 'error' });
+                    setSubmitting(false);
+                    return;
+                }
             }
 
+            const payload = editingId
+                ? formData
+                : { ...formData, status: formData.status || 'active' };
+
             if (editingId) {
-                await jobOpeningApi.update(editingId, formData);
-                setDialog({ isOpen: true, title: 'Updated', message: 'Job opening updated successfully.', type: 'success' });
+                await jobOpeningApi.update(editingId, payload);
+                setDialog({ isOpen: true, title: 'Updated', message: isDraftStatus ? 'Draft updated successfully.' : 'Job opening updated successfully.', type: 'success' });
             } else {
-                await jobOpeningApi.create(formData);
-                setDialog({ isOpen: true, title: 'Created', message: 'Job opening created successfully.', type: 'success' });
+                await jobOpeningApi.create(payload);
+                clearLocalDraft();
+                setDialog({ isOpen: true, title: 'Created', message: isDraftStatus ? 'Job opening saved as draft.' : 'Job opening created successfully.', type: 'success' });
             }
             setShowForm(false);
-            setEditingId(null);
-            setFormData({
-                role: 'seller', title: '', description: '', imageUrl: '', targetCount: 1, deadline: '', status: 'active',
-                jobDescription: '', responsibilities: '', requirements: '', qualifications: '', skillsRequired: '',
-                experienceRequired: 'not_required', workingLocation: '', workingHours: 'flexible', employmentType: 'commission',
-                remuneration: '', benefits: '', reportingStructure: '', applicationProcedure: '', selectionProcess: ''
-            });
-            setImagePreview(null);
-            setCurrentSection(1);
+            resetFormState();
             fetchOpenings();
         } catch (err) {
             setDialog({ isOpen: true, title: 'Error', message: err.response?.data?.message || 'Failed to save.', type: 'error' });
@@ -173,11 +331,58 @@ export default function JobOpeningManagement() {
         }
     };
 
+    const handleSaveAsDraft = async () => {
+        setSavingDraft(true);
+        try {
+            const draftPayload = {
+                ...formData,
+                status: 'draft'
+            };
+
+            if (editingId) {
+                await jobOpeningApi.update(editingId, draftPayload);
+                setDialog({ isOpen: true, title: 'Draft Saved', message: 'Job opening draft updated. It will stay hidden from public applicants until published.', type: 'success' });
+            } else {
+                await jobOpeningApi.create(draftPayload);
+                clearLocalDraft();
+                setDialog({ isOpen: true, title: 'Draft Saved', message: 'Job opening saved as draft. You can finish and publish it anytime.', type: 'success' });
+            }
+            setShowForm(false);
+            resetFormState();
+            fetchOpenings();
+        } catch (err) {
+            setDialog({ isOpen: true, title: 'Error', message: err.response?.data?.message || 'Failed to save draft.', type: 'error' });
+        } finally {
+            setSavingDraft(false);
+        }
+    };
+
+    const handlePublishDraft = async (opening) => {
+        if (!opening.title?.trim() || opening.title === 'Untitled Job Opening' || !opening.description?.trim() || !opening.imageUrl) {
+            handleEdit(opening);
+            setDialog({
+                isOpen: true,
+                title: 'Complete Required Fields',
+                message: 'Please add a title, cover image, and brief description before publishing this draft.',
+                type: 'info'
+            });
+            return;
+        }
+        try {
+            await jobOpeningApi.update(opening.id, { status: 'active' });
+            setDialog({ isOpen: true, title: 'Published', message: `"${opening.title}" is now active on Work With Us.`, type: 'success' });
+            fetchOpenings();
+        } catch (err) {
+            setDialog({ isOpen: true, title: 'Error', message: err.response?.data?.message || 'Failed to publish draft.', type: 'error' });
+        }
+    };
+
     const getStatusBadge = (status) => {
         switch (status) {
-            case 'active': return <span className="px-2 py-1 bg-green-100 text-green-700 rounded-full text-xs flex items-center gap-1"><FaCheckCircle /> Active</span>;
-            case 'closed': return <span className="px-2 py-1 bg-red-100 text-red-700 rounded-full text-xs flex items-center gap-1"><FaTimesCircle /> Closed</span>;
-            case 'filled': return <span className="px-2 py-1 bg-blue-100 text-blue-700 rounded-full text-xs flex items-center gap-1"><FaCheckCircle /> Filled</span>;
+            case 'draft': return <span className="px-2 py-1 bg-amber-100 text-amber-800 rounded-full text-xs inline-flex items-center gap-1"><FaSave /> Draft</span>;
+            case 'active': return <span className="px-2 py-1 bg-green-100 text-green-700 rounded-full text-xs inline-flex items-center gap-1"><FaCheckCircle /> Active</span>;
+            case 'closed': return <span className="px-2 py-1 bg-red-100 text-red-700 rounded-full text-xs inline-flex items-center gap-1"><FaTimesCircle /> Closed</span>;
+            case 'filled': return <span className="px-2 py-1 bg-blue-100 text-blue-700 rounded-full text-xs inline-flex items-center gap-1"><FaCheckCircle /> Filled</span>;
             default: return null;
         }
     };
@@ -460,6 +665,57 @@ export default function JobOpeningManagement() {
                             />
                         </div>
                         <div>
+                            <label className="block text-sm font-medium mb-1">Contract / Agreement Document (Optional)</label>
+                            <p className="text-xs text-gray-500 mb-2">
+                                Upload a contract or terms document (PDF, DOC, DOCX, or Image, max 10MB) so applicants can download and review it before applying.
+                            </p>
+                            {formData.contractDocumentUrl ? (
+                                <div className="flex items-center justify-between gap-3 p-3 bg-blue-50 border border-blue-200 rounded-lg">
+                                    <div className="flex items-center gap-2 min-w-0">
+                                        <FaFileContract className="text-blue-600 shrink-0" />
+                                        <span className="text-sm font-medium text-blue-900 truncate">
+                                            {formData.contractDocumentName || 'Contract Document'}
+                                        </span>
+                                    </div>
+                                    <div className="flex items-center gap-2 shrink-0">
+                                        <a
+                                            href={resolveImageUrl(formData.contractDocumentUrl)}
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            download={formData.contractDocumentName || 'Contract-Document'}
+                                            className="px-2.5 py-1 text-xs font-semibold bg-white text-blue-700 border border-blue-200 rounded hover:bg-blue-100 inline-flex items-center gap-1"
+                                        >
+                                            <FaDownload /> Preview
+                                        </a>
+                                        <button
+                                            type="button"
+                                            onClick={() => setFormData(prev => ({ ...prev, contractDocumentUrl: '', contractDocumentName: '' }))}
+                                            className="p-1.5 text-red-600 hover:bg-red-100 rounded"
+                                            title="Remove contract document"
+                                        >
+                                            <FaTimes />
+                                        </button>
+                                    </div>
+                                </div>
+                            ) : (
+                                <label className="cursor-pointer block">
+                                    <div className="flex items-center justify-center gap-2 px-4 py-2.5 bg-gray-50 text-gray-700 border-2 border-dashed border-gray-300 rounded-lg hover:bg-gray-100 transition-colors">
+                                        <FaFileContract />
+                                        <span className="text-sm font-medium">
+                                            {uploadingContract ? 'Uploading Contract...' : 'Upload Contract Document'}
+                                        </span>
+                                    </div>
+                                    <input
+                                        type="file"
+                                        accept=".pdf,.doc,.docx,image/*"
+                                        onChange={handleContractUpload}
+                                        disabled={uploadingContract}
+                                        className="hidden"
+                                    />
+                                </label>
+                            )}
+                        </div>
+                        <div>
                             <label className="block text-sm font-medium mb-1">Status</label>
                             <select
                                 value={formData.status}
@@ -467,7 +723,8 @@ export default function JobOpeningManagement() {
                                 className="w-full p-2 border rounded-lg"
                                 required
                             >
-                                <option value="active">Active</option>
+                                <option value="active">Active (Published)</option>
+                                <option value="draft">Draft (Hidden from public)</option>
                                 <option value="closed">Closed</option>
                                 <option value="filled">Filled</option>
                             </select>
@@ -485,16 +742,41 @@ export default function JobOpeningManagement() {
             <div className="flex justify-between items-center mb-6">
                 <h1 className="text-2xl font-bold text-gray-800">Job Opening Management</h1>
                 <button
-                    onClick={() => {
-                        setEditingId(null);
-                        setShowForm(true);
-                        setCurrentSection(1);
-                    }}
+                    onClick={openNewOpeningModal}
                     className="btn btn-primary flex items-center gap-2"
                 >
                     <FaPlus /> New Opening
                 </button>
             </div>
+
+            {hasLocalDraft && !showForm && (
+                <div className="mb-4 p-3 bg-amber-50 border border-amber-200 rounded-lg flex flex-wrap items-center justify-between gap-3">
+                    <div className="text-sm text-amber-900">
+                        <span className="font-semibold">Unsaved draft opening in progress</span>
+                        {localSavedAt && (
+                            <span className="text-xs text-amber-700 ml-2">
+                                (auto-saved {new Date(localSavedAt).toLocaleTimeString()})
+                            </span>
+                        )}
+                    </div>
+                    <div className="flex items-center gap-2">
+                        <button
+                            type="button"
+                            onClick={openNewOpeningModal}
+                            className="px-3 py-1.5 text-xs font-semibold bg-amber-600 text-white rounded-md hover:bg-amber-700 transition-colors"
+                        >
+                            Resume Draft
+                        </button>
+                        <button
+                            type="button"
+                            onClick={handleDiscardLocalDraft}
+                            className="px-3 py-1.5 text-xs font-semibold text-amber-800 hover:bg-amber-100 rounded-md transition-colors"
+                        >
+                            Discard
+                        </button>
+                    </div>
+                </div>
+            )}
 
             {error && <div className="p-4 mb-4 bg-red-50 text-red-600 rounded-lg">{error}</div>}
 
@@ -502,30 +784,50 @@ export default function JobOpeningManagement() {
                 <div className="fixed inset-0 bg-black bg-opacity-50 z-[100] flex items-center justify-center p-4 overflow-y-auto">
                     <div className="bg-white rounded-xl shadow-xl w-full max-w-3xl my-8">
                         <div className="p-6">
-                            <h2 className="text-xl font-bold mb-4">{editingId ? 'Edit Job Opening' : 'Create New Job Opening'}</h2>
+                            <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+                                <h2 className="text-xl font-bold">{editingId ? 'Edit Job Opening' : 'Create New Job Opening'}</h2>
+                                {!editingId && hasLocalDraft && (
+                                    <div className="flex items-center gap-2 text-xs text-amber-700 bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-full">
+                                        <FaSave />
+                                        <span>Auto-saved locally</span>
+                                        <button
+                                            type="button"
+                                            onClick={handleDiscardLocalDraft}
+                                            className="underline font-semibold ml-1 hover:text-amber-900"
+                                        >
+                                            Discard
+                                        </button>
+                                    </div>
+                                )}
+                            </div>
 
-                            {/* Progress Indicator */}
+                            {/* Progress Indicator (clickable steps) */}
                             <div className="flex items-center justify-between mb-6">
                                 {[1, 2, 3, 4, 5, 6].map(num => (
                                     <div key={num} className="flex items-center">
-                                        <div className={`w-8 h-8 rounded-full flex items-center justify-center text-xs font-semibold ${currentSection === num ? 'bg-blue-600 text-white' :
-                                                currentSection > num ? 'bg-green-500 text-white' :
-                                                    'bg-gray-200 text-gray-600'
-                                            }`}>
+                                        <button
+                                            type="button"
+                                            onClick={() => setCurrentSection(num)}
+                                            className={`w-8 h-8 rounded-full flex items-center justify-center text-xs font-semibold transition-colors ${currentSection === num ? 'bg-blue-600 text-white' :
+                                                    currentSection > num ? 'bg-green-500 text-white' :
+                                                        'bg-gray-200 text-gray-600 hover:bg-gray-300'
+                                                }`}
+                                        >
                                             {num}
-                                        </div>
+                                        </button>
                                         {num < 6 && <div className="w-8 h-1 bg-gray-200 mx-1"></div>}
                                     </div>
                                 ))}
                             </div>
 
-                            <form onSubmit={handleSubmit}>
+                            <form onSubmit={(e) => { e.preventDefault(); }}>
                                 <div className="max-h-[60vh] overflow-y-auto px-2">
                                     {renderFormSection()}
                                 </div>
 
-                                <div className="flex justify-between gap-3 mt-6 pt-4 border-t">
+                                <div className="flex flex-wrap justify-between gap-3 mt-6 pt-4 border-t">
                                     <button
+                                        key="wizard-prev-btn"
                                         type="button"
                                         onClick={() => {
                                             if (currentSection === 1) {
@@ -536,24 +838,37 @@ export default function JobOpeningManagement() {
                                         }}
                                         className="px-4 py-2 text-gray-600 hover:bg-gray-100 rounded-lg"
                                     >
-                                        {currentSection === 1 ? 'Cancel' : 'Previous'}
+                                        {currentSection === 1 ? 'Close' : 'Previous'}
                                     </button>
-                                    <div className="flex gap-3">
+                                    <div className="flex flex-wrap gap-2">
+                                        <button
+                                            key="wizard-draft-btn"
+                                            type="button"
+                                            onClick={handleSaveAsDraft}
+                                            disabled={savingDraft || submitting}
+                                            className="px-4 py-2 border border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100 rounded-lg font-medium flex items-center gap-1.5 text-sm disabled:opacity-50"
+                                        >
+                                            <FaSave />
+                                            {savingDraft ? 'Saving Draft...' : 'Save as Draft'}
+                                        </button>
                                         {currentSection < 6 ? (
                                             <button
+                                                key="wizard-next-btn"
                                                 type="button"
-                                                onClick={() => setCurrentSection(currentSection + 1)}
+                                                onClick={() => setCurrentSection(prev => Math.min(6, prev + 1))}
                                                 className="btn btn-primary"
                                             >
                                                 Next Section
                                             </button>
                                         ) : (
                                             <button
-                                                type="submit"
-                                                disabled={submitting}
+                                                key="wizard-submit-btn"
+                                                type="button"
+                                                onClick={handleSubmit}
+                                                disabled={submitting || savingDraft}
                                                 className="btn btn-primary min-w-[120px]"
                                             >
-                                                {submitting ? 'Saving...' : 'Save Opening'}
+                                                {submitting ? 'Saving...' : (editingId ? 'Save Changes' : 'Save & Publish')}
                                             </button>
                                         )}
                                     </div>
@@ -589,7 +904,14 @@ export default function JobOpeningManagement() {
                             ) : openings.map(op => (
                                 <tr key={op.id} className="hover:bg-gray-50 transition-colors">
                                     <td className="px-4 py-3">
-                                        <div className="font-medium text-gray-900">{op.title}</div>
+                                        <div className="font-medium text-gray-900 flex items-center gap-2">
+                                            <span>{op.title}</span>
+                                            {op.contractDocumentUrl && (
+                                                <span className="text-[11px] bg-blue-50 text-blue-700 border border-blue-200 px-1.5 py-0.5 rounded inline-flex items-center gap-1" title="Contract attached">
+                                                    <FaFileContract /> Contract
+                                                </span>
+                                            )}
+                                        </div>
                                         <div className="text-xs text-gray-500 truncate max-w-[250px]">{op.description}</div>
                                     </td>
                                     <td className="px-4 py-3 capitalize text-sm text-gray-600">
@@ -605,6 +927,15 @@ export default function JobOpeningManagement() {
                                     <td className="px-4 py-3">{getStatusBadge(op.status)}</td>
                                     <td className="px-4 py-3 text-right">
                                         <div className="flex items-center justify-end gap-2">
+                                            {op.status === 'draft' && (
+                                                <button
+                                                    onClick={() => handlePublishDraft(op)}
+                                                    className="px-2.5 py-1 text-xs font-semibold bg-green-50 text-green-700 border border-green-200 hover:bg-green-100 rounded inline-flex items-center gap-1 transition-colors"
+                                                    title="Publish Draft"
+                                                >
+                                                    <FaRocket /> Publish
+                                                </button>
+                                            )}
                                             <button
                                                 onClick={() => handleEdit(op)}
                                                 className="p-2 text-blue-600 hover:bg-blue-50 rounded transition-colors"

@@ -97,13 +97,23 @@ module.exports = (sequelize) => {
             allowNull: true,
             comment: 'Interview, assessment or practical test'
         },
+        contractDocumentUrl: {
+            type: DataTypes.STRING,
+            allowNull: true,
+            comment: 'URL of downloadable contract document uploaded by admin'
+        },
+        contractDocumentName: {
+            type: DataTypes.STRING,
+            allowNull: true,
+            comment: 'Original display filename of contract document'
+        },
         targetCount: {
             type: DataTypes.INTEGER,
             allowNull: false,
             defaultValue: 1
         },
         status: {
-            type: DataTypes.ENUM('active', 'closed', 'filled'),
+            type: DataTypes.ENUM('draft', 'active', 'closed', 'filled'),
             defaultValue: 'active'
         },
         deadline: {

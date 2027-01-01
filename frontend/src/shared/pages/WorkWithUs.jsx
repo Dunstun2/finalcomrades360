@@ -4,7 +4,7 @@ import {
   FaClock, FaCheckCircle, FaTimes, FaMapMarkerAlt,
   FaBriefcase, FaMoneyBillWave, FaGift, FaUserTie,
   FaClipboardList, FaGraduationCap, FaStar, FaCalendarAlt,
-  FaListUl, FaInfoCircle
+  FaListUl, FaInfoCircle, FaFileContract, FaDownload
 } from 'react-icons/fa';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '@/contexts/AuthContext';
@@ -21,6 +21,33 @@ const parseList = (text) => {
     if (Array.isArray(parsed)) return parsed.filter(Boolean);
   } catch { /* not JSON */ }
   return text.split('\n').map(s => s.trim().replace(/^[-•]\s*/, '')).filter(Boolean);
+};
+
+const formatExperienceLabel = (val) => {
+  if (!val) return '';
+  const map = {
+    not_required: 'Not Required',
+    '0-1_years': '0–1 years',
+    '1-3_years': '1–3 years',
+    '3+_years': '3+ years'
+  };
+  return map[val] || val.replace(/_/g, ' ');
+};
+
+const formatOptionLabel = (val) => {
+  if (!val) return '';
+  const map = {
+    'full-time': 'Full-time',
+    'part-time': 'Part-time',
+    flexible: 'Flexible',
+    shifts: 'Shifts',
+    permanent: 'Permanent',
+    contract: 'Contract',
+    casual: 'Casual',
+    internship: 'Internship',
+    commission: 'Commission-based'
+  };
+  return map[val] || val.replace(/[_-]/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
 };
 
 const roleColors = {
@@ -40,6 +67,10 @@ const JobDetailModal = ({ opening, onClose, onApply }) => {
   const responsibilities = parseList(opening.responsibilities);
   const skillsRequired = parseList(opening.skillsRequired);
   const requirements = parseList(opening.requirements);
+  const benefitsList = parseList(opening.benefits);
+  const experienceLabel = formatExperienceLabel(opening.experienceRequired);
+  const workingHoursLabel = formatOptionLabel(opening.workingHours);
+  const employmentTypeLabel = formatOptionLabel(opening.employmentType);
 
   const Section = ({ icon: SIcon, title, children }) => (
     <div className="mb-5">
@@ -106,8 +137,10 @@ const JobDetailModal = ({ opening, onClose, onApply }) => {
 
             {/* Quick info pills */}
             <div className="flex flex-wrap gap-2 mb-5">
-              {opening.workingHours && <Tag label={opening.workingHours} />}
+              {employmentTypeLabel && <Tag label={employmentTypeLabel} />}
+              {workingHoursLabel && <Tag label={workingHoursLabel} />}
               {opening.workingLocation && <Tag label={opening.workingLocation} />}
+              {experienceLabel && <Tag label={`Experience: ${experienceLabel}`} />}
               {opening.deadline && (
                 <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-medium bg-red-50 text-red-600 border border-red-200 mr-2 mb-2">
                   <FaClock className="text-xs" />
@@ -127,11 +160,20 @@ const JobDetailModal = ({ opening, onClose, onApply }) => {
               <p className="text-base font-bold text-gray-800 capitalize">{opening.role?.replace(/_/g, ' ')}</p>
             </div>
 
-            {/* About */}
-            {(opening.jobDescription || opening.description) && (
-              <Section icon={FaInfoCircle} title="About This Role">
+            {/* Brief Description */}
+            {opening.description && (
+              <Section icon={FaInfoCircle} title="Brief Description">
                 <p className="text-sm text-gray-700 leading-relaxed whitespace-pre-line">
-                  {opening.jobDescription || opening.description}
+                  {opening.description}
+                </p>
+              </Section>
+            )}
+
+            {/* Detailed Job Description — What the Person Will Be Doing */}
+            {opening.jobDescription && opening.jobDescription.trim() !== opening.description?.trim() && (
+              <Section icon={FaBriefcase} title="What You Will Be Doing">
+                <p className="text-sm text-gray-700 leading-relaxed whitespace-pre-line">
+                  {opening.jobDescription}
                 </p>
               </Section>
             )}
@@ -164,6 +206,15 @@ const JobDetailModal = ({ opening, onClose, onApply }) => {
               </Section>
             )}
 
+            {/* Work Experience Required */}
+            {experienceLabel && (
+              <Section icon={FaBriefcase} title="Work Experience Required">
+                <div className="bg-gray-50 rounded-lg px-3.5 py-2.5 text-sm font-medium text-gray-800 inline-block border border-gray-200">
+                  {experienceLabel}
+                </div>
+              </Section>
+            )}
+
             {/* Qualifications */}
             {opening.qualifications && (
               <Section icon={FaGraduationCap} title="Qualifications">
@@ -185,19 +236,25 @@ const JobDetailModal = ({ opening, onClose, onApply }) => {
             )}
 
             {/* Working Arrangements */}
-            {(opening.workingLocation || opening.workingHours) && (
+            {(opening.workingLocation || opening.workingHours || opening.employmentType) && (
               <Section icon={FaMapMarkerAlt} title="Working Arrangements">
-                <div className="grid grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   {opening.workingLocation && (
                     <div className="bg-gray-50 rounded-lg p-3 text-sm">
                       <div className="text-xs text-gray-500 font-medium mb-1">Location</div>
-                      <div className="text-gray-800">{opening.workingLocation}</div>
+                      <div className="text-gray-800 font-medium">{opening.workingLocation}</div>
                     </div>
                   )}
-                  {opening.workingHours && (
+                  {workingHoursLabel && (
                     <div className="bg-gray-50 rounded-lg p-3 text-sm">
-                      <div className="text-xs text-gray-500 font-medium mb-1">Hours</div>
-                      <div className="text-gray-800">{opening.workingHours}</div>
+                      <div className="text-xs text-gray-500 font-medium mb-1">Working Hours</div>
+                      <div className="text-gray-800 font-medium">{workingHoursLabel}</div>
+                    </div>
+                  )}
+                  {employmentTypeLabel && (
+                    <div className="bg-gray-50 rounded-lg p-3 text-sm">
+                      <div className="text-xs text-gray-500 font-medium mb-1">Employment Type</div>
+                      <div className="text-gray-800 font-medium">{employmentTypeLabel}</div>
                     </div>
                   )}
                 </div>
@@ -212,9 +269,16 @@ const JobDetailModal = ({ opening, onClose, onApply }) => {
             )}
 
             {/* Benefits */}
-            {opening.benefits && (
+            {benefitsList.length > 0 && (
               <Section icon={FaGift} title="Benefits">
-                <p className="text-sm text-gray-700 whitespace-pre-line">{opening.benefits}</p>
+                <ul className="space-y-1.5">
+                  {benefitsList.map((b, i) => (
+                    <li key={i} className="flex items-start gap-2 text-sm text-gray-700">
+                      <FaCheckCircle className="text-emerald-500 mt-0.5 shrink-0 text-xs" />
+                      {b}
+                    </li>
+                  ))}
+                </ul>
               </Section>
             )}
 
@@ -236,6 +300,36 @@ const JobDetailModal = ({ opening, onClose, onApply }) => {
             {opening.applicationProcedure && (
               <Section icon={FaClipboardList} title="How to Apply">
                 <p className="text-sm text-gray-700 whitespace-pre-line">{opening.applicationProcedure}</p>
+              </Section>
+            )}
+
+            {/* Contract / Agreement Document */}
+            {opening.contractDocumentUrl && (
+              <Section icon={FaFileContract} title="Contract & Terms Document">
+                <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 bg-blue-50 border border-blue-200 rounded-xl">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="w-9 h-9 rounded-lg bg-blue-600 text-white flex items-center justify-center shrink-0">
+                      <FaFileContract />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold text-blue-950 truncate">
+                        {opening.contractDocumentName || 'Role Contract / Terms Document'}
+                      </p>
+                      <p className="text-xs text-blue-700">
+                        Please download and review the contract details before applying.
+                      </p>
+                    </div>
+                  </div>
+                  <a
+                    href={resolveImageUrl(opening.contractDocumentUrl)}
+                    download={opening.contractDocumentName || 'Role-Contract-Document'}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold rounded-lg transition-colors shrink-0"
+                  >
+                    <FaDownload /> Download Contract
+                  </a>
+                </div>
               </Section>
             )}
 
@@ -295,7 +389,7 @@ export default function WorkWithUs() {
     }
     setSelected(null);
     navigate(`/customer/apply/${opening.role.replace(/_/g, '-')}`, {
-      state: { jobId: opening.id, jobTitle: opening.title }
+      state: { jobId: opening.id, jobTitle: opening.title, jobOpening: opening }
     });
   };
 
@@ -342,7 +436,7 @@ export default function WorkWithUs() {
 
               <div className="p-5 flex flex-col flex-grow">
                 {/* Title + deadline */}
-                <div className="flex items-start justify-between gap-2 mb-3">
+                <div className="flex items-start justify-between gap-2 mb-2">
                   <h3 className="text-lg font-bold text-gray-900">{opening.title}</h3>
                   {opening.deadline && (
                     <span className="text-xs text-red-500 flex items-center gap-1 shrink-0">
@@ -351,8 +445,25 @@ export default function WorkWithUs() {
                   )}
                 </div>
 
+                {/* Brief description snippet */}
+                {opening.description && (
+                  <p className="text-sm text-gray-600 line-clamp-2 mb-3">
+                    {opening.description}
+                  </p>
+                )}
+
                 {/* Quick tags */}
                 <div className="flex flex-wrap gap-1 mb-4">
+                  {opening.employmentType && (
+                    <span className="text-xs bg-indigo-50 text-indigo-700 px-2 py-0.5 rounded-full">
+                      {formatOptionLabel(opening.employmentType)}
+                    </span>
+                  )}
+                  {opening.experienceRequired && (
+                    <span className="text-xs bg-amber-50 text-amber-700 px-2 py-0.5 rounded-full">
+                      Exp: {formatExperienceLabel(opening.experienceRequired)}
+                    </span>
+                  )}
                   {opening.workingLocation && (
                     <span className="text-xs bg-gray-100 text-gray-600 px-2 py-0.5 rounded-full flex items-center gap-1">
                       <FaMapMarkerAlt className="text-xs" />{opening.workingLocation}
@@ -361,6 +472,11 @@ export default function WorkWithUs() {
                   {opening.targetCount > 0 && (
                     <span className="text-xs bg-gray-100 text-gray-600 px-2 py-0.5 rounded-full">
                       👥 {opening.targetCount} position{opening.targetCount > 1 ? 's' : ''}
+                    </span>
+                  )}
+                  {opening.contractDocumentUrl && (
+                    <span className="text-xs bg-blue-50 text-blue-700 px-2 py-0.5 rounded-full inline-flex items-center gap-1">
+                      <FaFileContract className="text-[10px]" /> Contract
                     </span>
                   )}
                 </div>
