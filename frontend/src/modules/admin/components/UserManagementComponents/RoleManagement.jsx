@@ -27,12 +27,12 @@ const RoleManagement = () => {
   const [showPassword, setShowPassword] = useState(false);
 
   const ACCESS_SECTIONS = [
-    { id: 'marketplace', label: 'ðŸ›’ Marketplace' },
-    { id: 'sellerPortal', label: 'ðŸª Seller Portal' },
-    { id: 'marketingTools', label: 'ðŸ“£ Marketing Tools' },
-    { id: 'commissionAccess', label: 'ðŸ’° Commission Access' },
-    { id: 'adminPanel', label: 'ðŸ›¡ï¸ Admin Panel' },
-    { id: 'dashboard', label: 'ðŸ“Š Dashboard' }
+    { id: 'marketplace', label: 'Marketplace' },
+    { id: 'sellerPortal', label: 'Seller Portal' },
+    { id: 'marketingTools', label: 'Marketing Tools' },
+    { id: 'commissionAccess', label: 'Commission Access' },
+    { id: 'adminPanel', label: 'Admin Panel' },
+    { id: 'dashboard', label: 'Dashboard' }
   ];
 
   // Fetch all roles
@@ -295,7 +295,7 @@ const RoleManagement = () => {
                     <div className="flex flex-wrap gap-1">
                       {ACCESS_SECTIONS.filter(s => role.accessLevels?.[s.id]).map(s => (
                         <span key={s.id} className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-blue-100 text-blue-800">
-                          {s.label.split(' ')[1]}
+                          {s.label}
                         </span>
                       ))}
                     </div>

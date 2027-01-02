@@ -566,7 +566,7 @@ export default function JobOpeningManagement() {
                                 >
                                     {roleOptions.map(opt => (
                                         <option key={opt.value} value={opt.value}>
-                                            {opt.label}{opt.isAdminCreated ? ' (Admin Role)' : ''}
+                                            {opt.label}
                                         </option>
                                     ))}
                                     <option value="__custom__">+ Other (Enter Custom Role)...</option>

@@ -1,6 +1,48 @@
 const { User, Role } = require('../../../database/models.registry');
 const bcrypt = require('bcryptjs');
 
+const normalizeRoleKey = (r) => String(r || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+
+const isSuperAdminUser = (user) => {
+  if (!user) return false;
+  if (normalizeRoleKey(user.role) === 'superadmin') return true;
+  if (normalizeRoleKey(user.activeRole) === 'superadmin') return true;
+  if (Array.isArray(user.roles) && user.roles.some(r => normalizeRoleKey(r) === 'superadmin')) return true;
+  return false;
+};
+
+/**
+ * Authorize superadmin identity and verify either login or dashboard password.
+ */
+const authorizeSuperAdminAction = async (req, res) => {
+  const adminPassword = req.headers['x-admin-password'];
+  const requestingUser = await User.findByPk(req.user.id);
+
+  if (!isSuperAdminUser(requestingUser)) {
+    res.status(403).json({ message: 'Access denied. Super admin role required.' });
+    return null;
+  }
+
+  if (!adminPassword) {
+    res.status(400).json({ message: 'Admin password is required' });
+    return null;
+  }
+
+  const matchesPrimary = requestingUser.password
+    ? await bcrypt.compare(adminPassword, requestingUser.password)
+    : false;
+  const matchesDashboard = !matchesPrimary && requestingUser.dashboardPassword
+    ? await bcrypt.compare(adminPassword, requestingUser.dashboardPassword)
+    : false;
+
+  if (!matchesPrimary && !matchesDashboard) {
+    res.status(401).json({ message: 'Invalid admin password' });
+    return null;
+  }
+
+  return requestingUser;
+};
+
 // Get all available roles
 const getRoles = async (req, res) => {
   try {
@@ -31,27 +73,13 @@ const getRoles = async (req, res) => {
 const createRole = async (req, res) => {
   try {
     const { id, name, description, accessLevels, permissions } = req.body;
-    const adminPassword = req.headers['x-admin-password'];
 
     if (!id || !name) {
       return res.status(400).json({ message: 'Role ID (slug) and Name are required' });
     }
 
-    // Check if user is super admin
-    const requestingUser = await User.findByPk(req.user.id);
-    if (!requestingUser || requestingUser.role !== 'super_admin') {
-      return res.status(403).json({ message: 'Access denied. Super admin role required.' });
-    }
-
-    // Verify admin password
-    if (!adminPassword) {
-      return res.status(400).json({ message: 'Admin password is required' });
-    }
-
-    const isMatch = await bcrypt.compare(adminPassword, requestingUser.password);
-    if (!isMatch) {
-      return res.status(401).json({ message: 'Invalid admin password' });
-    }
+    const authorized = await authorizeSuperAdminAction(req, res);
+    if (!authorized) return;
 
     // Check if role already exists
     const existingRole = await Role.findByPk(id.toLowerCase());
@@ -86,23 +114,9 @@ const updateRole = async (req, res) => {
   try {
     const { name, description, accessLevels, permissions } = req.body;
     const { id } = req.params;
-    const adminPassword = req.headers['x-admin-password'];
 
-    // Check if user is super admin
-    const requestingUser = await User.findByPk(req.user.id);
-    if (!requestingUser || requestingUser.role !== 'super_admin') {
-      return res.status(403).json({ message: 'Access denied. Super admin role required.' });
-    }
-
-    // Verify admin password
-    if (!adminPassword) {
-      return res.status(400).json({ message: 'Admin password is required' });
-    }
-
-    const isMatch = await bcrypt.compare(adminPassword, requestingUser.password);
-    if (!isMatch) {
-      return res.status(401).json({ message: 'Invalid admin password' });
-    }
+    const authorized = await authorizeSuperAdminAction(req, res);
+    if (!authorized) return;
 
     const role = await Role.findByPk(id);
     if (!role) {
@@ -117,8 +131,7 @@ const updateRole = async (req, res) => {
       permissions: permissions || role.permissions
     });
 
-    // If accessLevels changed, we might want to update all users with this role
-    // This could be a background task in a real production environment
+    // If accessLevels changed, synchronize accessRestrictions for users with this role
     if (accessLevels) {
       await User.update(
         { accessRestrictions: accessLevels },
@@ -143,23 +156,9 @@ const updateRole = async (req, res) => {
 const deleteRole = async (req, res) => {
   try {
     const { id } = req.params;
-    const adminPassword = req.headers['x-admin-password'];
 
-    // Check if user is super admin
-    const requestingUser = await User.findByPk(req.user.id);
-    if (!requestingUser || requestingUser.role !== 'super_admin') {
-      return res.status(403).json({ message: 'Access denied. Super admin role required.' });
-    }
-
-    // Verify admin password
-    if (!adminPassword) {
-      return res.status(400).json({ message: 'Admin password is required' });
-    }
-
-    const isMatch = await bcrypt.compare(adminPassword, requestingUser.password);
-    if (!isMatch) {
-      return res.status(401).json({ message: 'Invalid admin password' });
-    }
+    const authorized = await authorizeSuperAdminAction(req, res);
+    if (!authorized) return;
 
     const role = await Role.findByPk(id);
     if (!role) {
