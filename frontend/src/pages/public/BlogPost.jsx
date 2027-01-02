@@ -597,9 +597,8 @@ const BlogPost = () => {
                           onMouseEnter={() => setHoverRating(star)}
                           onMouseLeave={() => setHoverRating(0)}
                           onClick={() => handleRating(star)}
-                          className={`p-0.5 transition-transform hover:scale-110 focus:outline-none ${
-                            isHighlighted ? 'text-yellow-400' : 'text-gray-500 hover:text-yellow-400'
-                          }`}
+                          className={`p-0.5 transition-transform hover:scale-110 focus:outline-none ${isHighlighted ? 'text-yellow-400' : 'text-gray-500 hover:text-yellow-400'
+                            }`}
                           title={`Rate ${star} star${star > 1 ? 's' : ''}`}
                           aria-label={`Rate ${star} star${star > 1 ? 's' : ''}`}
                         >
@@ -910,8 +909,8 @@ const BlogPost = () => {
                 <ul className="space-y-3 text-sm">
                   <li className="flex items-start gap-3">
                     <Mail className="w-5 h-5 text-blue-400 flex-shrink-0 mt-0.5" />
-                    <a href="mailto:info@comrades360.shop" className="hover:text-white transition-colors">
-                      info@comrades360.shop
+                    <a href="mailto:info@comrades360.co.ke" className="hover:text-white transition-colors">
+                      info@comrades360.co.ke
                     </a>
                   </li>
                   <li className="flex items-start gap-3">

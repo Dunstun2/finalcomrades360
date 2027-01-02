@@ -11,7 +11,7 @@ export default function PrivacyPolicy() {
       .catch(() => {});
   }, []);
 
-  const supportEmail = config?.supportEmail || 'support@comrades360.shop';
+  const supportEmail = config?.supportEmail || 'support@comrades360.co.ke';
 
   return (
     <>

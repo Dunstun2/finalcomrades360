@@ -582,8 +582,8 @@ class SubscriptionEngine {
 
         const planName = plan?.name || 'Custom Meal Plan';
         const manageUrl = isGuest
-          ? `${process.env.FRONTEND_URL || 'https://comrades360.shop'}/guest/subscriptions/${result.subscription.guestManageToken}`
-          : `${process.env.FRONTEND_URL || 'https://comrades360.shop'}/customer/subscriptions`;
+          ? `${process.env.FRONTEND_URL || 'https://comrades360.co.ke'}/guest/subscriptions/${result.subscription.guestManageToken}`
+          : `${process.env.FRONTEND_URL || 'https://comrades360.co.ke'}/customer/subscriptions`;
 
         // Build customer source — guest uses inline fields, registered user is fetched
         let customerSource;

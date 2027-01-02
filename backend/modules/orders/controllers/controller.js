@@ -1728,12 +1728,13 @@ const createOrderFromCart = async (req, res) => {
           ? sellerOrderLines[sellerId].join('\n')
           : sellerItems.map(i => `* ${i.product?.name || 'Item'} x${i.quantity} - KES ${Number((parseFloat(i.product?.basePrice || i.product?.price || 0)) * (parseInt(i.quantity, 10) || 1)).toLocaleString()}`).join('\n');
 
+        const sellerOrdersBase = process.env.FRONTEND_URL || 'https://comrades360.co.ke';
         await Notification.create({
           userId: sellerId,
           title: '🛍️ New Order Received',
           message: isFastFoodOnly
-            ? `You have a new fast food order ${orderNumber} (${truncatedItems}) totaling ${sellerAmount} KES. Confirm here: https://comrades360.shop/seller/orders`
-            : `You have items in order ${orderNumber} (${truncatedItems}) totaling ${sellerAmount} KES. Confirm here: https://comrades360.shop/seller/orders`,
+            ? `You have a new fast food order ${orderNumber} (${truncatedItems}) totaling ${sellerAmount} KES. Confirm here: ${sellerOrdersBase}/seller/orders`
+            : `You have items in order ${orderNumber} (${truncatedItems}) totaling ${sellerAmount} KES. Confirm here: ${sellerOrdersBase}/seller/orders`,
           type: 'order_update'
         }, { transaction: t });
 

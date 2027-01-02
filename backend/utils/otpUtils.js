@@ -21,7 +21,48 @@ const mirrorOtp = (contact, otp, type = 'registration', socketId = null) => {
   return;
 };
 
+const ALLOWED_WEBOTP_HOSTS = new Set([
+  'comrades360.co.ke',
+  'www.comrades360.co.ke',
+  'comrades360.shop',
+  'www.comrades360.shop'
+]);
+
+/**
+ * Resolve the active domain for Android WebOTP (@domain #otp) from the incoming request
+ * so SMS autofill works independently on both comrades360.co.ke and comrades360.shop.
+ */
+const getWebOtpDomain = (req = null) => {
+  const candidates = [
+    req?.get?.('origin'),
+    req?.get?.('referer'),
+    req?.get?.('x-forwarded-host'),
+    req?.get?.('host'),
+    process.env.FRONTEND_URL
+  ].filter(Boolean);
+
+  for (const raw of candidates) {
+    try {
+      const urlStr = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
+      const host = new URL(urlStr).hostname.toLowerCase().replace(/^www\./, '');
+      if (ALLOWED_WEBOTP_HOSTS.has(host)) {
+        return host;
+      }
+    } catch {
+      // Ignore invalid header format
+    }
+  }
+
+  try {
+    const envHost = new URL(process.env.FRONTEND_URL || 'https://comrades360.co.ke').hostname.toLowerCase();
+    return envHost.replace(/^www\./, '') || 'comrades360.co.ke';
+  } catch {
+    return 'comrades360.co.ke';
+  }
+};
+
 module.exports = {
   mirrorOtp,
-  mirrorOtpToSocket: mirrorOtp // Maintain backward compatibility for a transition period if needed
+  mirrorOtpToSocket: mirrorOtp, // Maintain backward compatibility for a transition period if needed
+  getWebOtpDomain
 };

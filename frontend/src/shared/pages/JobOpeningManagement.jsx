@@ -1,7 +1,8 @@
 import React, { useEffect, useState, useRef, useCallback, useMemo } from 'react';
+import { Link } from 'react-router-dom';
 import { jobOpeningApi } from '@/shared/services/api';
 import api from '@/shared/services/api';
-import { FaPlus, FaEdit, FaTrash, FaCheckCircle, FaTimesCircle, FaClock, FaImage, FaTimes, FaSave, FaRocket, FaFileContract, FaDownload } from 'react-icons/fa';
+import { FaPlus, FaEdit, FaTrash, FaCheckCircle, FaTimesCircle, FaClock, FaImage, FaTimes, FaSave, FaRocket, FaFileContract, FaDownload, FaUsers } from 'react-icons/fa';
 import CustomDialog from '@/shared/components/CustomDialog';
 import { resolveImageUrl } from '@/utils/imageUtils';
 
@@ -918,14 +919,22 @@ export default function JobOpeningManagement() {
 
     return (
         <div className="container-fluid p-4">
-            <div className="flex justify-between items-center mb-6">
+            <div className="flex flex-wrap justify-between items-center gap-3 mb-6">
                 <h1 className="text-2xl font-bold text-gray-800">Job Opening Management</h1>
-                <button
-                    onClick={openNewOpeningModal}
-                    className="btn btn-primary flex items-center gap-2"
-                >
-                    <FaPlus /> New Opening
-                </button>
+                <div className="flex items-center gap-2">
+                    <Link
+                        to="/dashboard/users/role-applications"
+                        className="px-4 py-2 bg-white border border-gray-300 text-gray-700 hover:bg-gray-50 rounded-lg font-medium flex items-center gap-2 text-sm shadow-sm transition-colors"
+                    >
+                        <FaUsers /> Role Applications
+                    </Link>
+                    <button
+                        onClick={openNewOpeningModal}
+                        className="btn btn-primary flex items-center gap-2"
+                    >
+                        <FaPlus /> New Opening
+                    </button>
+                </div>
             </div>
 
             {hasLocalDraft && !showForm && (
@@ -1084,7 +1093,7 @@ export default function JobOpeningManagement() {
                         <thead className="bg-gray-50 border-bottom">
                             <tr>
                                 <th className="px-4 py-3 text-left text-xs font-semibold text-gray-500 uppercase">Opening</th>
-                                <th className="px-4 py-3 text-left text-xs font-semibold text-gray-500 uppercase">Role</th>
+                                <th className="px-4 py-3 text-left text-xs font-semibold text-gray-500 uppercase">Role (Positions)</th>
                                 <th className="px-4 py-3 text-center text-xs font-semibold text-gray-500 uppercase">Applications</th>
                                 <th className="px-4 py-3 text-left text-xs font-semibold text-gray-500 uppercase">Deadline</th>
                                 <th className="px-4 py-3 text-left text-xs font-semibold text-gray-500 uppercase">Status</th>
@@ -1114,11 +1123,17 @@ export default function JobOpeningManagement() {
                                         <div className="text-xs text-gray-500 truncate max-w-[250px]">{op.description}</div>
                                     </td>
                                     <td className="px-4 py-3 capitalize text-sm text-gray-600">
-                                        {op.role?.replace(/_/g, ' ')}
+                                        {op.role?.replace(/_/g, ' ')} <span className="text-gray-800 font-semibold">({op.targetCount || 1})</span>
                                     </td>
                                     <td className="px-4 py-3 text-center">
-                                        <div className="text-sm font-semibold">{op.totalApplications || 0}</div>
-                                        <div className="text-xs text-gray-500">({op.approvedCount || 0} approved)</div>
+                                        <Link
+                                            to="/dashboard/users/role-applications"
+                                            className="inline-block hover:text-blue-600 transition-colors"
+                                            title="Review applications"
+                                        >
+                                            <div className="text-sm font-semibold">{op.totalApplications || 0}</div>
+                                            <div className="text-xs text-gray-500">({op.approvedCount || 0} approved)</div>
+                                        </Link>
                                     </td>
                                     <td className="px-4 py-3 text-sm text-gray-600">
                                         {op.deadline ? new Date(op.deadline).toLocaleDateString() : 'No deadline'}

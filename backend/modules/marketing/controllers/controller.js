@@ -8,7 +8,7 @@ const {
   Commission
 } = require('../../../database/models.registry');
 
-const FRONTEND_BASE = process.env.FRONTEND_URL || 'https://comrades360.shop';
+const FRONTEND_BASE = process.env.FRONTEND_URL || 'https://comrades360.co.ke';
 const { sanitizeUserPayload, backendBaseFromReq } = require('../../../utils/userUtils');
 
 

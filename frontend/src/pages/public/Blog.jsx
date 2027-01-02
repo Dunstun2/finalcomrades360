@@ -493,8 +493,8 @@ const Blog = () => {
                 <ul className="space-y-3 text-sm">
                   <li className="flex items-start gap-3">
                     <Mail className="w-5 h-5 text-blue-400 flex-shrink-0 mt-0.5" />
-                    <a href="mailto:info@comrades360.shop" className="hover:text-white transition-colors">
-                      info@comrades360.shop
+                    <a href="mailto:info@comrades360.co.ke" className="hover:text-white transition-colors">
+                      info@comrades360.co.ke
                     </a>
                   </li>
                   <li className="flex items-start gap-3">

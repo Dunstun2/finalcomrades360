@@ -33,7 +33,7 @@ export default function Contact() {
     }
   }, [user]);
 
-  const supportEmail = config?.supportEmail || 'support@comrades360.shop';
+  const supportEmail = config?.supportEmail || 'support@comrades360.co.ke';
   const supportPhone = config?.supportPhone || '+254700000000';
 
   const handleSubmit = async (e) => {

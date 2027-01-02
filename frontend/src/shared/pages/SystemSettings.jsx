@@ -46,13 +46,16 @@ export default function SystemSettings() {
         WELCOME_MARKETER_CREATED: 'Hello {name}, your account has been created by {marketerName}. Your temporary password is: {tempPassword}. Please login at {loginUrl} and change your password immediately.',
         idVerificationApproved: `Hello {name},\n\nGreat news! Your identity has been verified and your Comrades360 account is now fully activated.\n\nYou can now access all features including applying for seller, delivery, or service provider roles.\n\nWelcome to the verified community!\n\n— Comrades360 Team`,
         idVerificationRejected: `Hello {name},\n\nWe regret to inform you that your identity verification was not successful.\n\nReason: {rejectionReason}\n\nPlease log in and re-upload a clear, valid National ID document to try again.\n\nIf you believe this is an error, contact our support team.\n\n— Comrades360 Team`,
+        roleApplicationSubmitted: `Hello {name},\n\nThank you for applying for the {role} role{jobContext} on Comrades360! 📋\n\nWe have received your application (Ref: #{applicationId}) and our team is reviewing your details.\n\nYou will be notified via Email, SMS, and WhatsApp once a decision has been made.\n\n— Comrades360 Team`,
+        roleApplicationApproved: `Hello {name},\n\nCongratulations! 🎉 Your application for the {role} role{jobContext} (Ref: #{applicationId}) has been APPROVED!\n\n{notesSection}{nextSteps}\n\nWelcome to the Comrades360 team!\n\n— Comrades360 Team`,
+        roleApplicationRejected: `Hello {name},\n\nThank you for applying for the {role} role{jobContext} on Comrades360 (Ref: #{applicationId}).\n\nAfter careful review, we regret to inform you that your application was not approved at this time.\n\n{notesSection}If you have any questions or would like to apply again in the future, please contact our support team.\n\n— Comrades360 Team`,
         subscriptionPaymentApproved: `Hello {name}, great news! 🎉\n\nYour payment for the \"{planName}\" subscription plan has been verified and approved!\n\nYour subscription is now ACTIVE and you can start enjoying all the benefits immediately.\n\nThank you for choosing Comrades360!`,
         subscriptionPaymentRejected: `Hello {name}, we regret to inform you that your payment for the \"{planName}\" subscription plan could not be verified. ❌\n\nReason: {reason}\n\nPlease re-submit a valid payment proof or try a different payment method. If you believe this is a mistake, please contact our support team.\n\n— Comrades360 Team`,
         voucherPurchasePending: `✅ *Voucher Purchase Received*\n\nHi {name},\n\nYour payment for voucher *{voucherCode}* (KES {amount}) for "{packageName}" has been received and is pending admin verification.\n\n{proofStatus}\n\nYour voucher will be activated within 24 hours once payment is confirmed. You'll receive a notification.\n\n_Comrades360_`,
         voucherPurchaseReady: `🎉 *Your Comrades360 Voucher is Ready!*\n\nHi {name},\n\nYour voucher is active and ready to use!\n\n💰 Value: *KES {value}*\n💳 Balance: *KES {balance}*\n📅 Expires: *{expiresAt}*\n🎯 Valid for: *{scope}*\n\n🛍️ *Ready to Shop?*\n👉 Tap here to redeem:\n{redeemUrl}\n\nOr manually enter code: *{voucherCode}*\n\n📌 _Save this message for future use_`,
         voucherGiftReceived: `🎁 *You received a Gift Voucher!*\n\nHi {recipientName},\n{buyerName} sent you a Comrades360 voucher worth *KES {value}*!\n\n💰 Balance: *KES {balance}*\n📅 Expires: *{expiresAt}*\n{giftMessage}\n🛍️ *Ready to Shop?*\n👉 Tap here to redeem:\n{redeemUrl}\n\nOr manually enter code: *{voucherCode}*\n\n📌 _Save this message for future use_`,
         voucherGiftBuyerActivated: `✅ *Gift Voucher Activated!*\n\nHi {buyerName},\n\nYour gift voucher *{voucherCode}* (KES {value}) for {recipientName} has been activated and sent to them!\n\n📅 Valid Until: {expiresAt}\n\n_Comrades360_`,
-        voucherPaymentRejected: `❌ *Voucher Payment Rejected*\n\nHi {name},\n\nUnfortunately, we could not verify your payment for voucher *{voucherCode}*.\n\nReason: {reason}\n\nPlease contact support if you believe this is an error or try purchasing again at comrades360.shop\n\n_Comrades360_`,
+        voucherPaymentRejected: `❌ *Voucher Payment Rejected*\n\nHi {name},\n\nUnfortunately, we could not verify your payment for voucher *{voucherCode}*.\n\nReason: {reason}\n\nPlease contact support if you believe this is an error or try purchasing again at comrades360.co.ke\n\n_Comrades360_`,
         voucherAdminPendingAlert: `🔔 *New Manual Payment Voucher*\n\nVoucher: {voucherCode}\nBuyer: {buyerName} ({buyerPhone})\nPackage: {packageName}\nAmount: KES {amount}\n{proofStatus}\n\nPlease verify in Admin → Voucher Management → Pending Verification.`,
         voucherBalanceAdjusted: `💳 *Voucher Balance Updated*\n\nHi {name},\n\nThe balance on your voucher *{voucherCode}* has been updated by an administrator.\n\nPrevious Balance: KES {previousBalance}\nNew Balance: *KES {newBalance}*\nReason: {reason}\n\n📅 Expires: {expiresAt}\n👉 Redeem here: {redeemUrl}\n\n_Comrades360_`,
         voucherExpiryExtended: `📅 *Voucher Expiry Extended*\n\nHi {name},\n\nGood news! The expiry date for your voucher *{voucherCode}* has been updated.\n\nPrevious Expiry: {previousExpiry}\nNew Expiry: *{expiresAt}*\n💳 Available Balance: *KES {balance}*\n👉 Redeem here: {redeemUrl}\n\n_Comrades360_`,
@@ -89,7 +92,7 @@ export default function SystemSettings() {
     },
     security: { sessionTimeout: 30, passwordMinLength: 8, twoFactorEnabled: false, loginAttempts: 5, ipWhitelist: [] },
     notifications: { emailNotifications: true, smsNotifications: true, pushNotifications: false, orderConfirmations: true, deliveryUpdates: true },
-    system_env: { server: { port: 5002, nodeEnv: 'production', baseUrl: 'https://comrades360.shop', apiUrl: '/api' }, app: { frontendUrl: 'https://comrades360.shop', supportEmail: 'support@comrades360.com' }, database: { dialect: 'sqlite', storage: './database.sqlite' } },
+    system_env: { server: { port: 5002, nodeEnv: 'production', baseUrl: 'https://comrades360.co.ke', apiUrl: '/api' }, app: { frontendUrl: 'https://comrades360.co.ke', supportEmail: 'support@comrades360.co.ke' }, database: { dialect: 'sqlite', storage: './database.sqlite' } },
     delivery_fee_agent_share: 70,
     delivery_fee_station_share: 10,
     seller_delivery_handling_fee: 20,
@@ -1933,6 +1936,37 @@ export default function SystemSettings() {
                     </div>
                     <p className="mt-4 text-[10px] text-gray-400 font-medium">Available Placeholders: {"{name}, {rejectionReason}"}</p>
                   </div>
+
+                  <div className="mt-8 pt-8 border-t border-gray-100">
+                    <h4 className="text-sm font-black text-gray-400 uppercase tracking-widest mb-4">Role Applications</h4>
+                    <div className="space-y-6">
+                      <TemplateInput
+                        label="Application Submitted Template"
+                        templateKey="roleApplicationSubmitted"
+                        value={settings.whatsapp_config.templates?.roleApplicationSubmitted}
+                        onChange={(v) => setSettings(p => ({ ...p, whatsapp_config: { ...p.whatsapp_config, templates: { ...p.whatsapp_config.templates, roleApplicationSubmitted: v } } }))}
+                        channels={settings.whatsapp_config.channels?.roleApplicationSubmitted || { whatsapp: true, sms: true, email: true, in_app: true }}
+                        onChannelChange={(ch) => updateTemplateChannels('roleApplicationSubmitted', ch)}
+                      />
+                      <TemplateInput
+                        label="Application Approved Template"
+                        templateKey="roleApplicationApproved"
+                        value={settings.whatsapp_config.templates?.roleApplicationApproved}
+                        onChange={(v) => setSettings(p => ({ ...p, whatsapp_config: { ...p.whatsapp_config, templates: { ...p.whatsapp_config.templates, roleApplicationApproved: v } } }))}
+                        channels={settings.whatsapp_config.channels?.roleApplicationApproved || { whatsapp: true, sms: true, email: true, in_app: true }}
+                        onChannelChange={(ch) => updateTemplateChannels('roleApplicationApproved', ch)}
+                      />
+                      <TemplateInput
+                        label="Application Rejected Template"
+                        templateKey="roleApplicationRejected"
+                        value={settings.whatsapp_config.templates?.roleApplicationRejected}
+                        onChange={(v) => setSettings(p => ({ ...p, whatsapp_config: { ...p.whatsapp_config, templates: { ...p.whatsapp_config.templates, roleApplicationRejected: v } } }))}
+                        channels={settings.whatsapp_config.channels?.roleApplicationRejected || { whatsapp: true, sms: true, email: true, in_app: true }}
+                        onChannelChange={(ch) => updateTemplateChannels('roleApplicationRejected', ch)}
+                      />
+                    </div>
+                    <p className="mt-4 text-[10px] text-gray-400 font-medium">Available Placeholders: {"{name}, {role}, {jobTitle}, {jobContext}, {applicationId}, {notesSection}, {nextSteps}, {reason}, {adminNotes}, {loginUrl}"}</p>
+                  </div>
                 </div>
                 <SaveButton onClick={() => updateSettings('whatsapp_config', settings.whatsapp_config)} loading={loading} />
               </section>
@@ -2080,11 +2114,14 @@ const TemplateInput = ({ label, value, onChange, templateKey, channels, onChanne
     WELCOME_MARKETER_CREATED: 'Hello {name}, your account has been created by {marketerName}. Your temporary password is: {tempPassword}. Please login at {loginUrl} and change your password immediately.',
     idVerificationApproved: `Hello {name},\n\nGreat news! Your identity has been verified and your Comrades360 account is now fully activated.\n\nYou can now access all features including applying for seller, delivery, or service provider roles.\n\nWelcome to the verified community!\n\n— Comrades360 Team`,
     idVerificationRejected: `Hello {name},\n\nWe regret to inform you that your identity verification was not successful.\n\nReason: {rejectionReason}\n\nPlease log in and re-upload a clear, valid National ID document to try again.\n\nIf you believe this is an error, contact our support team.\n\n— Comrades360 Team`,
+    roleApplicationSubmitted: `Hello {name},\n\nThank you for applying for the {role} role{jobContext} on Comrades360! 📋\n\nWe have received your application (Ref: #{applicationId}) and our team is reviewing your details.\n\nYou will be notified via Email, SMS, and WhatsApp once a decision has been made.\n\n— Comrades360 Team`,
+    roleApplicationApproved: `Hello {name},\n\nCongratulations! 🎉 Your application for the {role} role{jobContext} (Ref: #{applicationId}) has been APPROVED!\n\n{notesSection}{nextSteps}\n\nWelcome to the Comrades360 team!\n\n— Comrades360 Team`,
+    roleApplicationRejected: `Hello {name},\n\nThank you for applying for the {role} role{jobContext} on Comrades360 (Ref: #{applicationId}).\n\nAfter careful review, we regret to inform you that your application was not approved at this time.\n\n{notesSection}If you have any questions or would like to apply again in the future, please contact our support team.\n\n— Comrades360 Team`,
     voucherPurchasePending: `✅ *Voucher Purchase Received*\n\nHi {name},\n\nYour payment for voucher *{voucherCode}* (KES {amount}) for "{packageName}" has been received and is pending admin verification.\n\n{proofStatus}\n\nYour voucher will be activated within 24 hours once payment is confirmed. You'll receive a notification.\n\n_Comrades360_`,
     voucherPurchaseReady: `🎉 *Your Comrades360 Voucher is Ready!*\n\nHi {name},\n\nYour voucher is active and ready to use!\n\n💰 Value: *KES {value}*\n💳 Balance: *KES {balance}*\n📅 Expires: *{expiresAt}*\n🎯 Valid for: *{scope}*\n\n🛍️ *Ready to Shop?*\n👉 Tap here to redeem:\n{redeemUrl}\n\nOr manually enter code: *{voucherCode}*\n\n📌 _Save this message for future use_`,
     voucherGiftReceived: `🎁 *You received a Gift Voucher!*\n\nHi {recipientName},\n{buyerName} sent you a Comrades360 voucher worth *KES {value}*!\n\n💰 Balance: *KES {balance}*\n📅 Expires: *{expiresAt}*\n{giftMessage}\n🛍️ *Ready to Shop?*\n👉 Tap here to redeem:\n{redeemUrl}\n\nOr manually enter code: *{voucherCode}*\n\n📌 _Save this message for future use_`,
     voucherGiftBuyerActivated: `✅ *Gift Voucher Activated!*\n\nHi {buyerName},\n\nYour gift voucher *{voucherCode}* (KES {value}) for {recipientName} has been activated and sent to them!\n\n📅 Valid Until: {expiresAt}\n\n_Comrades360_`,
-    voucherPaymentRejected: `❌ *Voucher Payment Rejected*\n\nHi {name},\n\nUnfortunately, we could not verify your payment for voucher *{voucherCode}*.\n\nReason: {reason}\n\nPlease contact support if you believe this is an error or try purchasing again at comrades360.shop\n\n_Comrades360_`,
+    voucherPaymentRejected: `❌ *Voucher Payment Rejected*\n\nHi {name},\n\nUnfortunately, we could not verify your payment for voucher *{voucherCode}*.\n\nReason: {reason}\n\nPlease contact support if you believe this is an error or try purchasing again at comrades360.co.ke\n\n_Comrades360_`,
     voucherAdminPendingAlert: `🔔 *New Manual Payment Voucher*\n\nVoucher: {voucherCode}\nBuyer: {buyerName} ({buyerPhone})\nPackage: {packageName}\nAmount: KES {amount}\n{proofStatus}\n\nPlease verify in Admin → Voucher Management → Pending Verification.`,
     voucherBalanceAdjusted: `💳 *Voucher Balance Updated*\n\nHi {name},\n\nThe balance on your voucher *{voucherCode}* has been updated by an administrator.\n\nPrevious Balance: KES {previousBalance}\nNew Balance: *KES {newBalance}*\nReason: {reason}\n\n📅 Expires: {expiresAt}\n👉 Redeem here: {redeemUrl}\n\n_Comrades360_`,
     voucherExpiryExtended: `📅 *Voucher Expiry Extended*\n\nHi {name},\n\nGood news! The expiry date for your voucher *{voucherCode}* has been updated.\n\nPrevious Expiry: {previousExpiry}\nNew Expiry: *{expiresAt}*\n💳 Available Balance: *KES {balance}*\n👉 Redeem here: {redeemUrl}\n\n_Comrades360_`,

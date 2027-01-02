@@ -9,7 +9,7 @@ const { getIO } = require('../realtime/socket');
 /**
  * Get the appropriate frontend URL based on environment
  * - Development: Uses FRONTEND_URL from .env (localhost:4000)
- * - Production: Uses FRONTEND_URL from .env.production (comrades360.shop)
+ * - Production: Uses FRONTEND_URL from .env.production (comrades360.co.ke)
  */
 function getFrontendUrl() {
     const envUrl = process.env.FRONTEND_URL;
@@ -17,7 +17,7 @@ function getFrontendUrl() {
 
     // Production mode: use production URL
     if (isProduction) {
-        return envUrl || 'https://comrades360.shop';
+        return envUrl || 'https://comrades360.co.ke';
     }
 
     // Development mode: use localhost
@@ -66,7 +66,15 @@ async function sendCustomerNotificationAcrossChannels(templateKey, data, custome
                 logNotify(`SELF-HEAL: Fetching User ID ${userId}...`);
                 const fullUser = await User.findByPk(userId);
                 if (fullUser) {
-                    customer = fullUser;
+                    const plainUser = fullUser.get ? fullUser.get({ plain: true }) : fullUser;
+                    customer = {
+                        ...plainUser,
+                        ...customer,
+                        phone: customer.phone || plainUser.phone,
+                        email: customer.email || plainUser.email,
+                        name: customer.name || plainUser.name,
+                        id: customer.id || plainUser.id
+                    };
                     logNotify(`SELF-HEAL: Resolved User=${customer.name}`);
                 }
             } else if (order) {
@@ -138,8 +146,8 @@ async function sendCustomerNotificationAcrossChannels(templateKey, data, custome
         const rawEmail = order?.customerEmail || order?.marketingEmail || customer.email || order?.User?.email;
 
         // Strip placeholder values created when a user registers without phone/email
-        const isPlaceholderPhone = !rawPhone || String(rawPhone).startsWith('nophone_');
-        const isPlaceholderEmail = !rawEmail || String(rawEmail).startsWith('noemail_');
+        const isPlaceholderPhone = !rawPhone || String(rawPhone).startsWith('nophone_') || String(rawPhone).startsWith('placeholder-');
+        const isPlaceholderEmail = !rawEmail || String(rawEmail).startsWith('noemail_') || String(rawEmail).includes('@placeholder.local') || String(rawEmail).includes('@comrades360.placeholder');
         const customerPhone = isPlaceholderPhone ? null : rawPhone;
         const customerEmail = isPlaceholderEmail ? null : rawEmail;
 
@@ -456,7 +464,7 @@ async function notifyDeliveryAgentAssignment(agentOrId, orderOrId, optionalOrder
 
     const isFastfood = fullOrder?.OrderItems?.some(i => i.fastFoodId != null) || false;
     const timeoutMsg = isFastfood ? "15 minutes" : "30 minutes";
-    const dashboardUrl = `${process.env.FRONTEND_URL || 'https://comrades360.shop'}/dashboard/delivery`;
+    const dashboardUrl = `${process.env.FRONTEND_URL || 'https://comrades360.co.ke'}/dashboard/delivery`;
 
     let quickAcceptUrl = '';
     let quickRejectUrl = '';
@@ -466,7 +474,7 @@ async function notifyDeliveryAgentAssignment(agentOrId, orderOrId, optionalOrder
         const token = crypto.createHmac('sha256', secret)
             .update(taskIdForLink.toString() + agent.id.toString())
             .digest('hex');
-        const backendUrl = process.env.BACKEND_URL || (process.env.BASE_URL ? process.env.BASE_URL.replace(/\/api$/, '') : 'https://comrades360.shop');
+        const backendUrl = process.env.BACKEND_URL || (process.env.BASE_URL ? process.env.BASE_URL.replace(/\/api$/, '') : 'https://comrades360.co.ke');
         quickAcceptUrl = `${backendUrl}/api/quick-action/accept?taskId=${taskIdForLink}&agentId=${agent.id}&token=${token}`;
         quickRejectUrl = `${backendUrl}/api/quick-action/reject?taskId=${taskIdForLink}&agentId=${agent.id}&token=${token}`;
     }
@@ -1524,6 +1532,162 @@ async function notifyAdminsWalletEvent(title, message, type = 'warning') {
     }
 }
 
+/**
+ * Resolve applicant name, email, phone, and role context for a RoleApplication.
+ * Prioritizes the contact details explicitly provided during the application,
+ * then guest fields, then the linked user account.
+ */
+function resolveRoleApplicationContact(application, user = null, jobOpening = null) {
+    const cleanEmail = (val) => {
+        if (!val) return null;
+        const s = String(val).trim();
+        if (!s || s.startsWith('noemail_') || s.includes('@placeholder.local') || s.includes('@comrades360.placeholder')) {
+            return null;
+        }
+        return s;
+    };
+    const cleanPhone = (val) => {
+        if (!val) return null;
+        const s = String(val).trim();
+        if (!s || s.startsWith('nophone_') || s.startsWith('placeholder-')) {
+            return null;
+        }
+        return s;
+    };
+
+    const name = application?.fullName || application?.guestName || user?.name || 'Applicant';
+    const email = cleanEmail(application?.emailAddress) || cleanEmail(application?.guestEmail) || cleanEmail(user?.email);
+    const phone = cleanPhone(application?.phoneNumber) || cleanPhone(application?.guestPhone) || cleanPhone(user?.phone);
+
+    const rawRole = application?.appliedRole || jobOpening?.role || 'role';
+    const roleName = String(rawRole)
+        .replace(/_/g, ' ')
+        .trim()
+        .replace(/\b\w/g, c => c.toUpperCase());
+
+    const jobTitle = jobOpening?.title || application?.jobOpening?.title || '';
+    const jobContext = jobTitle ? ` (${jobTitle})` : '';
+
+    return { name, email, phone, roleName, jobTitle, jobContext };
+}
+
+/**
+ * Notify applicant (registered or guest) when their role application is submitted
+ */
+async function notifyRoleApplicationSubmitted(application, user = null, jobOpening = null) {
+    if (!application) return;
+    const { name, email, phone, roleName, jobTitle, jobContext } = resolveRoleApplicationContact(application, user, jobOpening);
+
+    const defaultTemplate = `Hello {name},\n\nThank you for applying for the {role} role{jobContext} on Comrades360! 📋\n\nWe have received your application (Ref: #{applicationId}) and our team is reviewing your details.\n\nYou will be notified via Email, SMS, and WhatsApp once a decision has been made.\n\n— Comrades360 Team`;
+
+    await sendCustomerNotificationAcrossChannels(
+        'roleApplicationSubmitted',
+        {
+            name,
+            role: roleName,
+            jobTitle,
+            jobContext,
+            applicationId: application.id,
+            email: email || 'N/A',
+            phone: phone || 'N/A',
+            orderNumber: `APP-${application.id}`,
+            title: `Role Application Received - ${roleName}`,
+            type: 'info',
+            defaultTemplate
+        },
+        {
+            id: application.userId || null,
+            name,
+            phone,
+            email
+        },
+        {
+            orderNumber: `APP-${application.id}`,
+            userId: application.userId || null,
+            customerPhone: phone,
+            customerEmail: email
+        }
+    );
+}
+
+/**
+ * Notify applicant (registered or guest) when admin approves or rejects their role application
+ */
+async function notifyRoleApplicationStatusUpdate(application, user = null, status, adminNotes = '', jobOpening = null) {
+    if (!application) return;
+    if (!['approved', 'rejected', 'pending'].includes(status)) return;
+
+    const { name, email, phone, roleName, jobTitle, jobContext } = resolveRoleApplicationContact(application, user, jobOpening);
+    const trimmedNotes = adminNotes ? String(adminNotes).trim() : '';
+    const loginUrl = `${siteUrl}/login`;
+
+    let templateKey;
+    let title;
+    let type;
+    let notesSection;
+    let defaultTemplate;
+
+    const nextSteps = application.userId
+        ? `Your ${roleName} role is now active on your account. Sign in at ${loginUrl} to access your dashboard.`
+        : `Sign in or complete your onboarding at ${loginUrl}${email ? ` using ${email}` : ''}.`;
+
+    if (status === 'approved') {
+        templateKey = 'roleApplicationApproved';
+        title = `🎉 Role Application Approved - ${roleName}`;
+        type = 'success';
+        notesSection = trimmedNotes ? `Admin Notes: ${trimmedNotes}\n\n` : '';
+        defaultTemplate = `Hello {name},\n\nCongratulations! 🎉 Your application for the {role} role{jobContext} (Ref: #{applicationId}) has been APPROVED!\n\n{notesSection}{nextSteps}\n\nWelcome to the Comrades360 team!\n\n— Comrades360 Team`;
+    } else if (status === 'rejected') {
+        templateKey = 'roleApplicationRejected';
+        title = `Role Application Update - ${roleName}`;
+        type = 'alert';
+        notesSection = trimmedNotes ? `Reason / Feedback: ${trimmedNotes}\n\n` : '';
+        defaultTemplate = `Hello {name},\n\nThank you for applying for the {role} role{jobContext} on Comrades360 (Ref: #{applicationId}).\n\nAfter careful review, we regret to inform you that your application was not approved at this time.\n\n{notesSection}If you have any questions or would like to apply again in the future, please contact our support team.\n\n— Comrades360 Team`;
+    } else {
+        templateKey = 'roleApplicationInfoRequested';
+        title = `Action Required: Role Application - ${roleName}`;
+        type = 'warning';
+        notesSection = trimmedNotes ? `Details Needed: ${trimmedNotes}\n\n` : '';
+        defaultTemplate = `Hello {name},\n\nWe reviewed your application for the {role} role{jobContext} (Ref: #{applicationId}) and need some additional information:\n\n{notesSection}Please contact our support team or update your application.\n\n— Comrades360 Team`;
+    }
+
+    await sendCustomerNotificationAcrossChannels(
+        templateKey,
+        {
+            name,
+            role: roleName,
+            jobTitle,
+            jobContext,
+            applicationId: application.id,
+            status,
+            adminNotes: trimmedNotes || 'None provided',
+            reason: trimmedNotes || 'Not approved after review',
+            notesSection,
+            nextSteps,
+            loginUrl,
+            siteUrl,
+            email: email || 'N/A',
+            phone: phone || 'N/A',
+            orderNumber: `APP-${application.id}`,
+            title,
+            type,
+            defaultTemplate
+        },
+        {
+            id: application.userId || null,
+            name,
+            phone,
+            email
+        },
+        {
+            orderNumber: `APP-${application.id}`,
+            userId: application.userId || null,
+            customerPhone: phone,
+            customerEmail: email
+        }
+    );
+}
+
 module.exports = {
     createNotification,
     notifyDeliveryAgentAssignment,
@@ -1544,6 +1708,9 @@ module.exports = {
     notifyCustomerOrderCollected,
     notifySellerOrderEdited,
     notifyCustomerReadyForCollection,
+    // Role application notifications
+    notifyRoleApplicationSubmitted,
+    notifyRoleApplicationStatusUpdate,
     // Wallet notifications
     notifyDepositRequested,
     notifyDepositConfirmed,

@@ -2923,7 +2923,9 @@ const MarketerDashboard = () => {
                       </div>
                     </div>
                     <div className="w-full border-t border-gray-100 pt-5 flex flex-col items-center">
-                      <p className="text-lg font-black text-blue-700 tracking-[0.05em] uppercase mb-0.5">WWW.COMRADES360.SHOP</p>
+                      <p className="text-lg font-black text-blue-700 tracking-[0.05em] uppercase mb-0.5">
+                        WWW.{(typeof window !== 'undefined' && window.location.hostname && !window.location.hostname.includes('localhost')) ? window.location.hostname.replace(/^www\./, '').toUpperCase() : 'COMRADES360.CO.KE'}
+                      </p>
                       <div className="flex items-center gap-2.5"><div className="w-1.5 h-1.5 rounded-full bg-green-500 animate-pulse" /><p className="text-[11px] font-black text-gray-500 uppercase tracking-wider">Contact: {user?.phone || '0700 000 000'}</p></div>
                     </div>
                   </div>

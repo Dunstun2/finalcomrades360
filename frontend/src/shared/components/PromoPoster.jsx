@@ -307,7 +307,9 @@ const PromoPoster = ({ promo, onClose }) => {
 
                     {/* Contact */}
                     <div className="text-right">
-                      <p className="text-lg font-black text-purple-600 tracking-tight">COMRADES360.SHOP</p>
+                      <p className="text-lg font-black text-purple-600 tracking-tight">
+                        {(typeof window !== 'undefined' && window.location.hostname && !window.location.hostname.includes('localhost')) ? window.location.hostname.replace(/^www\./, '').toUpperCase() : 'COMRADES360.CO.KE'}
+                      </p>
                       <p className="text-xs text-gray-500 font-medium mt-1">📞 {user?.phone || '0757 588 395'}</p>
                       <p className="text-xs text-gray-500 font-medium">🌐 Free Delivery Available</p>
                     </div>

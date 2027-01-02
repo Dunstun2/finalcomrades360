@@ -83,7 +83,7 @@ export default function Footer() {
         return item.value;
     };
 
-    const email = contactData?.email || 'info@comrades360.shop';
+    const email = contactData?.email || 'info@comrades360.co.ke';
     const phone = contactData?.phone || '+254 757 588 395';
     const location = contactData?.location || 'Nairobi, Kenya';
     const socialLinks = contactData?.socialMediaLinks || [];

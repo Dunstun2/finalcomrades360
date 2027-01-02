@@ -34,7 +34,7 @@ router.get('/accept', async (req, res) => {
             `);
         }
 
-        const dashboardUrl = `${process.env.FRONTEND_URL || 'https://comrades360.shop'}/dashboard/delivery`;
+        const dashboardUrl = `${process.env.FRONTEND_URL || 'https://comrades360.co.ke'}/dashboard/delivery`;
 
         const tx = await sequelize.transaction();
         let task;
@@ -242,7 +242,7 @@ router.get('/reject', async (req, res) => {
             `);
         }
 
-        const dashboardUrl = `${process.env.FRONTEND_URL || 'https://comrades360.shop'}/dashboard/delivery`;
+        const dashboardUrl = `${process.env.FRONTEND_URL || 'https://comrades360.co.ke'}/dashboard/delivery`;
 
         if (task.status === 'rejected') {
             return res.status(200).send(`

@@ -82,7 +82,7 @@ function Home({ isMarketingMode: propMarketingMode }) {
     '@context': 'https://schema.org',
     '@type': 'LocalBusiness',
     name: 'Comrades360',
-    url: (typeof window !== 'undefined' ? window.location.origin : 'https://comrades360.shop'),
+    url: (typeof window !== 'undefined' ? window.location.origin : 'https://comrades360.co.ke'),
     description: pageDescription,
     serviceArea: [{ '@type': 'Place', 'name': 'Nairobi' }, { '@type': 'Place', 'name': 'Mombasa' }],
     sameAs: ['https://www.facebook.com/comrades360', 'https://www.instagram.com/comrades360']
@@ -423,7 +423,7 @@ function Home({ isMarketingMode: propMarketingMode }) {
       if (isProductInCart) {
         if (itemType === 'product') {
           // Find all cart items for this product and remove them
-          const productItems = cart?.items?.filter(item => 
+          const productItems = cart?.items?.filter(item =>
             String(item.productId || item.product?.id || '') === String(productId)
           );
 
@@ -634,9 +634,9 @@ function Home({ isMarketingMode: propMarketingMode }) {
 
   // Instant Loading Implementation
   // Determine API base URL (env or relative)
-const batchUrl = isMarketingMode
-  ? '/ultra-fast/batch?marketing=true&includeCategories=false'
-  : '/ultra-fast/batch?includeCategories=false';
+  const batchUrl = isMarketingMode
+    ? '/ultra-fast/batch?marketing=true&includeCategories=false'
+    : '/ultra-fast/batch?includeCategories=false';
   const { data: homeBatchData, loading: hookLoading, error: hookError, refresh: refreshHomeData } = usePersistentFetch(
     // FORCE CACHE BUST FROM V19 -> V20
     `home_data_v20_critical_refresh_${isMarketingMode ? 'marketing' : 'personal'}`,
@@ -669,13 +669,13 @@ const batchUrl = isMarketingMode
     setServices(initialServices);
     // Show Load More if total count in DB > currently shown initial items
     const hasMore = totalServices > initialServices.length;
-    
+
     setHasMoreServices(hasMore);
     setServicesPage(1);
 
     // 3. Set Fast Food (with marketing filter if needed) - Limit to 2 rows initially to ensure Load More button shows
     const filteredFastFood = filterMarketingItems(fastFood || [], 'fastfood');
-    
+
     // Sort by availability: Open first, then closed
     const sortedFastFood = [...filteredFastFood].sort((a, b) => {
       const aOpen = isFastFoodOpen(a);
@@ -694,7 +694,7 @@ const batchUrl = isMarketingMode
       const products = p.products || [];
       const hasValidItems = products.length > 0;
       const isSystemBanner = p.isSystem || p.isDefault || (p.customImageUrl && p.customImageUrl.length > 0) || Boolean(p.videoUrl);
-      
+
       return hasValidItems || isSystemBanner;
     });
     setBatchHeroPromotions(validPromos);
@@ -941,7 +941,7 @@ const batchUrl = isMarketingMode
 
     // Hide the section completely if it's empty (like FastFoodSection)
     if (!loading && !loadingMore && displayedProducts.length === 0) {
-        return null;
+      return null;
     }
 
     return (
@@ -1112,11 +1112,10 @@ const batchUrl = isMarketingMode
                   toggleCategorySelection({ id: 'all' });
                   setIsProductsCategoryDropdownOpen(false);
                 }}
-                className={`flex-shrink-0 flex items-center gap-1.5 px-4 py-3 rounded-xl border font-bold text-sm transition-all shadow-sm ${
-                  selectedCategoryId === 'all'
-                    ? 'bg-blue-600 text-white border-blue-600 shadow-blue-200'
-                    : 'bg-white text-gray-700 border-gray-200 hover:border-blue-300 hover:text-blue-600'
-                }`}
+                className={`flex-shrink-0 flex items-center gap-1.5 px-4 py-3 rounded-xl border font-bold text-sm transition-all shadow-sm ${selectedCategoryId === 'all'
+                  ? 'bg-blue-600 text-white border-blue-600 shadow-blue-200'
+                  : 'bg-white text-gray-700 border-gray-200 hover:border-blue-300 hover:text-blue-600'
+                  }`}
               >
                 <span className="text-base">🛍️</span>
                 <span className="whitespace-nowrap">Our Products</span>
@@ -1127,11 +1126,10 @@ const batchUrl = isMarketingMode
                 <button
                   type="button"
                   onClick={() => setIsProductsCategoryDropdownOpen(!isProductsCategoryDropdownOpen)}
-                  className={`w-full flex items-center justify-between px-3 py-3 rounded-xl border font-bold text-sm transition-all shadow-sm ${
-                    selectedCategoryId !== 'all'
-                      ? 'bg-blue-600 text-white border-blue-600 shadow-blue-200'
-                      : 'bg-white text-gray-700 border-gray-200 hover:border-blue-300'
-                  }`}
+                  className={`w-full flex items-center justify-between px-3 py-3 rounded-xl border font-bold text-sm transition-all shadow-sm ${selectedCategoryId !== 'all'
+                    ? 'bg-blue-600 text-white border-blue-600 shadow-blue-200'
+                    : 'bg-white text-gray-700 border-gray-200 hover:border-blue-300'
+                    }`}
                 >
                   <div className="flex items-center gap-1.5 truncate">
                     <span className="text-base shrink-0">
@@ -1141,9 +1139,8 @@ const batchUrl = isMarketingMode
                       {selectedCategoryId === 'all' ? 'Category' : (productCategories?.find(c => c.id === selectedCategoryId)?.name || 'Category')}
                     </span>
                   </div>
-                  <ChevronDown className={`w-4 h-4 shrink-0 ml-1 transition-transform duration-200 ${
-                    isProductsCategoryDropdownOpen ? 'rotate-180' : ''
-                  } ${selectedCategoryId !== 'all' ? 'text-white/80' : 'text-gray-400'}`} />
+                  <ChevronDown className={`w-4 h-4 shrink-0 ml-1 transition-transform duration-200 ${isProductsCategoryDropdownOpen ? 'rotate-180' : ''
+                    } ${selectedCategoryId !== 'all' ? 'text-white/80' : 'text-gray-400'}`} />
                 </button>
 
                 {isProductsCategoryDropdownOpen && (
@@ -1159,11 +1156,10 @@ const batchUrl = isMarketingMode
                           toggleCategorySelection({ id: 'all' });
                           setIsProductsCategoryDropdownOpen(false);
                         }}
-                        className={`w-full flex items-center justify-between px-4 py-2.5 text-xs font-bold transition-colors ${
-                          selectedCategoryId === 'all'
-                            ? 'bg-blue-50 text-blue-600'
-                            : 'text-gray-700 hover:bg-gray-50'
-                        }`}
+                        className={`w-full flex items-center justify-between px-4 py-2.5 text-xs font-bold transition-colors ${selectedCategoryId === 'all'
+                          ? 'bg-blue-50 text-blue-600'
+                          : 'text-gray-700 hover:bg-gray-50'
+                          }`}
                       >
                         <span className="flex items-center gap-2">
                           <span>🛍️</span>
@@ -1179,11 +1175,10 @@ const batchUrl = isMarketingMode
                             toggleCategorySelection(category);
                             setIsProductsCategoryDropdownOpen(false);
                           }}
-                          className={`w-full flex items-center justify-between px-4 py-2.5 text-xs font-bold transition-colors ${
-                            selectedCategoryId === category.id
-                              ? 'bg-blue-50 text-blue-600'
-                              : 'text-gray-700 hover:bg-gray-50'
-                          }`}
+                          className={`w-full flex items-center justify-between px-4 py-2.5 text-xs font-bold transition-colors ${selectedCategoryId === category.id
+                            ? 'bg-blue-50 text-blue-600'
+                            : 'text-gray-700 hover:bg-gray-50'
+                            }`}
                         >
                           <span className="flex items-center gap-2">
                             {category.emoji && <span>{category.emoji}</span>}
@@ -1208,7 +1203,7 @@ const batchUrl = isMarketingMode
                       className={`flex-shrink-0 px-4 py-2 rounded-lg border font-medium transition-colors whitespace-nowrap ${selectedCategoryId === 'all'
                         ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
                         : 'bg-white text-gray-700 border-gray-300 hover:border-blue-300 hover:text-blue-600'
-                      }`}
+                        }`}
                     >
                       Our Products
                     </button>
@@ -1220,7 +1215,7 @@ const batchUrl = isMarketingMode
                         className={`flex-shrink-0 px-4 py-2 rounded-lg border font-medium transition-colors whitespace-nowrap flex items-center gap-2 ${selectedCategoryId === category.id
                           ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
                           : 'bg-white text-gray-700 border-gray-300 hover:border-blue-300 hover:text-blue-600'
-                        }`}
+                          }`}
                       >
                         {category.emoji && <span>{category.emoji}</span>}
                         {category.name}
@@ -1235,222 +1230,217 @@ const batchUrl = isMarketingMode
 
         {/* Single Category Section Display Area stack */}
         {isSectionVisible('products') && (
-        <div className="space-y-4">
           <div className="space-y-4">
-            {renderCategorySection(selectedCategoryId)}
+            <div className="space-y-4">
+              {renderCategorySection(selectedCategoryId)}
+            </div>
           </div>
-        </div>
         )}
       </div>
 
       {/* Services Section */}
       {isSectionVisible('services') && ((!loading && !loadingServices && services.length === 0 && !selectedServiceSubcategory) ? null : (
-      <div className="w-full px-1.5 sm:px-4 py-2 sm:py-4">
-        <div className="section-header-mobile">
-          <h2 className="text-base sm:text-2xl md:text-3xl font-bold text-gray-900">Best Services</h2>
-          <Link
-            to="/services"
-            className="text-blue-600 hover:text-blue-800 font-semibold flex items-center gap-1 group text-xs sm:text-sm"
-          >
-            View all
-            <svg className="h-3 w-3 sm:h-4 sm:w-4 transition-transform group-hover:translate-x-1" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
-            </svg>
-          </Link>
-        </div>
+        <div className="w-full px-1.5 sm:px-4 py-2 sm:py-4">
+          <div className="section-header-mobile">
+            <h2 className="text-base sm:text-2xl md:text-3xl font-bold text-gray-900">Best Services</h2>
+            <Link
+              to="/services"
+              className="text-blue-600 hover:text-blue-800 font-semibold flex items-center gap-1 group text-xs sm:text-sm"
+            >
+              View all
+              <svg className="h-3 w-3 sm:h-4 sm:w-4 transition-transform group-hover:translate-x-1" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
+              </svg>
+            </Link>
+          </div>
 
-        {/* Subcategory Filter — Services */}
-        {/* Mobile: "Our Services" pill + Category dropdown */}
-        <div className="md:hidden mt-2 mb-4 px-1 flex items-center gap-2">
-          {/* Our Services pill — click to view all services */}
-          <button
-            type="button"
-            onClick={() => {
-              handleServiceSubcategorySelect(null);
-              setIsServicesCategoryDropdownOpen(false);
-            }}
-            className={`flex-shrink-0 flex items-center gap-1.5 px-4 py-3 rounded-xl border font-bold text-sm transition-all shadow-sm ${
-              !selectedServiceSubcategory
-                ? 'bg-blue-600 text-white border-blue-600 shadow-blue-200'
-                : 'bg-white text-gray-700 border-gray-200 hover:border-blue-300 hover:text-blue-600'
-            }`}
-          >
-            <span className="text-base">🛠️</span>
-            <span className="whitespace-nowrap">Our Services</span>
-          </button>
-
-          {/* Services Category Dropdown */}
-          <div className="relative flex-1 min-w-0">
+          {/* Subcategory Filter — Services */}
+          {/* Mobile: "Our Services" pill + Category dropdown */}
+          <div className="md:hidden mt-2 mb-4 px-1 flex items-center gap-2">
+            {/* Our Services pill — click to view all services */}
             <button
               type="button"
-              onClick={() => setIsServicesCategoryDropdownOpen(!isServicesCategoryDropdownOpen)}
-              className={`w-full flex items-center justify-between px-3 py-3 rounded-xl border font-bold text-sm transition-all shadow-sm ${
-                selectedServiceSubcategory
-                  ? 'bg-blue-600 text-white border-blue-600 shadow-blue-200'
-                  : 'bg-white text-gray-700 border-gray-200 hover:border-blue-300'
-              }`}
+              onClick={() => {
+                handleServiceSubcategorySelect(null);
+                setIsServicesCategoryDropdownOpen(false);
+              }}
+              className={`flex-shrink-0 flex items-center gap-1.5 px-4 py-3 rounded-xl border font-bold text-sm transition-all shadow-sm ${!selectedServiceSubcategory
+                ? 'bg-blue-600 text-white border-blue-600 shadow-blue-200'
+                : 'bg-white text-gray-700 border-gray-200 hover:border-blue-300 hover:text-blue-600'
+                }`}
             >
-              <div className="flex items-center gap-1.5 truncate">
-                <span className="text-base shrink-0">
-                  {!selectedServiceSubcategory ? '🛎️' : (selectedServiceSubcategory.emoji || '🛠️')}
-                </span>
-                <span className="truncate">
-                  {!selectedServiceSubcategory ? 'Category' : selectedServiceSubcategory.name}
-                </span>
-              </div>
-              <ChevronDown className={`w-4 h-4 shrink-0 ml-1 transition-transform duration-200 ${
-                isServicesCategoryDropdownOpen ? 'rotate-180' : ''
-              } ${selectedServiceSubcategory ? 'text-white/80' : 'text-gray-400'}`} />
+              <span className="text-base">🛠️</span>
+              <span className="whitespace-nowrap">Our Services</span>
             </button>
 
-            {isServicesCategoryDropdownOpen && (
-              <>
-                <div
-                  className="fixed inset-0 z-40"
-                  onClick={() => setIsServicesCategoryDropdownOpen(false)}
-                />
-                <div className="absolute top-full right-0 left-0 mt-1.5 z-50 bg-white rounded-xl shadow-xl border border-gray-100 py-1.5 max-h-72 overflow-y-auto divide-y divide-gray-50 animate-in fade-in slide-in-from-top-2 duration-150">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      handleServiceSubcategorySelect(null);
-                      setIsServicesCategoryDropdownOpen(false);
-                    }}
-                    className={`w-full flex items-center justify-between px-4 py-2.5 text-xs font-bold transition-colors ${
-                      !selectedServiceSubcategory
+            {/* Services Category Dropdown */}
+            <div className="relative flex-1 min-w-0">
+              <button
+                type="button"
+                onClick={() => setIsServicesCategoryDropdownOpen(!isServicesCategoryDropdownOpen)}
+                className={`w-full flex items-center justify-between px-3 py-3 rounded-xl border font-bold text-sm transition-all shadow-sm ${selectedServiceSubcategory
+                  ? 'bg-blue-600 text-white border-blue-600 shadow-blue-200'
+                  : 'bg-white text-gray-700 border-gray-200 hover:border-blue-300'
+                  }`}
+              >
+                <div className="flex items-center gap-1.5 truncate">
+                  <span className="text-base shrink-0">
+                    {!selectedServiceSubcategory ? '🛎️' : (selectedServiceSubcategory.emoji || '🛠️')}
+                  </span>
+                  <span className="truncate">
+                    {!selectedServiceSubcategory ? 'Category' : selectedServiceSubcategory.name}
+                  </span>
+                </div>
+                <ChevronDown className={`w-4 h-4 shrink-0 ml-1 transition-transform duration-200 ${isServicesCategoryDropdownOpen ? 'rotate-180' : ''
+                  } ${selectedServiceSubcategory ? 'text-white/80' : 'text-gray-400'}`} />
+              </button>
+
+              {isServicesCategoryDropdownOpen && (
+                <>
+                  <div
+                    className="fixed inset-0 z-40"
+                    onClick={() => setIsServicesCategoryDropdownOpen(false)}
+                  />
+                  <div className="absolute top-full right-0 left-0 mt-1.5 z-50 bg-white rounded-xl shadow-xl border border-gray-100 py-1.5 max-h-72 overflow-y-auto divide-y divide-gray-50 animate-in fade-in slide-in-from-top-2 duration-150">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleServiceSubcategorySelect(null);
+                        setIsServicesCategoryDropdownOpen(false);
+                      }}
+                      className={`w-full flex items-center justify-between px-4 py-2.5 text-xs font-bold transition-colors ${!selectedServiceSubcategory
                         ? 'bg-blue-50 text-blue-600'
                         : 'text-gray-700 hover:bg-gray-50'
-                    }`}
+                        }`}
+                    >
+                      <span className="flex items-center gap-2">
+                        <span>🛠️</span>
+                        <span>Our Services</span>
+                      </span>
+                      {!selectedServiceSubcategory && <Check className="w-4 h-4 text-blue-600" />}
+                    </button>
+                    {studentSubcategories.map(subcategory => (
+                      <button
+                        key={subcategory.id}
+                        type="button"
+                        onClick={() => {
+                          handleServiceSubcategorySelect(subcategory);
+                          setIsServicesCategoryDropdownOpen(false);
+                        }}
+                        className={`w-full flex items-center justify-between px-4 py-2.5 text-xs font-bold transition-colors ${selectedServiceSubcategory?.id === subcategory.id
+                          ? 'bg-blue-50 text-blue-600'
+                          : 'text-gray-700 hover:bg-gray-50'
+                          }`}
+                      >
+                        <span className="flex items-center gap-2">
+                          {subcategory.emoji && <span>{subcategory.emoji}</span>}
+                          <span>{subcategory.name}</span>
+                        </span>
+                        {selectedServiceSubcategory?.id === subcategory.id && <Check className="w-4 h-4 text-blue-600" />}
+                      </button>
+                    ))}
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+
+          {/* Desktop Navigation Bar (>= md) */}
+          <div className="hidden md:block bg-white border rounded-lg shadow-sm mb-6 relative group overflow-hidden mt-2 sm:mt-4">
+            <div className="px-4 py-4">
+              <div className="relative">
+                <div className="flex space-x-3 overflow-x-auto pb-2 scroll-smooth">
+                  <button
+                    onClick={() => handleServiceSubcategorySelect(null)}
+                    className={`flex-shrink-0 px-4 py-2 rounded-lg border font-medium transition-colors whitespace-nowrap ${!selectedServiceSubcategory
+                      ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
+                      : 'bg-white text-gray-700 border-gray-300 hover:border-blue-300 hover:text-blue-600'
+                      }`}
                   >
-                    <span className="flex items-center gap-2">
-                      <span>🛠️</span>
-                      <span>Our Services</span>
-                    </span>
-                    {!selectedServiceSubcategory && <Check className="w-4 h-4 text-blue-600" />}
+                    Our Services
                   </button>
                   {studentSubcategories.map(subcategory => (
                     <button
                       key={subcategory.id}
-                      type="button"
-                      onClick={() => {
-                        handleServiceSubcategorySelect(subcategory);
-                        setIsServicesCategoryDropdownOpen(false);
-                      }}
-                      className={`w-full flex items-center justify-between px-4 py-2.5 text-xs font-bold transition-colors ${
-                        selectedServiceSubcategory?.id === subcategory.id
-                          ? 'bg-blue-50 text-blue-600'
-                          : 'text-gray-700 hover:bg-gray-50'
-                      }`}
+                      onClick={() => handleServiceSubcategorySelect(subcategory)}
+                      className={`flex-shrink-0 px-4 py-2 rounded-lg border font-medium transition-colors whitespace-nowrap flex items-center gap-2 ${selectedServiceSubcategory?.id === subcategory.id
+                        ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
+                        : 'bg-white text-gray-700 border-gray-300 hover:border-blue-300 hover:text-blue-600'
+                        }`}
                     >
-                      <span className="flex items-center gap-2">
-                        {subcategory.emoji && <span>{subcategory.emoji}</span>}
-                        <span>{subcategory.name}</span>
-                      </span>
-                      {selectedServiceSubcategory?.id === subcategory.id && <Check className="w-4 h-4 text-blue-600" />}
+                      {subcategory.emoji && <span>{subcategory.emoji}</span>}
+                      {subcategory.name}
                     </button>
                   ))}
                 </div>
-              </>
-            )}
-          </div>
-        </div>
-
-        {/* Desktop Navigation Bar (>= md) */}
-        <div className="hidden md:block bg-white border rounded-lg shadow-sm mb-6 relative group overflow-hidden mt-2 sm:mt-4">
-          <div className="px-4 py-4">
-            <div className="relative">
-              <div className="flex space-x-3 overflow-x-auto pb-2 scroll-smooth">
-                <button
-                  onClick={() => handleServiceSubcategorySelect(null)}
-                  className={`flex-shrink-0 px-4 py-2 rounded-lg border font-medium transition-colors whitespace-nowrap ${!selectedServiceSubcategory
-                    ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
-                    : 'bg-white text-gray-700 border-gray-300 hover:border-blue-300 hover:text-blue-600'
-                  }`}
-                >
-                  Our Services
-                </button>
-                {studentSubcategories.map(subcategory => (
-                  <button
-                    key={subcategory.id}
-                    onClick={() => handleServiceSubcategorySelect(subcategory)}
-                    className={`flex-shrink-0 px-4 py-2 rounded-lg border font-medium transition-colors whitespace-nowrap flex items-center gap-2 ${selectedServiceSubcategory?.id === subcategory.id
-                      ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
-                      : 'bg-white text-gray-700 border-gray-300 hover:border-blue-300 hover:text-blue-600'
-                    }`}
-                  >
-                    {subcategory.emoji && <span>{subcategory.emoji}</span>}
-                    {subcategory.name}
-                  </button>
-                ))}
               </div>
             </div>
           </div>
-        </div>
-        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-2">
-          {(loadingServices && services.length === 0) ? (
-            Array.from({ length: 12 }).map((_, index) => (
-              <div key={`init-service-skeleton-${index}`} className="bg-white rounded-lg shadow-sm border border-gray-100 overflow-hidden h-64 animate-pulse">
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-2">
+            {(loadingServices && services.length === 0) ? (
+              Array.from({ length: 12 }).map((_, index) => (
+                <div key={`init-service-skeleton-${index}`} className="bg-white rounded-lg shadow-sm border border-gray-100 overflow-hidden h-64 animate-pulse">
+                  <div className="h-40 bg-gray-200"></div>
+                  <div className="p-3">
+                    <div className="h-4 bg-gray-200 rounded w-3/4 mb-2"></div>
+                    <div className="h-4 bg-gray-200 rounded w-1/2"></div>
+                  </div>
+                </div>
+              ))
+            ) : services.length > 0 ? (
+              services.map(service => (
+                <ServiceCard
+                  key={service.id}
+                  service={service}
+                  user={user}
+                  navigate={navigate}
+                />
+              ))
+            ) : (!loading && !loadingServices) ? (
+              <div className="col-span-full text-center py-10 text-gray-500">
+                <p>No services available at the moment.</p>
+              </div>
+            ) : null}
+
+            {/* Loading More Services Skeleton */}
+            {loadingMoreServices && Array.from({ length: getItemsPerRow() * 2 }).map((_, index) => (
+              <div key={`service-skeleton-${index}`} className="bg-white rounded-lg shadow-sm border border-gray-100 overflow-hidden h-64 animate-pulse">
                 <div className="h-40 bg-gray-200"></div>
-                <div className="p-3">
-                  <div className="h-4 bg-gray-200 rounded w-3/4 mb-2"></div>
+                <div className="p-4 space-y-2">
+                  <div className="h-4 bg-gray-200 rounded w-3/4"></div>
                   <div className="h-4 bg-gray-200 rounded w-1/2"></div>
                 </div>
               </div>
-            ))
-          ) : services.length > 0 ? (
-            services.map(service => (
-              <ServiceCard
-                key={service.id}
-                service={service}
-                user={user}
-                navigate={navigate}
-              />
-            ))
-          ) : (!loading && !loadingServices) ? (
-            <div className="col-span-full text-center py-10 text-gray-500">
-              <p>No services available at the moment.</p>
-            </div>
-          ) : null}
-
-          {/* Loading More Services Skeleton */}
-          {loadingMoreServices && Array.from({ length: getItemsPerRow() * 2 }).map((_, index) => (
-            <div key={`service-skeleton-${index}`} className="bg-white rounded-lg shadow-sm border border-gray-100 overflow-hidden h-64 animate-pulse">
-              <div className="h-40 bg-gray-200"></div>
-              <div className="p-4 space-y-2">
-                <div className="h-4 bg-gray-200 rounded w-3/4"></div>
-                <div className="h-4 bg-gray-200 rounded w-1/2"></div>
-              </div>
-            </div>
-          ))}
-        </div>
-
-        {/* Load More and View All Services Buttons */}
-        {services.length > 0 && (
-          <div className="flex flex-wrap items-center justify-center gap-3 sm:mt-4 mt-2 mb-0">
-            {hasMoreServices && !loadingMoreServices && (
-              <button
-                onClick={handleLoadMoreServices}
-                className="px-4 py-2 sm:px-8 sm:py-3 bg-orange-600 text-white rounded-lg font-semibold hover:bg-orange-700 transition-colors shadow-md flex items-center space-x-2 text-xs sm:text-base animate-in fade-in zoom-in duration-300"
-              >
-                <span>Load More</span>
-                <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-                </svg>
-              </button>
-            )}
-
-            <Link
-              to="/services"
-              className="px-4 py-2 sm:px-8 sm:py-3 bg-blue-600 text-white rounded-lg font-semibold hover:bg-blue-700 transition-colors shadow-md flex items-center space-x-2 text-xs sm:text-base"
-            >
-              <span>View All</span>
-              <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 7l5 5m0 0l-5 5m5-5H6" />
-              </svg>
-            </Link>
+            ))}
           </div>
-        )}
-      </div>
+
+          {/* Load More and View All Services Buttons */}
+          {services.length > 0 && (
+            <div className="flex flex-wrap items-center justify-center gap-3 sm:mt-4 mt-2 mb-0">
+              {hasMoreServices && !loadingMoreServices && (
+                <button
+                  onClick={handleLoadMoreServices}
+                  className="px-4 py-2 sm:px-8 sm:py-3 bg-orange-600 text-white rounded-lg font-semibold hover:bg-orange-700 transition-colors shadow-md flex items-center space-x-2 text-xs sm:text-base animate-in fade-in zoom-in duration-300"
+                >
+                  <span>Load More</span>
+                  <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+                  </svg>
+                </button>
+              )}
+
+              <Link
+                to="/services"
+                className="px-4 py-2 sm:px-8 sm:py-3 bg-blue-600 text-white rounded-lg font-semibold hover:bg-blue-700 transition-colors shadow-md flex items-center space-x-2 text-xs sm:text-base"
+              >
+                <span>View All</span>
+                <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 7l5 5m0 0l-5 5m5-5H6" />
+                </svg>
+              </Link>
+            </div>
+          )}
+        </div>
       ))}
 
       {/* Spacer to push footer to bottom */}

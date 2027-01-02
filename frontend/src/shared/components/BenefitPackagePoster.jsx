@@ -106,7 +106,7 @@ export default function BenefitPackagePoster({ pkg, onClose, onExportJson }) {
             setPlans(fetched);
             return;
           }
-        } catch (_) {}
+        } catch (_) { }
 
         try {
           const allRes = await api.get('/subscriptions/plans?type=meal');
@@ -316,11 +316,16 @@ export default function BenefitPackagePoster({ pkg, onClose, onExportJson }) {
       .map(m => `  ✓ ${m.name}`)
       .join('\n');
 
+    const activeSiteHost = (typeof window !== 'undefined' && window.location.hostname && !window.location.hostname.includes('localhost'))
+      ? window.location.hostname.replace(/^www\./, '')
+      : 'comrades360.co.ke';
+    const activeSiteUrl = `https://${activeSiteHost}`;
+
     let text = '';
     if (isMealPackage) {
-      text = `🍲 COMRADES360 MEAL SUBSCRIPTIONS — ${pkg.name.toUpperCase()}!\n${pkg.description ? pkg.description + '\n' : ''}\n✨ Included Plan Perks & Benefits:\n${perksText}\n\n${displayMenuItems.length > 0 ? `🍽️ Delicious Campus Meals On Rotation:\n${mealsText}\n${displayMenuItems.length > 6 ? `  ...and ${displayMenuItems.length - 6} more student favorites!\n` : ''}\n` : ''}${displayPlans.length > 0 ? `📦 Available On These Subscribed Plans:\n${plansText}\n\n` : ''}✅ Guaranteed hot, fresh meals cooked daily\n✅ Doorstep delivery to your hostel/campus\n✅ Pause, reschedule or cancel anytime with wallet refund\n\n🌐 Subscribe today: https://www.comrades360.shop\n📞 WhatsApp / VIP Hotline: 0757588395\nTogether We Grow! 🎓`;
+      text = `🍲 COMRADES360 MEAL SUBSCRIPTIONS — ${pkg.name.toUpperCase()}!\n${pkg.description ? pkg.description + '\n' : ''}\n✨ Included Plan Perks & Benefits:\n${perksText}\n\n${displayMenuItems.length > 0 ? `🍽️ Delicious Campus Meals On Rotation:\n${mealsText}\n${displayMenuItems.length > 6 ? `  ...and ${displayMenuItems.length - 6} more student favorites!\n` : ''}\n` : ''}${displayPlans.length > 0 ? `📦 Available On These Subscribed Plans:\n${plansText}\n\n` : ''}✅ Guaranteed hot, fresh meals cooked daily\n✅ Doorstep delivery to your hostel/campus\n✅ Pause, reschedule or cancel anytime with wallet refund\n\n🌐 Subscribe today: ${activeSiteUrl}\n📞 WhatsApp / VIP Hotline: 0757588395\nTogether We Grow! 🎓`;
     } else {
-      text = `🔥 COMRADES360 — ${pkg.name.toUpperCase()} (${pkgType.toUpperCase()} PACKAGE)!\n${pkg.description ? pkg.description + '\n' : ''}\n✨ Included Benefits:\n${perksText}\n\n🌐 Visit Us Today: https://www.comrades360.shop\n📞 Helpline / WhatsApp: 0757588395\nTogether We Grow! 🎓`;
+      text = `🔥 COMRADES360 — ${pkg.name.toUpperCase()} (${pkgType.toUpperCase()} PACKAGE)!\n${pkg.description ? pkg.description + '\n' : ''}\n✨ Included Benefits:\n${perksText}\n\n🌐 Visit Us Today: ${activeSiteUrl}\n📞 Helpline / WhatsApp: 0757588395\nTogether We Grow! 🎓`;
     }
 
     navigator.clipboard.writeText(text);
@@ -558,488 +563,488 @@ export default function BenefitPackagePoster({ pkg, onClose, onExportJson }) {
                   </div>
                 </div>
 
-              {/* 3. THREE MEAL-SPECIFIC COLUMNS (100% MEAL PLAN FOCUSED) */}
-              {isMealPackage ? (
-                <div
-                  style={{
-                    display: 'grid',
-                    gridTemplateColumns: layoutMode === 'landscape' ? 'repeat(3, 1fr)' : '1fr',
-                    gap: '10px',
-                    padding: '2px 16px 8px 16px'
-                  }}
-                >
-                  {/* COLUMN 1: DISCOUNTS & WALLET CASHBACK */}
+                {/* 3. THREE MEAL-SPECIFIC COLUMNS (100% MEAL PLAN FOCUSED) */}
+                {isMealPackage ? (
                   <div
                     style={{
-                      backgroundColor: '#ffffff',
-                      borderRadius: '16px',
-                      border: '2px solid #ea580c',
-                      display: 'flex',
-                      flexDirection: 'column',
-                      overflow: 'hidden',
-                      boxShadow: '0 4px 12px rgba(234, 88, 12, 0.08)'
+                      display: 'grid',
+                      gridTemplateColumns: layoutMode === 'landscape' ? 'repeat(3, 1fr)' : '1fr',
+                      gap: '10px',
+                      padding: '2px 16px 8px 16px'
                     }}
                   >
-                    <div style={{ backgroundColor: '#ea580c', padding: '8px 10px', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                      <div style={{ width: '30px', height: '30px', borderRadius: '50%', border: '2px solid #ffffff', display: 'flex', alignItems: 'center', justifyContent: 'center', backgroundColor: '#c2410c', fontSize: '15px' }}>
-                        💰
+                    {/* COLUMN 1: DISCOUNTS & WALLET CASHBACK */}
+                    <div
+                      style={{
+                        backgroundColor: '#ffffff',
+                        borderRadius: '16px',
+                        border: '2px solid #ea580c',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        overflow: 'hidden',
+                        boxShadow: '0 4px 12px rgba(234, 88, 12, 0.08)'
+                      }}
+                    >
+                      <div style={{ backgroundColor: '#ea580c', padding: '8px 10px', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                        <div style={{ width: '30px', height: '30px', borderRadius: '50%', border: '2px solid #ffffff', display: 'flex', alignItems: 'center', justifyContent: 'center', backgroundColor: '#c2410c', fontSize: '15px' }}>
+                          💰
+                        </div>
+                        <div>
+                          <h2 style={{ fontSize: '14px', fontWeight: '900', color: '#ffffff', margin: 0, letterSpacing: '0.5px' }}>
+                            CASHBACK & SAVINGS
+                          </h2>
+                          <p style={{ fontSize: '9.5px', color: '#ffedd5', margin: 0, fontWeight: '600' }}>
+                            Save Money on Every Meal
+                          </p>
+                        </div>
                       </div>
-                      <div>
-                        <h2 style={{ fontSize: '14px', fontWeight: '900', color: '#ffffff', margin: 0, letterSpacing: '0.5px' }}>
-                          CASHBACK & SAVINGS
-                        </h2>
-                        <p style={{ fontSize: '9.5px', color: '#ffedd5', margin: 0, fontWeight: '600' }}>
-                          Save Money on Every Meal
+
+                      <div style={{ padding: '10px', flex: 1, display: 'flex', flexDirection: 'column' }}>
+                        <p style={{ fontSize: '10.5px', color: '#334155', margin: '0 0 8px 0', lineHeight: '1.35' }}>
+                          Smart subscriber discounts and automatic wallet refunds tailored for campus student budgets.
                         </p>
-                      </div>
-                    </div>
 
-                    <div style={{ padding: '10px', flex: 1, display: 'flex', flexDirection: 'column' }}>
-                      <p style={{ fontSize: '10.5px', color: '#334155', margin: '0 0 8px 0', lineHeight: '1.35' }}>
-                        Smart subscriber discounts and automatic wallet refunds tailored for campus student budgets.
-                      </p>
+                        <div style={{ backgroundColor: '#ea580c', color: '#ffffff', fontSize: '9.5px', fontWeight: '800', padding: '1px 7px', borderRadius: '999px', alignSelf: 'flex-start', marginBottom: '6px' }}>
+                          Package Perks:
+                        </div>
 
-                      <div style={{ backgroundColor: '#ea580c', color: '#ffffff', fontSize: '9.5px', fontWeight: '800', padding: '1px 7px', borderRadius: '999px', alignSelf: 'flex-start', marginBottom: '6px' }}>
-                        Package Perks:
-                      </div>
-
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: '5px', fontSize: '9.5px', color: '#1e293b', marginBottom: '8px' }}>
-                        {col1Benefits.length > 0 ? (
-                          col1Benefits.map((b, i) => (
-                            <div key={`col1-${i}`} style={{ display: 'flex', alignItems: 'flex-start', gap: '5px' }}>
-                              <span style={{ color: '#ea580c', fontWeight: 'bold' }}>✓</span>
-                              <div>
-                                <span style={{ fontWeight: '700' }}>{b.feature?.name || b.featureName || b.featureCode}: </span>
-                                <span style={{ color: '#c2410c', fontWeight: '800' }}>{formatBenefitValue(b)}</span>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '5px', fontSize: '9.5px', color: '#1e293b', marginBottom: '8px' }}>
+                          {col1Benefits.length > 0 ? (
+                            col1Benefits.map((b, i) => (
+                              <div key={`col1-${i}`} style={{ display: 'flex', alignItems: 'flex-start', gap: '5px' }}>
+                                <span style={{ color: '#ea580c', fontWeight: 'bold' }}>✓</span>
+                                <div>
+                                  <span style={{ fontWeight: '700' }}>{b.feature?.name || b.featureName || b.featureCode}: </span>
+                                  <span style={{ color: '#c2410c', fontWeight: '800' }}>{formatBenefitValue(b)}</span>
+                                </div>
                               </div>
+                            ))
+                          ) : (
+                            <>
+                              <div><span style={{ color: '#ea580c', fontWeight: 'bold' }}>✓</span> Automatic Instant Wallet Cashback</div>
+                              <div><span style={{ color: '#ea580c', fontWeight: 'bold' }}>✓</span> Flat Discount on Scheduled Orders</div>
+                            </>
+                          )}
+                          <div><span style={{ color: '#ea580c', fontWeight: 'bold' }}>✓</span> 100% Refund for unfulfilled meals</div>
+                          <div><span style={{ color: '#ea580c', fontWeight: 'bold' }}>✓</span> Zero hidden fees — predictable weekly budget</div>
+                        </div>
+
+                        <div style={{ marginTop: 'auto', padding: '5px 8px', backgroundColor: '#fff7ed', borderRadius: '7px', border: '1px solid #fed7aa', textAlign: 'center' }}>
+                          <span style={{ fontSize: '9.5px', fontWeight: '800', color: '#c2410c' }}>
+                            💡 Direct Wallet Credit on every scheduled meal
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* COLUMN 2: FRESH MENU & SCHEDULE (DYNAMIC FROM DATABASE) */}
+                    <div
+                      style={{
+                        backgroundColor: '#ffffff',
+                        borderRadius: '16px',
+                        border: '2px solid #16a34a',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        overflow: 'hidden',
+                        boxShadow: '0 4px 12px rgba(22, 163, 74, 0.08)'
+                      }}
+                    >
+                      <div style={{ backgroundColor: '#16a34a', padding: '8px 10px', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                        <div style={{ width: '30px', height: '30px', borderRadius: '50%', border: '2px solid #ffffff', display: 'flex', alignItems: 'center', justifyContent: 'center', backgroundColor: '#15803d', fontSize: '15px' }}>
+                          🍲
+                        </div>
+                        <div>
+                          <h2 style={{ fontSize: '14px', fontWeight: '900', color: '#ffffff', margin: 0, letterSpacing: '0.5px' }}>
+                            DAILY CAMPUS MEALS
+                          </h2>
+                          <p style={{ fontSize: '9.5px', color: '#dcfce7', margin: 0, fontWeight: '600' }}>
+                            Fresh, Generous & On Time
+                          </p>
+                        </div>
+                      </div>
+
+                      <div style={{ padding: '10px', flex: 1, display: 'flex', flexDirection: 'column' }}>
+                        <p style={{ fontSize: '10.5px', color: '#334155', margin: '0 0 8px 0', lineHeight: '1.35' }}>
+                          Freshly prepared meals delivered across your scheduled breakfast, lunch, or dinner timetable.
+                        </p>
+
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px' }}>
+                          <div style={{ backgroundColor: '#16a34a', color: '#ffffff', fontSize: '9.5px', fontWeight: '800', padding: '1px 7px', borderRadius: '999px', alignSelf: 'flex-start' }}>
+                            Campus Menu ({displayMenuItems.length}):
+                          </div>
+                          {loadingMenu && (
+                            <span style={{ fontSize: '8.5px', color: '#16a34a', fontWeight: 'bold' }}>Loading...</span>
+                          )}
+                        </div>
+
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '3px 6px', fontSize: '9.5px', color: '#1e293b', marginBottom: '6px' }}>
+                          {displayMenuItems.slice(0, 6).map((item, idx) => (
+                            <div key={item.id || idx} style={{ display: 'flex', alignItems: 'center', gap: '4px', minWidth: 0 }}>
+                              <span style={{ color: '#16a34a', fontWeight: 'bold', flexShrink: 0 }}>✓</span>
+                              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: '600' }} title={item.name}>
+                                {item.name}
+                              </span>
                             </div>
-                          ))
-                        ) : (
-                          <>
-                            <div><span style={{ color: '#ea580c', fontWeight: 'bold' }}>✓</span> Automatic Instant Wallet Cashback</div>
-                            <div><span style={{ color: '#ea580c', fontWeight: 'bold' }}>✓</span> Flat Discount on Scheduled Orders</div>
-                          </>
-                        )}
-                        <div><span style={{ color: '#ea580c', fontWeight: 'bold' }}>✓</span> 100% Refund for unfulfilled meals</div>
-                        <div><span style={{ color: '#ea580c', fontWeight: 'bold' }}>✓</span> Zero hidden fees — predictable weekly budget</div>
-                      </div>
-
-                      <div style={{ marginTop: 'auto', padding: '5px 8px', backgroundColor: '#fff7ed', borderRadius: '7px', border: '1px solid #fed7aa', textAlign: 'center' }}>
-                        <span style={{ fontSize: '9.5px', fontWeight: '800', color: '#c2410c' }}>
-                          💡 Direct Wallet Credit on every scheduled meal
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* COLUMN 2: FRESH MENU & SCHEDULE (DYNAMIC FROM DATABASE) */}
-                  <div
-                    style={{
-                      backgroundColor: '#ffffff',
-                      borderRadius: '16px',
-                      border: '2px solid #16a34a',
-                      display: 'flex',
-                      flexDirection: 'column',
-                      overflow: 'hidden',
-                      boxShadow: '0 4px 12px rgba(22, 163, 74, 0.08)'
-                    }}
-                  >
-                    <div style={{ backgroundColor: '#16a34a', padding: '8px 10px', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                      <div style={{ width: '30px', height: '30px', borderRadius: '50%', border: '2px solid #ffffff', display: 'flex', alignItems: 'center', justifyContent: 'center', backgroundColor: '#15803d', fontSize: '15px' }}>
-                        🍲
-                      </div>
-                      <div>
-                        <h2 style={{ fontSize: '14px', fontWeight: '900', color: '#ffffff', margin: 0, letterSpacing: '0.5px' }}>
-                          DAILY CAMPUS MEALS
-                        </h2>
-                        <p style={{ fontSize: '9.5px', color: '#dcfce7', margin: 0, fontWeight: '600' }}>
-                          Fresh, Generous & On Time
-                        </p>
-                      </div>
-                    </div>
-
-                    <div style={{ padding: '10px', flex: 1, display: 'flex', flexDirection: 'column' }}>
-                      <p style={{ fontSize: '10.5px', color: '#334155', margin: '0 0 8px 0', lineHeight: '1.35' }}>
-                        Freshly prepared meals delivered across your scheduled breakfast, lunch, or dinner timetable.
-                      </p>
-
-                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px' }}>
-                        <div style={{ backgroundColor: '#16a34a', color: '#ffffff', fontSize: '9.5px', fontWeight: '800', padding: '1px 7px', borderRadius: '999px', alignSelf: 'flex-start' }}>
-                          Campus Menu ({displayMenuItems.length}):
+                          ))}
                         </div>
-                        {loadingMenu && (
-                          <span style={{ fontSize: '8.5px', color: '#16a34a', fontWeight: 'bold' }}>Loading...</span>
-                        )}
-                      </div>
 
-                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '3px 6px', fontSize: '9.5px', color: '#1e293b', marginBottom: '6px' }}>
-                        {displayMenuItems.slice(0, 6).map((item, idx) => (
-                          <div key={item.id || idx} style={{ display: 'flex', alignItems: 'center', gap: '4px', minWidth: 0 }}>
-                            <span style={{ color: '#16a34a', fontWeight: 'bold', flexShrink: 0 }}>✓</span>
-                            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: '600' }} title={item.name}>
-                              {item.name}
-                            </span>
+                        {displayMenuItems.length > 6 && (
+                          <div style={{ fontSize: '8.5px', fontWeight: '700', color: '#15803d', marginBottom: '6px', textAlign: 'center', backgroundColor: '#f0fdf4', padding: '1.5px 5px', borderRadius: '4px' }}>
+                            + {displayMenuItems.length - 6} more dishes on your daily rotation
                           </div>
-                        ))}
-                      </div>
+                        )}
 
-                      {displayMenuItems.length > 6 && (
-                        <div style={{ fontSize: '8.5px', fontWeight: '700', color: '#15803d', marginBottom: '6px', textAlign: 'center', backgroundColor: '#f0fdf4', padding: '1.5px 5px', borderRadius: '4px' }}>
-                          + {displayMenuItems.length - 6} more dishes on your daily rotation
-                        </div>
-                      )}
-
-                      {/* Food Photo Showcase */}
-                      <div style={{ marginTop: 'auto', borderRadius: '9px', overflow: 'hidden', border: '1px solid #e2e8f0', position: 'relative' }}>
-                        <img
-                          src={featuredFood.image || FOOD_IMAGE}
-                          alt={featuredFood.name || "Delicious Campus Meal"}
-                          style={{ width: '100%', height: '92px', objectFit: 'cover', display: 'block' }}
-                          crossOrigin="anonymous"
-                          onError={(e) => {
-                            e.currentTarget.src = FOOD_IMAGE;
-                          }}
-                        />
-                        {featuredFood.name && (
-                          <div
-                            style={{
-                              position: 'absolute',
-                              bottom: 0,
-                              left: 0,
-                              right: 0,
-                              backgroundColor: 'rgba(15, 23, 42, 0.78)',
-                              color: '#ffffff',
-                              padding: '2.5px 7px',
-                              fontSize: '8.5px',
-                              fontWeight: '700',
-                              display: 'flex',
-                              alignItems: 'center',
-                              justifyContent: 'space-between'
+                        {/* Food Photo Showcase */}
+                        <div style={{ marginTop: 'auto', borderRadius: '9px', overflow: 'hidden', border: '1px solid #e2e8f0', position: 'relative' }}>
+                          <img
+                            src={featuredFood.image || FOOD_IMAGE}
+                            alt={featuredFood.name || "Delicious Campus Meal"}
+                            style={{ width: '100%', height: '92px', objectFit: 'cover', display: 'block' }}
+                            crossOrigin="anonymous"
+                            onError={(e) => {
+                              e.currentTarget.src = FOOD_IMAGE;
                             }}
-                          >
-                            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                              🍽️ {featuredFood.name}
-                            </span>
-                            <span style={{ color: '#facc15', fontSize: '7.5px', flexShrink: 0, fontWeight: '800' }}>Fresh Campus Prep</span>
-                          </div>
-                        )}
+                          />
+                          {featuredFood.name && (
+                            <div
+                              style={{
+                                position: 'absolute',
+                                bottom: 0,
+                                left: 0,
+                                right: 0,
+                                backgroundColor: 'rgba(15, 23, 42, 0.78)',
+                                color: '#ffffff',
+                                padding: '2.5px 7px',
+                                fontSize: '8.5px',
+                                fontWeight: '700',
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'space-between'
+                              }}
+                            >
+                              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                🍽️ {featuredFood.name}
+                              </span>
+                              <span style={{ color: '#facc15', fontSize: '7.5px', flexShrink: 0, fontWeight: '800' }}>Fresh Campus Prep</span>
+                            </div>
+                          )}
+                        </div>
                       </div>
                     </div>
-                  </div>
 
-                  {/* COLUMN 3: PRIORITY DELIVERY & VIP CARE */}
-                  <div
-                    style={{
-                      backgroundColor: '#ffffff',
-                      borderRadius: '16px',
-                      border: '2px solid #0284c7',
-                      display: 'flex',
-                      flexDirection: 'column',
-                      overflow: 'hidden',
-                      boxShadow: '0 4px 12px rgba(2, 132, 199, 0.08)'
-                    }}
-                  >
-                    <div style={{ backgroundColor: '#0284c7', padding: '8px 10px', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                      <div style={{ width: '30px', height: '30px', borderRadius: '50%', border: '2px solid #ffffff', display: 'flex', alignItems: 'center', justifyContent: 'center', backgroundColor: '#0369a1', fontSize: '15px' }}>
-                        🚚
+                    {/* COLUMN 3: PRIORITY DELIVERY & VIP CARE */}
+                    <div
+                      style={{
+                        backgroundColor: '#ffffff',
+                        borderRadius: '16px',
+                        border: '2px solid #0284c7',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        overflow: 'hidden',
+                        boxShadow: '0 4px 12px rgba(2, 132, 199, 0.08)'
+                      }}
+                    >
+                      <div style={{ backgroundColor: '#0284c7', padding: '8px 10px', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                        <div style={{ width: '30px', height: '30px', borderRadius: '50%', border: '2px solid #ffffff', display: 'flex', alignItems: 'center', justifyContent: 'center', backgroundColor: '#0369a1', fontSize: '15px' }}>
+                          🚚
+                        </div>
+                        <div>
+                          <h2 style={{ fontSize: '14px', fontWeight: '900', color: '#ffffff', margin: 0, letterSpacing: '0.5px' }}>
+                            DOORSTEP DELIVERY & VIP
+                          </h2>
+                          <p style={{ fontSize: '9.5px', color: '#e0f2fe', margin: 0, fontWeight: '600' }}>
+                            To Your Dorm & 1h Hotline
+                          </p>
+                        </div>
                       </div>
-                      <div>
-                        <h2 style={{ fontSize: '14px', fontWeight: '900', color: '#ffffff', margin: 0, letterSpacing: '0.5px' }}>
-                          DOORSTEP DELIVERY & VIP
-                        </h2>
-                        <p style={{ fontSize: '9.5px', color: '#e0f2fe', margin: 0, fontWeight: '600' }}>
-                          To Your Dorm & 1h Hotline
+
+                      <div style={{ padding: '10px', flex: 1, display: 'flex', flexDirection: 'column' }}>
+                        <p style={{ fontSize: '10.5px', color: '#334155', margin: '0 0 8px 0', lineHeight: '1.35' }}>
+                          Priority rider dispatch directly to your hostel with dedicated WhatsApp & call support.
                         </p>
-                      </div>
-                    </div>
 
-                    <div style={{ padding: '10px', flex: 1, display: 'flex', flexDirection: 'column' }}>
-                      <p style={{ fontSize: '10.5px', color: '#334155', margin: '0 0 8px 0', lineHeight: '1.35' }}>
-                        Priority rider dispatch directly to your hostel with dedicated WhatsApp & call support.
-                      </p>
+                        <div style={{ backgroundColor: '#0284c7', color: '#ffffff', fontSize: '9.5px', fontWeight: '800', padding: '1px 7px', borderRadius: '999px', alignSelf: 'flex-start', marginBottom: '6px' }}>
+                          Subscriber Privileges:
+                        </div>
 
-                      <div style={{ backgroundColor: '#0284c7', color: '#ffffff', fontSize: '9.5px', fontWeight: '800', padding: '1px 7px', borderRadius: '999px', alignSelf: 'flex-start', marginBottom: '6px' }}>
-                        Subscriber Privileges:
-                      </div>
-
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: '5px', fontSize: '9.5px', color: '#1e293b', marginBottom: '8px' }}>
-                        {col3Benefits.length > 0 ? (
-                          col3Benefits.map((b, i) => (
-                            <div key={`col3-${i}`} style={{ display: 'flex', alignItems: 'flex-start', gap: '5px' }}>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '5px', fontSize: '9.5px', color: '#1e293b', marginBottom: '8px' }}>
+                          {col3Benefits.length > 0 ? (
+                            col3Benefits.map((b, i) => (
+                              <div key={`col3-${i}`} style={{ display: 'flex', alignItems: 'flex-start', gap: '5px' }}>
+                                <span style={{ color: '#0284c7', fontWeight: 'bold' }}>✓</span>
+                                <div>
+                                  <span style={{ fontWeight: '700' }}>{b.feature?.name || b.featureName || b.featureCode}: </span>
+                                  <span style={{ color: '#0369a1', fontWeight: '800' }}>{formatBenefitValue(b)}</span>
+                                </div>
+                              </div>
+                            ))
+                          ) : (
+                            <>
+                              <div><span style={{ color: '#0284c7', fontWeight: 'bold' }}>✓</span> Priority Support (Dedicated VIP hotline)</div>
+                              <div><span style={{ color: '#0284c7', fontWeight: 'bold' }}>✓</span> Reduced Delivery Fee on orders</div>
+                            </>
+                          )}
+                          {/* Any remaining unassigned benefits displayed dynamically */}
+                          {remainingBenefits.map((b, i) => (
+                            <div key={`rem-${i}`} style={{ display: 'flex', alignItems: 'flex-start', gap: '5px' }}>
                               <span style={{ color: '#0284c7', fontWeight: 'bold' }}>✓</span>
                               <div>
                                 <span style={{ fontWeight: '700' }}>{b.feature?.name || b.featureName || b.featureCode}: </span>
                                 <span style={{ color: '#0369a1', fontWeight: '800' }}>{formatBenefitValue(b)}</span>
                               </div>
                             </div>
-                          ))
-                        ) : (
-                          <>
-                            <div><span style={{ color: '#0284c7', fontWeight: 'bold' }}>✓</span> Priority Support (Dedicated VIP hotline)</div>
-                            <div><span style={{ color: '#0284c7', fontWeight: 'bold' }}>✓</span> Reduced Delivery Fee on orders</div>
-                          </>
-                        )}
-                        {/* Any remaining unassigned benefits displayed dynamically */}
-                        {remainingBenefits.map((b, i) => (
-                          <div key={`rem-${i}`} style={{ display: 'flex', alignItems: 'flex-start', gap: '5px' }}>
-                            <span style={{ color: '#0284c7', fontWeight: 'bold' }}>✓</span>
-                            <div>
-                              <span style={{ fontWeight: '700' }}>{b.feature?.name || b.featureName || b.featureCode}: </span>
-                              <span style={{ color: '#0369a1', fontWeight: '800' }}>{formatBenefitValue(b)}</span>
-                            </div>
+                          ))}
+                          <div><span style={{ color: '#0284c7', fontWeight: 'bold' }}>✓</span> Fast doorstep delivery to your hostel room</div>
+                          <div><span style={{ color: '#0284c7', fontWeight: 'bold' }}>✓</span> Flexible pause or meal skip via one click</div>
+                          <div><span style={{ color: '#0284c7', fontWeight: 'bold' }}>✓</span> Real-time SMS & WhatsApp delivery tracking</div>
+                        </div>
+
+                        <div style={{ marginTop: 'auto', padding: '5px 8px', backgroundColor: '#f0f9ff', borderRadius: '7px', border: '1px solid #bae6fd', textAlign: 'center' }}>
+                          <span style={{ fontSize: '9.5px', fontWeight: '800', color: '#0369a1' }}>
+                            📞 Dedicated VIP Hotline: 0757588395
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                  </div>
+                ) : (
+                  /* NON-MEAL (SELLER / SERVICE) TAILORED COLUMNS */
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: layoutMode === 'landscape' ? 'repeat(3, 1fr)' : '1fr',
+                      gap: '14px',
+                      padding: '4px 18px 12px 18px'
+                    }}
+                  >
+                    <div style={{ backgroundColor: '#ffffff', borderRadius: '16px', border: '2px solid #16a34a', padding: '14px', display: 'flex', flexDirection: 'column' }}>
+                      <h3 style={{ fontSize: '15px', fontWeight: '800', color: '#16a34a', margin: '0 0 6px 0' }}>
+                        {isSellerPackage ? 'STOREFRONT PERKS' : 'SERVICE PRIVILEGES'}
+                      </h3>
+                      <p style={{ fontSize: '11px', color: '#475569', margin: '0 0 10px 0' }}>
+                        Maximize your reach and student engagement with premier platform placement.
+                      </p>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '10px', color: '#1e293b', marginTop: 'auto' }}>
+                        {benefits.slice(0, 3).map((b, i) => (
+                          <div key={i} style={{ display: 'flex', gap: '6px' }}>
+                            <span style={{ color: '#16a34a', fontWeight: 'bold' }}>✓</span>
+                            <span>{b.feature?.name || b.featureName || b.featureCode} ({formatBenefitValue(b)})</span>
                           </div>
                         ))}
-                        <div><span style={{ color: '#0284c7', fontWeight: 'bold' }}>✓</span> Fast doorstep delivery to your hostel room</div>
-                        <div><span style={{ color: '#0284c7', fontWeight: 'bold' }}>✓</span> Flexible pause or meal skip via one click</div>
-                        <div><span style={{ color: '#0284c7', fontWeight: 'bold' }}>✓</span> Real-time SMS & WhatsApp delivery tracking</div>
                       </div>
+                    </div>
 
-                      <div style={{ marginTop: 'auto', padding: '5px 8px', backgroundColor: '#f0f9ff', borderRadius: '7px', border: '1px solid #bae6fd', textAlign: 'center' }}>
-                        <span style={{ fontSize: '9.5px', fontWeight: '800', color: '#0369a1' }}>
-                          📞 Dedicated VIP Hotline: 0757588395
-                        </span>
+                    <div style={{ backgroundColor: '#ffffff', borderRadius: '16px', border: '2px solid #ea580c', padding: '14px', display: 'flex', flexDirection: 'column' }}>
+                      <h3 style={{ fontSize: '15px', fontWeight: '800', color: '#ea580c', margin: '0 0 6px 0' }}>
+                        {isSellerPackage ? 'REDUCED COMMISSIONS' : 'EARNINGS & ESCROW'}
+                      </h3>
+                      <p style={{ fontSize: '11px', color: '#475569', margin: '0 0 10px 0' }}>
+                        Keep more profits with lower fees and automated M-Pesa payouts.
+                      </p>
+                      <div style={{ marginTop: 'auto', borderRadius: '8px', overflow: 'hidden', border: '1px solid #e2e8f0' }}>
+                        <img src={isSellerPackage ? PRODUCTS_IMAGE : SERVICES_IMAGE} alt="Showcase" style={{ width: '100%', height: '110px', objectFit: 'cover', display: 'block' }} />
+                      </div>
+                    </div>
+
+                    <div style={{ backgroundColor: '#ffffff', borderRadius: '16px', border: '2px solid #0284c7', padding: '14px', display: 'flex', flexDirection: 'column' }}>
+                      <h3 style={{ fontSize: '15px', fontWeight: '800', color: '#0284c7', margin: '0 0 6px 0' }}>
+                        PRIORITY ACCOUNT CARE
+                      </h3>
+                      <p style={{ fontSize: '11px', color: '#475569', margin: '0 0 10px 0' }}>
+                        Dedicated support channel with guaranteed SLA response times.
+                      </p>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '10px', color: '#1e293b', marginTop: 'auto' }}>
+                        <div><span style={{ color: '#0284c7', fontWeight: 'bold' }}>✓</span> Direct WhatsApp Support hotline</div>
+                        <div><span style={{ color: '#0284c7', fontWeight: 'bold' }}>✓</span> Fast dispute resolution</div>
                       </div>
                     </div>
                   </div>
+                )}
 
-                </div>
-              ) : (
-                /* NON-MEAL (SELLER / SERVICE) TAILORED COLUMNS */
-                <div
-                  style={{
-                    display: 'grid',
-                    gridTemplateColumns: layoutMode === 'landscape' ? 'repeat(3, 1fr)' : '1fr',
-                    gap: '14px',
-                    padding: '4px 18px 12px 18px'
-                  }}
-                >
-                  <div style={{ backgroundColor: '#ffffff', borderRadius: '16px', border: '2px solid #16a34a', padding: '14px', display: 'flex', flexDirection: 'column' }}>
-                    <h3 style={{ fontSize: '15px', fontWeight: '800', color: '#16a34a', margin: '0 0 6px 0' }}>
-                      {isSellerPackage ? 'STOREFRONT PERKS' : 'SERVICE PRIVILEGES'}
-                    </h3>
-                    <p style={{ fontSize: '11px', color: '#475569', margin: '0 0 10px 0' }}>
-                      Maximize your reach and student engagement with premier platform placement.
-                    </p>
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '10px', color: '#1e293b', marginTop: 'auto' }}>
-                      {benefits.slice(0, 3).map((b, i) => (
-                        <div key={i} style={{ display: 'flex', gap: '6px' }}>
-                          <span style={{ color: '#16a34a', fontWeight: 'bold' }}>✓</span>
-                          <span>{b.feature?.name || b.featureName || b.featureCode} ({formatBenefitValue(b)})</span>
+                {/* 4. REAL AVAILABLE PLANS STRIP (LIVE DATA FROM DATABASE) */}
+                {displayPlans.length > 0 && (
+                  <div
+                    style={{
+                      margin: '0 16px 8px 16px',
+                      padding: '6px 12px',
+                      backgroundColor: '#f8fafc',
+                      borderRadius: '10px',
+                      border: '1.5px solid #e2e8f0'
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px', flexWrap: 'wrap', gap: '4px' }}>
+                      <span style={{ fontSize: '10px', fontWeight: '800', color: '#0f172a', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
+                        🍽️ AVAILABLE ON THESE SUBSCRIBED MEAL PLANS ({displayPlans.length}):
+                      </span>
+                      <span style={{ fontSize: '9px', color: '#64748b', fontWeight: '600' }}>
+                        Select any plan on Comrades360 to activate these perks
+                      </span>
+                    </div>
+
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                      {displayPlans.map((p, idx) => (
+                        <div
+                          key={idx}
+                          style={{
+                            backgroundColor: '#ffffff',
+                            border: '1.5px solid #cbd5e1',
+                            borderRadius: '6px',
+                            padding: '3px 8px',
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '6px',
+                            boxShadow: '0 1px 2px rgba(0,0,0,0.04)'
+                          }}
+                        >
+                          <span style={{ fontSize: '12px' }}>🍲</span>
+                          <div>
+                            <p style={{ fontSize: '10px', fontWeight: '800', color: '#0f172a', margin: 0 }}>
+                              {p.name}
+                            </p>
+                            <p style={{ fontSize: '9px', fontWeight: '700', color: '#ea580c', margin: 0 }}>
+                              {p.price ? `KES ${Math.round(p.price)}` : 'Custom Price'} {!p.billingCycle || p.billingCycle === 'one_time' ? '• One-Time' : `• ${p.billingCycle}`}
+                            </p>
+                          </div>
                         </div>
                       ))}
                     </div>
                   </div>
+                )}
 
-                  <div style={{ backgroundColor: '#ffffff', borderRadius: '16px', border: '2px solid #ea580c', padding: '14px', display: 'flex', flexDirection: 'column' }}>
-                    <h3 style={{ fontSize: '15px', fontWeight: '800', color: '#ea580c', margin: '0 0 6px 0' }}>
-                      {isSellerPackage ? 'REDUCED COMMISSIONS' : 'EARNINGS & ESCROW'}
-                    </h3>
-                    <p style={{ fontSize: '11px', color: '#475569', margin: '0 0 10px 0' }}>
-                      Keep more profits with lower fees and automated M-Pesa payouts.
-                    </p>
-                    <div style={{ marginTop: 'auto', borderRadius: '8px', overflow: 'hidden', border: '1px solid #e2e8f0' }}>
-                      <img src={isSellerPackage ? PRODUCTS_IMAGE : SERVICES_IMAGE} alt="Showcase" style={{ width: '100%', height: '110px', objectFit: 'cover', display: 'block' }} />
-                    </div>
-                  </div>
-
-                  <div style={{ backgroundColor: '#ffffff', borderRadius: '16px', border: '2px solid #0284c7', padding: '14px', display: 'flex', flexDirection: 'column' }}>
-                    <h3 style={{ fontSize: '15px', fontWeight: '800', color: '#0284c7', margin: '0 0 6px 0' }}>
-                      PRIORITY ACCOUNT CARE
-                    </h3>
-                    <p style={{ fontSize: '11px', color: '#475569', margin: '0 0 10px 0' }}>
-                      Dedicated support channel with guaranteed SLA response times.
-                    </p>
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '10px', color: '#1e293b', marginTop: 'auto' }}>
-                      <div><span style={{ color: '#0284c7', fontWeight: 'bold' }}>✓</span> Direct WhatsApp Support hotline</div>
-                      <div><span style={{ color: '#0284c7', fontWeight: 'bold' }}>✓</span> Fast dispute resolution</div>
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {/* 4. REAL AVAILABLE PLANS STRIP (LIVE DATA FROM DATABASE) */}
-              {displayPlans.length > 0 && (
+                {/* 5. DARK NAVY BRAND TRUST FOOTER */}
                 <div
                   style={{
-                    margin: '0 16px 8px 16px',
-                    padding: '6px 12px',
-                    backgroundColor: '#f8fafc',
-                    borderRadius: '10px',
-                    border: '1.5px solid #e2e8f0'
-                  }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px', flexWrap: 'wrap', gap: '4px' }}>
-                    <span style={{ fontSize: '10px', fontWeight: '800', color: '#0f172a', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
-                      🍽️ AVAILABLE ON THESE SUBSCRIBED MEAL PLANS ({displayPlans.length}):
-                    </span>
-                    <span style={{ fontSize: '9px', color: '#64748b', fontWeight: '600' }}>
-                      Select any plan on Comrades360 to activate these perks
-                    </span>
-                  </div>
-
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
-                    {displayPlans.map((p, idx) => (
-                      <div
-                        key={idx}
-                        style={{
-                          backgroundColor: '#ffffff',
-                          border: '1.5px solid #cbd5e1',
-                          borderRadius: '6px',
-                          padding: '3px 8px',
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: '6px',
-                          boxShadow: '0 1px 2px rgba(0,0,0,0.04)'
-                        }}
-                      >
-                        <span style={{ fontSize: '12px' }}>🍲</span>
-                        <div>
-                          <p style={{ fontSize: '10px', fontWeight: '800', color: '#0f172a', margin: 0 }}>
-                            {p.name}
-                          </p>
-                          <p style={{ fontSize: '9px', fontWeight: '700', color: '#ea580c', margin: 0 }}>
-                            {p.price ? `KES ${Math.round(p.price)}` : 'Custom Price'} {!p.billingCycle || p.billingCycle === 'one_time' ? '• One-Time' : `• ${p.billingCycle}`}
-                          </p>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {/* 5. DARK NAVY BRAND TRUST FOOTER */}
-              <div
-                style={{
-                  backgroundColor: '#0a192f',
-                  color: '#ffffff',
-                  padding: '10px 16px',
-                  display: 'flex',
-                  flexDirection: layoutMode === 'portrait' ? 'column' : 'row',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: '8px'
-                }}
-              >
-                <div
-                  style={{
-                    display: 'grid',
-                    gridTemplateColumns: layoutMode === 'portrait' ? 'repeat(2, 1fr)' : 'repeat(4, auto)',
-                    gap: '12px 16px',
-                    width: layoutMode === 'portrait' ? '100%' : 'auto'
-                  }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                    <span style={{ fontSize: '18px' }}>🎓</span>
-                    <div>
-                      <p style={{ fontSize: '11px', fontWeight: '800', margin: 0, color: '#ffffff' }}>Students for Students</p>
-                      <p style={{ fontSize: '9px', color: '#94a3b8', margin: 0 }}>Built for your campus budget.</p>
-                    </div>
-                  </div>
-
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                    <span style={{ fontSize: '18px' }}>🛡️</span>
-                    <div>
-                      <p style={{ fontSize: '11px', fontWeight: '800', margin: 0, color: '#ffffff' }}>Safe & Secure</p>
-                      <p style={{ fontSize: '9px', color: '#94a3b8', margin: 0 }}>100% Refundable balance.</p>
-                    </div>
-                  </div>
-
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                    <span style={{ fontSize: '18px' }}>🚚</span>
-                    <div>
-                      <p style={{ fontSize: '11px', fontWeight: '800', margin: 0, color: '#ffffff' }}>Doorstep Delivery</p>
-                      <p style={{ fontSize: '9px', color: '#94a3b8', margin: 0 }}>Right to your hostel or room.</p>
-                    </div>
-                  </div>
-
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                    <span style={{ fontSize: '18px' }}>⭐</span>
-                    <div>
-                      <p style={{ fontSize: '11px', fontWeight: '800', margin: 0, color: '#ffffff' }}>Verified Kitchens</p>
-                      <p style={{ fontSize: '9px', color: '#94a3b8', margin: 0 }}>Quality & hygiene guaranteed.</p>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Action Button & URL Pill */}
-                <div
-                  style={{
+                    backgroundColor: '#0a192f',
+                    color: '#ffffff',
+                    padding: '10px 16px',
                     display: 'flex',
+                    flexDirection: layoutMode === 'portrait' ? 'column' : 'row',
                     alignItems: 'center',
-                    gap: '10px',
-                    width: layoutMode === 'portrait' ? '100%' : 'auto',
-                    justifyContent: layoutMode === 'portrait' ? 'center' : 'flex-end',
-                    flexWrap: 'wrap'
+                    justifyContent: 'space-between',
+                    gap: '8px'
                   }}
                 >
-                  <div style={{ textAlign: 'center' }}>
-                    <div
-                      style={{
-                        backgroundColor: '#facc15',
-                        color: '#0f172a',
-                        fontSize: '12px',
-                        fontWeight: '900',
-                        padding: '4px 14px',
-                        borderRadius: '8px',
-                        boxShadow: '0 2px 8px rgba(250, 204, 21, 0.4)',
-                        marginBottom: '3px'
-                      }}
-                    >
-                      Subscribe Today!
-                    </div>
-                    <span
-                      style={{
-                        fontFamily: "'Caveat', cursive",
-                        fontSize: '11px',
-                        color: '#94a3b8'
-                      }}
-                    >
-                      Together We Grow ✨
-                    </span>
-                  </div>
-
                   <div
                     style={{
-                      backgroundColor: '#0f172a',
-                      border: '1.5px solid #ffffff',
-                      borderRadius: '999px',
-                      padding: '6px 14px',
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: '6px',
-                      color: '#ffffff',
-                      fontWeight: '800',
-                      fontSize: '12px'
+                      display: 'grid',
+                      gridTemplateColumns: layoutMode === 'portrait' ? 'repeat(2, 1fr)' : 'repeat(4, auto)',
+                      gap: '12px 16px',
+                      width: layoutMode === 'portrait' ? '100%' : 'auto'
                     }}
                   >
-                    <span>🌐</span>
-                    <span>www.comrades360.shop</span>
-                    <span style={{ fontSize: '10px' }}>👆</span>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                      <span style={{ fontSize: '18px' }}>🎓</span>
+                      <div>
+                        <p style={{ fontSize: '11px', fontWeight: '800', margin: 0, color: '#ffffff' }}>Students for Students</p>
+                        <p style={{ fontSize: '9px', color: '#94a3b8', margin: 0 }}>Built for your campus budget.</p>
+                      </div>
+                    </div>
+
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                      <span style={{ fontSize: '18px' }}>🛡️</span>
+                      <div>
+                        <p style={{ fontSize: '11px', fontWeight: '800', margin: 0, color: '#ffffff' }}>Safe & Secure</p>
+                        <p style={{ fontSize: '9px', color: '#94a3b8', margin: 0 }}>100% Refundable balance.</p>
+                      </div>
+                    </div>
+
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                      <span style={{ fontSize: '18px' }}>🚚</span>
+                      <div>
+                        <p style={{ fontSize: '11px', fontWeight: '800', margin: 0, color: '#ffffff' }}>Doorstep Delivery</p>
+                        <p style={{ fontSize: '9px', color: '#94a3b8', margin: 0 }}>Right to your hostel or room.</p>
+                      </div>
+                    </div>
+
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                      <span style={{ fontSize: '18px' }}>⭐</span>
+                      <div>
+                        <p style={{ fontSize: '11px', fontWeight: '800', margin: 0, color: '#ffffff' }}>Verified Kitchens</p>
+                        <p style={{ fontSize: '9px', color: '#94a3b8', margin: 0 }}>Quality & hygiene guaranteed.</p>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Action Button & URL Pill */}
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '10px',
+                      width: layoutMode === 'portrait' ? '100%' : 'auto',
+                      justifyContent: layoutMode === 'portrait' ? 'center' : 'flex-end',
+                      flexWrap: 'wrap'
+                    }}
+                  >
+                    <div style={{ textAlign: 'center' }}>
+                      <div
+                        style={{
+                          backgroundColor: '#facc15',
+                          color: '#0f172a',
+                          fontSize: '12px',
+                          fontWeight: '900',
+                          padding: '4px 14px',
+                          borderRadius: '8px',
+                          boxShadow: '0 2px 8px rgba(250, 204, 21, 0.4)',
+                          marginBottom: '3px'
+                        }}
+                      >
+                        Subscribe Today!
+                      </div>
+                      <span
+                        style={{
+                          fontFamily: "'Caveat', cursive",
+                          fontSize: '11px',
+                          color: '#94a3b8'
+                        }}
+                      >
+                        Together We Grow ✨
+                      </span>
+                    </div>
+
+                    <div
+                      style={{
+                        backgroundColor: '#0f172a',
+                        border: '1.5px solid #ffffff',
+                        borderRadius: '999px',
+                        padding: '6px 14px',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '6px',
+                        color: '#ffffff',
+                        fontWeight: '800',
+                        fontSize: '12px'
+                      }}
+                    >
+                      <span>🌐</span>
+                      <span>www.{(typeof window !== 'undefined' && window.location.hostname && !window.location.hostname.includes('localhost')) ? window.location.hostname.replace(/^www\./, '') : 'comrades360.co.ke'}</span>
+                      <span style={{ fontSize: '10px' }}>👆</span>
+                    </div>
                   </div>
                 </div>
-              </div>
 
-              {/* 6. SIGNATURE BOTTOM GRADIENT STRIP */}
-              <div
-                style={{
-                  height: '24px',
-                  background: 'linear-gradient(90deg, #16a34a 0%, #facc15 50%, #ea580c 100%)',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  color: '#ffffff',
-                  fontSize: '9px',
-                  fontWeight: '900',
-                  letterSpacing: '1px',
-                  textTransform: 'uppercase'
-                }}
-              >
-                {isMealPackage
-                  ? 'MEAL SUBSCRIPTIONS • FRESH CAMPUS FOOD | COMRADES360 — POWERING STUDENT SUCCESS'
-                  : 'COMRADES360 — POWERING STUDENT SUCCESS'}
-              </div>
+                {/* 6. SIGNATURE BOTTOM GRADIENT STRIP */}
+                <div
+                  style={{
+                    height: '24px',
+                    background: 'linear-gradient(90deg, #16a34a 0%, #facc15 50%, #ea580c 100%)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    color: '#ffffff',
+                    fontSize: '9px',
+                    fontWeight: '900',
+                    letterSpacing: '1px',
+                    textTransform: 'uppercase'
+                  }}
+                >
+                  {isMealPackage
+                    ? 'MEAL SUBSCRIPTIONS • FRESH CAMPUS FOOD | COMRADES360 — POWERING STUDENT SUCCESS'
+                    : 'COMRADES360 — POWERING STUDENT SUCCESS'}
+                </div>
 
-            </div>
+              </div>
             </div>
           </div>
         </div>
@@ -1073,8 +1078,8 @@ export default function BenefitPackagePoster({ pkg, onClose, onExportJson }) {
                     setTimeout(autoFitZoom, 50);
                   }}
                   className={`py-2 px-3 rounded-xl text-xs font-bold transition-all border flex items-center justify-center gap-1.5 cursor-pointer ${layoutMode === 'landscape'
-                      ? 'border-blue-600 ring-2 ring-blue-500/20 text-blue-900 bg-blue-50'
-                      : 'border-gray-200 text-gray-600 hover:bg-gray-50'
+                    ? 'border-blue-600 ring-2 ring-blue-500/20 text-blue-900 bg-blue-50'
+                    : 'border-gray-200 text-gray-600 hover:bg-gray-50'
                     }`}
                 >
                   <Monitor className="w-4 h-4" />
@@ -1087,8 +1092,8 @@ export default function BenefitPackagePoster({ pkg, onClose, onExportJson }) {
                     setTimeout(autoFitZoom, 50);
                   }}
                   className={`py-2 px-3 rounded-xl text-xs font-bold transition-all border flex items-center justify-center gap-1.5 cursor-pointer ${layoutMode === 'portrait'
-                      ? 'border-blue-600 ring-2 ring-blue-500/20 text-blue-900 bg-blue-50'
-                      : 'border-gray-200 text-gray-600 hover:bg-gray-50'
+                    ? 'border-blue-600 ring-2 ring-blue-500/20 text-blue-900 bg-blue-50'
+                    : 'border-gray-200 text-gray-600 hover:bg-gray-50'
                     }`}
                 >
                   <Smartphone className="w-4 h-4" />

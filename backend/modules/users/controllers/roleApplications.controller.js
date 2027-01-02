@@ -1,7 +1,11 @@
 const { RoleApplication, User, Notification, JobOpening, sequelize } = require('../../../database/models.registry');
 const { Op } = require('sequelize');
 const { normalizeKenyanPhone } = require('../../../middleware/validators');
-const { getIO } = require('../../../realtime/socket');
+const {
+  createNotification,
+  notifyRoleApplicationSubmitted,
+  notifyRoleApplicationStatusUpdate
+} = require('../../../utils/notificationHelpers');
 
 const normalizeRoleSlug = (val, fallback = '') => {
   const cleaned = String(val || '')
@@ -287,8 +291,9 @@ const createRoleApplication = async (req, res) => {
       : null;
 
     // jobOpeningId is optional — applications can be submitted without a specific posting
+    let jobOpening = null;
     if (normalizedJobOpeningId) {
-      const jobOpening = await JobOpening.findByPk(normalizedJobOpeningId, {
+      jobOpening = await JobOpening.findByPk(normalizedJobOpeningId, {
         include: [{ model: RoleApplication, as: 'applications', where: { status: 'approved' }, required: false }]
       });
 
@@ -404,6 +409,9 @@ const createRoleApplication = async (req, res) => {
       return [];
     };
 
+    const normalizedPhone = (phoneNumber && (normalizeKenyanPhone(phoneNumber) || String(phoneNumber).trim())) || user.phone || null;
+    const normalizedEmail = (emailAddress && String(emailAddress).trim().toLowerCase()) || user.email || null;
+
     let application;
     if (existingDraft) {
       // Update existing draft to pending
@@ -420,8 +428,8 @@ const createRoleApplication = async (req, res) => {
         status: 'pending',
         // Framework fields
         fullName: fullName || user.name || null,
-        phoneNumber: phoneNumber || user.phone || null,
-        emailAddress: emailAddress || user.email || null,
+        phoneNumber: normalizedPhone,
+        emailAddress: normalizedEmail,
         currentLocation: currentLocation || null,
         education: education || null,
         experience: experience || null,
@@ -451,8 +459,8 @@ const createRoleApplication = async (req, res) => {
         status: 'pending',
         // Framework fields
         fullName: fullName || user.name || null,
-        phoneNumber: phoneNumber || user.phone || null,
-        emailAddress: emailAddress || user.email || null,
+        phoneNumber: normalizedPhone,
+        emailAddress: normalizedEmail,
         currentLocation: currentLocation || null,
         education: education || null,
         experience: experience || null,
@@ -469,7 +477,10 @@ const createRoleApplication = async (req, res) => {
 
     // --- NOTIFICATION START ---
     try {
-      // Find all Super Admins to notify
+      const roleName = appliedRole.charAt(0).toUpperCase() + appliedRole.slice(1).replace(/_/g, ' ');
+      const applicantDisplayName = application.fullName || user?.name || 'A user';
+
+      // Notify all Super Admins in-app (with real-time Socket.IO emission)
       const superAdmins = await User.findAll({
         where: {
           role: { [Op.in]: ['superadmin', 'super_admin'] }
@@ -477,19 +488,20 @@ const createRoleApplication = async (req, res) => {
         attributes: ['id']
       });
 
-      const applicant = await User.findByPk(userId);
-      const roleName = appliedRole.charAt(0).toUpperCase() + appliedRole.slice(1).replace(/_/g, ' ');
-
       if (superAdmins && superAdmins.length > 0) {
-        const notifications = superAdmins.map(admin => ({
-          userId: admin.id,
-          title: 'New Role Application',
-          message: `${applicant?.name || 'A user'} has applied for the ${roleName} role and is awaiting review.`
-        }));
-
-        await Notification.bulkCreate(notifications);
+        await Promise.all(superAdmins.map(admin =>
+          createNotification(
+            admin.id,
+            'New Role Application',
+            `${applicantDisplayName} has applied for the ${roleName} role and is awaiting review.`,
+            'info'
+          ).catch(() => {})
+        ));
         console.log(`[Notification] Notified ${superAdmins.length} Super Admins about new application from ${userId}`);
       }
+
+      // Notify the applicant via Email, SMS, WhatsApp, and In-App
+      await notifyRoleApplicationSubmitted(application, user, jobOpening);
     } catch (notifErr) {
       console.error('[Notification] Error sending submission notifications:', notifErr);
       // Don't fail the request if notification fails
@@ -612,8 +624,21 @@ const updateRoleApplicationStatus = async (req, res) => {
       });
     }
 
-    // Find the application
-    const application = await RoleApplication.findByPk(id);
+    // Find the application along with user & job opening context
+    const application = await RoleApplication.findByPk(id, {
+      include: [
+        {
+          model: User,
+          as: 'user',
+          attributes: ['id', 'name', 'email', 'phone', 'role', 'roles', 'businessName']
+        },
+        {
+          model: JobOpening,
+          as: 'jobOpening',
+          attributes: ['id', 'title', 'role']
+        }
+      ]
+    });
 
     if (!application) {
       return res.status(404).json({
@@ -623,68 +648,55 @@ const updateRoleApplicationStatus = async (req, res) => {
     }
 
     // Update application status
+    const parsedAdminId = Number(adminId);
+    const resolvedReviewerId = (Number.isInteger(parsedAdminId) && parsedAdminId > 0)
+      ? parsedAdminId
+      : (req.user?.id || null);
+
     application.status = status;
     application.adminNotes = adminNotes;
-    application.reviewedBy = adminId;
+    application.reviewedBy = resolvedReviewerId;
     application.reviewedAt = new Date();
 
     await application.save();
 
-    // If approved, update user role and verification status
-    if (status === 'approved') {
-      const user = await User.findByPk(application.userId);
-      if (user) {
-        // Update the user's roles array (multiple roles support)
-        let currentRoles = user.roles || ['customer'];
-        if (!Array.isArray(currentRoles)) {
-          // Fallback if roles is not yet an array
-          currentRoles = [user.role || 'customer'];
+    // Update user role / application status when linked to a registered user
+    let applicantUser = null;
+    if (application.userId) {
+      applicantUser = await User.findByPk(application.userId);
+      if (applicantUser) {
+        if (status === 'approved') {
+          let currentRoles = applicantUser.roles || ['customer'];
+          if (!Array.isArray(currentRoles)) {
+            currentRoles = [applicantUser.role || 'customer'];
+          }
+
+          const updatedRoles = [...new Set([...currentRoles, application.appliedRole])];
+
+          applicantUser.roles = updatedRoles;
+          applicantUser.role = application.appliedRole;
+          applicantUser.applicationStatus = 'approved';
+          applicantUser.isVerified = true;
+          await applicantUser.save();
+        } else if (status === 'rejected') {
+          applicantUser.applicationStatus = 'rejected';
+          await applicantUser.save();
         }
-
-        // Add new role if not already present
-        const updatedRoles = [...new Set([...currentRoles, application.appliedRole])];
-
-        user.roles = updatedRoles;
-        // Update the user's primary role to the applied role (for backward compatibility)
-        user.role = application.appliedRole;
-        user.applicationStatus = 'approved';
-        user.isVerified = true; // Mark as verified when role application is approved
-        await user.save();
       }
     }
 
-    // --- NOTIFICATION START ---
+    // --- NOTIFICATION START (Email, SMS, WhatsApp, + In-App for registered users) ---
     try {
-      const roleName = application.appliedRole.charAt(0).toUpperCase() + application.appliedRole.slice(1).replace(/_/g, ' ');
-      const statusText = status === 'approved' ? 'Approved' : 'Rejected';
-
-      let message = `Your application for the ${roleName} role has been ${status}.`;
-      if (status === 'rejected' && adminNotes) {
-        message += ` Reason: ${adminNotes}`;
-      } else if (adminNotes) {
-        message += ` Admin Notes: ${adminNotes}`;
+      if (status === 'approved' || status === 'rejected' || (status === 'pending' && adminNotes && String(adminNotes).trim())) {
+        await notifyRoleApplicationStatusUpdate(
+          application,
+          applicantUser || application.user || null,
+          status,
+          adminNotes,
+          application.jobOpening || null
+        );
+        console.log(`[Notification] Dispatched multi-channel status update (${status}) for application #${application.id} (userId=${application.userId || 'GUEST'})`);
       }
-
-      await Notification.create({
-        userId: application.userId,
-        title: `Role Application ${statusText}`,
-        message: message
-      });
-
-      const io = getIO();
-      if (io) {
-        // Fetch the created notification to emit it (or construct payload)
-        // We can just emit the message payload directly for simplicity and speed
-        io.to(`user:${application.userId}`).emit('notification:new', {
-          userId: application.userId,
-          title: `Role Application ${statusText}`,
-          message: message,
-          type: 'role_application_update',
-          createdAt: new Date()
-        });
-      }
-
-      console.log(`[Notification] Notified user ${application.userId} about application ${status}`);
     } catch (notifErr) {
       console.error('[Notification] Error sending status update notification:', notifErr);
     }
@@ -884,8 +896,9 @@ const createGuestRoleApplication = async (req, res) => {
       : null;
 
     // Validate job opening — optional, only validate if provided
+    let jobOpening = null;
     if (normalizedJobOpeningId) {
-      const jobOpening = await JobOpening.findByPk(normalizedJobOpeningId, {
+      jobOpening = await JobOpening.findByPk(normalizedJobOpeningId, {
         include: [{ model: RoleApplication, as: 'applications', where: { status: 'approved' }, required: false }]
       });
 
@@ -956,6 +969,9 @@ const createGuestRoleApplication = async (req, res) => {
       }
     }
 
+    const normalizedGuestPhone = normalizeKenyanPhone(phoneNumber || guestPhone) || (phoneNumber || guestPhone).trim();
+    const normalizedGuestEmail = (emailAddress || guestEmail).trim().toLowerCase();
+
     const application = await RoleApplication.create({
       userId: null,           // guest — no account
       guestName: guestName.trim(),
@@ -974,8 +990,8 @@ const createGuestRoleApplication = async (req, res) => {
       userAgent: req.get('User-Agent'),
       // Framework fields
       fullName: fullName || guestName.trim(),
-      phoneNumber: phoneNumber || normalizeKenyanPhone(guestPhone) || guestPhone.trim(),
-      emailAddress: emailAddress || guestEmail.trim().toLowerCase(),
+      phoneNumber: normalizedGuestPhone,
+      emailAddress: normalizedGuestEmail,
       currentLocation: currentLocation || null,
       education: education || null,
       experience: experience || null,
@@ -986,6 +1002,34 @@ const createGuestRoleApplication = async (req, res) => {
       cvUrl: cvUrl || null,
       supportingDocuments: parsedGuestDocs
     });
+
+    // --- NOTIFICATION START ---
+    try {
+      const roleName = normalizedAppliedRole.charAt(0).toUpperCase() + normalizedAppliedRole.slice(1).replace(/_/g, ' ');
+      const guestDisplayName = application.fullName || application.guestName || 'A guest applicant';
+
+      // Notify Super Admins in-app
+      const superAdmins = await User.findAll({
+        where: { role: { [Op.in]: ['superadmin', 'super_admin'] } },
+        attributes: ['id']
+      });
+      if (superAdmins && superAdmins.length > 0) {
+        await Promise.all(superAdmins.map(admin =>
+          createNotification(
+            admin.id,
+            'New Guest Role Application',
+            `${guestDisplayName} (Guest) applied for the ${roleName} role and is awaiting review.`,
+            'info'
+          ).catch(() => {})
+        ));
+      }
+
+      // Notify the guest applicant via Email, SMS, and WhatsApp
+      await notifyRoleApplicationSubmitted(application, null, jobOpening);
+    } catch (notifErr) {
+      console.error('[Notification] Error sending guest submission notifications:', notifErr);
+    }
+    // --- NOTIFICATION END ---
 
     res.status(201).json({
       success: true,

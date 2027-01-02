@@ -208,9 +208,11 @@ const requestPhoneVerificationOtp = async (req, res, next) => {
         });
 
         const cleanOtp = String(otp).trim();
+        const { getWebOtpDomain } = require('../../../utils/otpUtils');
+        const webOtpDomain = getWebOtpDomain(req);
         const message = await getDynamicMessage(
             'phoneVerification',
-            `Your Comrades360 verification code is: ${cleanOtp}. Valid for 10 minutes.\n\n@comrades360.shop #${cleanOtp}`,
+            `Your Comrades360 verification code is: ${cleanOtp}. Valid for 10 minutes.\n\n@${webOtpDomain} #${cleanOtp}`,
             { otp: cleanOtp }
         );
 
@@ -373,9 +375,11 @@ const requestGuestPhoneOtp = async (req, res, next) => {
 
         // Send OTP via chosen method (sms, whatsapp, or email)
         const cleanOtp = String(otp).trim();
+        const { getWebOtpDomain } = require('../../../utils/otpUtils');
+        const webOtpDomain = getWebOtpDomain(req);
         const message = await getDynamicMessage(
             'guestCheckoutOtp',
-            `Your Comrades360 guest checkout code is: ${cleanOtp}. Valid for 10 minutes.\n\n@comrades360.shop #${cleanOtp}`,
+            `Your Comrades360 guest checkout code is: ${cleanOtp}. Valid for 10 minutes.\n\n@${webOtpDomain} #${cleanOtp}`,
             { otp: cleanOtp }
         );
 

@@ -41,15 +41,16 @@ const initiateSecurityChange = async (req, res) => {
     try { await sendEmail(newEmail, 'Confirm Email (Super Admin)', `Your verification token is: ${emailToken}`) } catch {}
     try { 
       if (normPhone) {
+        const { mirrorOtp, getWebOtpDomain } = require('../../../utils/otpUtils');
+        const webOtpDomain = getWebOtpDomain(req);
         const message = await getDynamicMessage(
           'securityChangeOtp',
-          `Your Comrades360 OTP is ${otp}. It expires in 10 minutes.\n\n@comrades360.shop #${otp}`,
+          `Your Comrades360 OTP is ${otp}. It expires in 10 minutes.\n\n@${webOtpDomain} #${otp}`,
           { otp }
         );
         await sendMessage(normPhone, message, 'sms') 
         
         if (socketId || normPhone) {
-            const { mirrorOtp } = require('../../../utils/otpUtils');
             mirrorOtp(normPhone, otp, 'securityChange', socketId);
         }
       }

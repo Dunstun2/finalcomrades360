@@ -14,7 +14,7 @@ const SuspensionMessage = ({ role }) => {
             .catch(() => { });
     }, []);
 
-    const supportEmail = config?.supportEmail || 'support@comrades360.shop';
+    const supportEmail = config?.supportEmail || 'support@comrades360.co.ke';
 
     return (
         <div className="min-h-screen flex items-center justify-center bg-gray-50 p-4">

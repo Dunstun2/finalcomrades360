@@ -105,6 +105,8 @@ const IS_DEV = process.env.NODE_ENV !== 'production';
 // Dynamically build allowed origins
 const allowedOrigins = [
   process.env.FRONTEND_URL,
+  'https://comrades360.co.ke',
+  'https://www.comrades360.co.ke',
   'https://comrades360.shop',
   'https://www.comrades360.shop',
   ...(IS_DEV ? [
@@ -573,6 +575,8 @@ const DEFAULT_PORT = process.env.BACKEND_PORT || (process.env.NODE_ENV === 'prod
 // Socket.IO configuration
 const socketAllowedOrigins = [
   process.env.FRONTEND_URL,
+  'https://comrades360.co.ke',
+  'https://www.comrades360.co.ke',
   'https://comrades360.shop',
   'https://www.comrades360.shop',
   ...(process.env.NODE_ENV !== 'production' ? [

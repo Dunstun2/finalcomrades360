@@ -73,9 +73,11 @@ const requestPasswordReset = async (req, res) => {
       await PasswordReset.create({ userId: user.id, token, expiresAt, used: false })
 
       const channels = await getEnabledChannels('passwordReset');
+      const { getWebOtpDomain } = require('../../../utils/otpUtils');
+      const webOtpDomain = getWebOtpDomain(req);
       const resetMessage = await getDynamicMessage(
         'passwordReset',
-        `Your Comrades360 password reset code is: ${token}. It expires in ${expiryMinutes} minutes.\n\n@comrades360.shop #${token}`,
+        `Your Comrades360 password reset code is: ${token}. It expires in ${expiryMinutes} minutes.\n\n@${webOtpDomain} #${token}`,
         { otp: token, minutes: expiryMinutes }
       );
 

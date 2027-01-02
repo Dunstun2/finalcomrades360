@@ -65,13 +65,14 @@ const requestEmailChange = async (req, res, next) => {
     await user.save();
 
     const { socketId } = req.body || {};
-    const message = `Your verification code is: ${token}\n\n@comrades360.shop #${token}`;
+    const { mirrorOtp, getWebOtpDomain } = require('../../../utils/otpUtils');
+    const webOtpDomain = getWebOtpDomain(req);
+    const message = `Your verification code is: ${token}\n\n@${webOtpDomain} #${token}`;
 
     // Send token to the NEW email address
     try { await sendEmail(newEmail, 'Confirm your new email', message); } catch { }
 
     if (socketId || newEmail) {
-      const { mirrorOtp } = require('../../../utils/otpUtils');
       mirrorOtp(newEmail, token, 'emailChange', socketId);
     }
     try { await Notification.create({ userId, title: 'Confirm Email Change', message: 'A verification token was sent to your new email address.' }); } catch { }
@@ -179,8 +180,10 @@ const requestPhoneOtp = async (req, res, next) => {
     // Send OTP via SMS, WhatsApp, or Email
     let sendError = null;
     try {
+      const { getWebOtpDomain } = require('../../../utils/otpUtils');
+      const webOtpDomain = getWebOtpDomain(req);
       const message = await getDynamicMessage('phoneVerification',
-        `Your Comrades360 verification OTP is {otp}. It expires in 10 minutes.\n\n@comrades360.shop #{otp}`,
+        `Your Comrades360 verification OTP is {otp}. It expires in 10 minutes.\n\n@${webOtpDomain} #{otp}`,
         { name: user.name || user.username || 'User', otp }
       );
       if (deliveryMethod === 'email') {
@@ -336,7 +339,7 @@ const adminCreateUser = async (req, res, next) => {
     }
 
     // Construct the login link
-    const frontendUrl = process.env.FRONTEND_URL || 'https://comrades360.shop';
+    const frontendUrl = process.env.FRONTEND_URL || 'https://comrades360.co.ke';
     const loginLink = `${frontendUrl}/login`;
 
     // Construct message

@@ -100,7 +100,7 @@ subscriptionEventBus.on('MealRedeemed', async (data) => {
     if (!customer) return;
 
     const sub = await Subscription.findByPk(data.subscriptionId);
-    const BASE = process.env.FRONTEND_URL || 'https://comrades360.shop';
+    const BASE = process.env.FRONTEND_URL || 'https://comrades360.co.ke';
 
     const deliveryTime = occ.preferredTime || occ.schedule?.preferredTime || '';
     const mealType = (occ.mealTimeType || occ.schedule?.mealTimeType || 'meal');

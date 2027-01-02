@@ -321,7 +321,7 @@ const initSubscriptionCrons = () => {
           const mealType = (occ.mealTimeType || occ.schedule?.mealTimeType || 'meal');
           const address = occ.deliveryAddress || sub.guestDeliveryAddress || 'your delivery address';
 
-          const BASE = process.env.FRONTEND_URL || 'https://comrades360.shop';
+          const BASE = process.env.FRONTEND_URL || 'https://comrades360.co.ke';
           const rescheduleUrl = customer.userId
             ? `${BASE}/customer/meal-plans?tab=schedule&occ=${occ.id}`
             : `${BASE}/guest/subscriptions/${sub.guestManageToken || ''}?tab=schedule&occ=${occ.id}`;
@@ -390,8 +390,8 @@ const initSubscriptionCrons = () => {
           const planName = sub.plan?.name || 'your subscription';
           const expiryFormatted = new Date(sub.expiryDate).toLocaleDateString('en-KE', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
           const manageUrl = customer.userId
-            ? `${process.env.FRONTEND_URL || 'https://comrades360.shop'}/customer/subscriptions`
-            : `${process.env.FRONTEND_URL || 'https://comrades360.shop'}/guest/subscriptions/${sub.guestManageToken || ''}`;
+            ? `${process.env.FRONTEND_URL || 'https://comrades360.co.ke'}/customer/subscriptions`
+            : `${process.env.FRONTEND_URL || 'https://comrades360.co.ke'}/guest/subscriptions/${sub.guestManageToken || ''}`;
 
           try {
             await sendCustomerNotificationAcrossChannels('subscriptionExpiryWarning', {

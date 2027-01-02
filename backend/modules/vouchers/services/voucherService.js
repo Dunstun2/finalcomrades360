@@ -16,7 +16,7 @@ const VOUCHER_NOTIFICATION_DEFAULTS = {
   voucherGiftBuyerActivated:
     `✅ *Gift Voucher Activated!*\n\nHi {buyerName},\n\nYour gift voucher *{voucherCode}* (KES {value}) for {recipientName} has been activated and sent to them!\n\n📅 Valid Until: {expiresAt}\n\n_Comrades360_`,
   voucherPaymentRejected:
-    `❌ *Voucher Payment Rejected*\n\nHi {name},\n\nUnfortunately, we could not verify your payment for voucher *{voucherCode}*.\n\nReason: {reason}\n\nPlease contact support if you believe this is an error or try purchasing again at comrades360.shop\n\n_Comrades360_`,
+    `❌ *Voucher Payment Rejected*\n\nHi {name},\n\nUnfortunately, we could not verify your payment for voucher *{voucherCode}*.\n\nReason: {reason}\n\nPlease contact support if you believe this is an error or try purchasing again at comrades360.co.ke\n\n_Comrades360_`,
   voucherAdminPendingAlert:
     `🔔 *New Manual Payment Voucher*\n\nVoucher: {voucherCode}\nBuyer: {buyerName} ({buyerPhone})\nPackage: {packageName}\nAmount: KES {amount}\n{proofStatus}\n\nPlease verify in Admin → Voucher Management → Pending Verification.`,
   voucherBalanceAdjusted:
@@ -710,7 +710,7 @@ class VoucherService {
 
     const formattedExpiry = formatDate(voucher.expiresAt);
     const formattedPrevExpiry = formatDate(previousExpiry);
-    const baseUrl = process.env.FRONTEND_URL || 'https://comrades360.shop';
+    const baseUrl = process.env.FRONTEND_URL || 'https://comrades360.co.ke';
     const redeemUrl = `${baseUrl}/vouchers/redeem?code=${voucher.code}`;
     const pkgName = packageName || voucher.package?.name || 'Voucher Package';
 

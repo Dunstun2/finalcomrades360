@@ -11,7 +11,7 @@ const MPESA_CONFIG = {
   consumerSecret: process.env.MPESA_CONSUMER_SECRET,
   shortcode: process.env.MPESA_SHORTCODE || '174379', // Default sandbox shortcode
   passkey: process.env.MPESA_PASSKEY,
-  callbackUrl: process.env.MPESA_CALLBACK_URL || `${process.env.FRONTEND_URL || 'https://comrades360.shop'}/api/payments/mpesa/callback`,
+  callbackUrl: process.env.MPESA_CALLBACK_URL || `${process.env.FRONTEND_URL || 'https://comrades360.co.ke'}/api/payments/mpesa/callback`,
   accountReference: process.env.MPESA_ACCOUNT_REFERENCE || 'Comrades360',
   transactionDesc: 'Comrades360 Order Payment',
   // Enhanced configuration
@@ -68,7 +68,7 @@ class MpesaService {
       const configRecord = await PlatformConfig.findOne({ where: { key: 'mpesa_config' } });
       if (configRecord) {
         const dbConfig = typeof configRecord.value === 'string' ? JSON.parse(configRecord.value) : configRecord.value;
-        
+
         // Merge into MPESA_CONFIG
         if (dbConfig.consumerKey) MPESA_CONFIG.consumerKey = dbConfig.consumerKey;
         if (dbConfig.consumerSecret) MPESA_CONFIG.consumerSecret = dbConfig.consumerSecret;
@@ -76,7 +76,7 @@ class MpesaService {
         if (dbConfig.passkey) MPESA_CONFIG.passkey = dbConfig.passkey;
         if (dbConfig.stkTimeout) MPESA_CONFIG.stkPushTimeout = dbConfig.stkTimeout * 1000;
         if (typeof dbConfig.mockMode === 'boolean') MPESA_CONFIG.mockMode = dbConfig.mockMode;
-        
+
         console.log('✅ M-Pesa config synced from database');
       }
     } catch (err) {
@@ -198,7 +198,7 @@ class MpesaService {
             };
           }
         }
-      } catch (_) {}
+      } catch (_) { }
 
       // Validate inputs
       if (!phoneNumber || !amount || !orderNumber) {

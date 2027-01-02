@@ -771,10 +771,12 @@ const sendRegistrationOtp = async (req, res, next) => {
 
     const minutes = process.env.OTP_EXPIRY_MINUTES || 10;
     const cleanOtp = String(otp).trim();
+    const { getWebOtpDomain } = require('../../../utils/otpUtils');
+    const webOtpDomain = getWebOtpDomain(req);
     // WebOTP format: The last line must be @domain #otp
     const message = await getDynamicMessage(
       'registrationOtp',
-      `Your Comrades360 registration code is: ${cleanOtp}. Expires in ${minutes} mins.\n\n@comrades360.shop #${cleanOtp}`,
+      `Your Comrades360 registration code is: ${cleanOtp}. Expires in ${minutes} mins.\n\n@${webOtpDomain} #${cleanOtp}`,
       { otp: cleanOtp, minutes }
     );
 

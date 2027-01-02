@@ -1,5 +1,6 @@
 import React, { useEffect } from 'react';
-import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { FaBriefcase } from 'react-icons/fa';
 import PendingApplications from '@/modules/admin/components/UserManagementComponents/PendingApplications';
 import ApprovedApplications from '@/modules/admin/components/UserManagementComponents/ApprovedApplications';
 import RejectedApplications from '@/modules/admin/components/UserManagementComponents/RejectedApplications';
@@ -58,6 +59,13 @@ export default function RoleApplicationsManager() {
           <h3 className="text-lg font-semibold text-gray-800">Role Applications Management</h3>
           <p className="text-sm text-gray-600">Manage all role applications in one place</p>
         </div>
+        <Link
+          to="/dashboard/users/job-openings"
+          className="inline-flex items-center gap-2 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium rounded-lg shadow-sm transition-colors self-start sm:self-auto"
+        >
+          <FaBriefcase className="w-4 h-4" />
+          <span>Job Openings</span>
+        </Link>
       </div>
 
       {/* Tabs */}

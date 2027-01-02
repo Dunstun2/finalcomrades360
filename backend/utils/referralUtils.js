@@ -28,7 +28,7 @@ const generateUniqueReferralCode = async () => {
 
 // Generate a referral link for a user
 const generateReferralLink = (userId, referralCode) => {
-  const baseUrl = process.env.FRONTEND_URL || 'https://comrades360.shop';
+  const baseUrl = process.env.FRONTEND_URL || 'https://comrades360.co.ke';
   return `${baseUrl}/register?ref=${referralCode}`;
 };
 

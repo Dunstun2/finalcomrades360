@@ -1314,7 +1314,7 @@ class VoucherController {
           voucherPackageId: null,
           userId: linkedUserId,
           buyerName: 'Comrades360 Administration',
-          buyerEmail: 'admin@comrades360.shop',
+          buyerEmail: 'admin@comrades360.co.ke',
           buyerPhone: 'System',
           isGift: true,
           recipientName: recipientName.trim(),

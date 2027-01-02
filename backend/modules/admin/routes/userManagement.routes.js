@@ -653,10 +653,12 @@ router.patch('/users/:userId/verification', auth, adminOnly, async (req, res) =>
     if (sendVerificationSms && !phoneVerified) {
       try {
         const verificationCode = Math.floor(100000 + Math.random() * 900000).toString();
+        const { getWebOtpDomain } = require('../../../utils/otpUtils');
+        const webOtpDomain = getWebOtpDomain(req);
 
         const message = await getDynamicMessage(
           'phoneVerification',
-          `Your Comrades360 verification code is: ${verificationCode}. Valid for 10 minutes.\n\n@comrades360.shop #${verificationCode}`,
+          `Your Comrades360 verification code is: ${verificationCode}. Valid for 10 minutes.\n\n@${webOtpDomain} #${verificationCode}`,
           { otp: verificationCode }
         );
         await sendMessage(

@@ -25,7 +25,10 @@
   RewriteCond %{HTTPS} off
   RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]
 
-  # 0b. Redirect www to non-www (canonical domain)
+  # 0b. Redirect www to non-www per domain (Option B: serve .co.ke and .shop independently)
+  RewriteCond %{HTTP_HOST} ^www\.comrades360\.co\.ke$ [NC]
+  RewriteRule ^ https://comrades360.co.ke%{REQUEST_URI} [L,R=301]
+
   RewriteCond %{HTTP_HOST} ^www\.comrades360\.shop$ [NC]
   RewriteRule ^ https://comrades360.shop%{REQUEST_URI} [L,R=301]
 
