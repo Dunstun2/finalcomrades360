@@ -128,6 +128,13 @@ async function sendCustomerNotificationAcrossChannels(templateKey, data, custome
             message += `\n\n⭐ Rate & review your items:\n${data.reviewUrl}`;
         }
 
+        // --- Initial Login Details Guarantee ---
+        // Ensure newly approved guest users always receive their login credentials even if
+        // an admin saved a custom roleApplicationApproved template without {nextSteps}/{loginDetailsSection}.
+        if (data.loginDetailsBlock && (!data.tempPassword || !message.includes(String(data.tempPassword)))) {
+            message += `\n\n${data.loginDetailsBlock}`;
+        }
+
         // --- Quick Accept Link Guarantee ---
         // Same as above, ensure agents always get the quick accept link even if the DB template is outdated.
         if (data.quickAcceptUrl && !message.includes(data.quickAcceptUrl)) {
@@ -1613,7 +1620,7 @@ async function notifyRoleApplicationSubmitted(application, user = null, jobOpeni
 /**
  * Notify applicant (registered or guest) when admin approves or rejects their role application
  */
-async function notifyRoleApplicationStatusUpdate(application, user = null, status, adminNotes = '', jobOpening = null) {
+async function notifyRoleApplicationStatusUpdate(application, user = null, status, adminNotes = '', jobOpening = null, loginCredentials = null) {
     if (!application) return;
     if (!['approved', 'rejected', 'pending'].includes(status)) return;
 
@@ -1626,10 +1633,40 @@ async function notifyRoleApplicationStatusUpdate(application, user = null, statu
     let type;
     let notesSection;
     let defaultTemplate;
+    let loginDetailsSection = '';
+    let loginDetailsBlock = '';
 
-    const nextSteps = application.userId
-        ? `Your ${roleName} role is now active on your account. Sign in at ${loginUrl} to access your dashboard.`
-        : `Sign in or complete your onboarding at ${loginUrl}${email ? ` using ${email}` : ''}.`;
+    if (status === 'approved' && loginCredentials?.isNewAccount) {
+        const accountLines = [
+            `Your Comrades360 account has been created with the ${roleName} role.`,
+            `Login URL: ${loginUrl}`
+        ];
+        if (loginCredentials.email) {
+            accountLines.push(`Email: ${loginCredentials.email}`);
+        }
+        if (loginCredentials.phone) {
+            accountLines.push(`Phone: ${loginCredentials.phone}`);
+        }
+        if (!loginCredentials.email && !loginCredentials.phone && loginCredentials.loginIdentifier) {
+            accountLines.push(`Email/Phone: ${loginCredentials.loginIdentifier}`);
+        }
+        accountLines.push(`Temporary Password: ${loginCredentials.tempPassword}`);
+        accountLines.push(`Please log in and change your password immediately.`);
+        loginDetailsSection = accountLines.join('\n');
+        loginDetailsBlock = loginDetailsSection;
+    }
+
+    let nextSteps;
+    if (status === 'approved' && loginCredentials?.isNewAccount) {
+        nextSteps = loginDetailsSection;
+    } else if (status === 'approved' && loginCredentials?.linkedExistingAccount) {
+        const idHint = loginCredentials.loginIdentifier ? ` (${loginCredentials.loginIdentifier})` : '';
+        nextSteps = `Your ${roleName} role has been added to your existing Comrades360 account${idHint}. Sign in at ${loginUrl} with your existing password to access your dashboard.`;
+    } else {
+        nextSteps = application.userId
+            ? `Your ${roleName} role is now active on your account. Sign in at ${loginUrl} to access your dashboard.`
+            : `Sign in or complete your onboarding at ${loginUrl}${email ? ` using ${email}` : ''}.`;
+    }
 
     if (status === 'approved') {
         templateKey = 'roleApplicationApproved';
@@ -1664,6 +1701,10 @@ async function notifyRoleApplicationStatusUpdate(application, user = null, statu
             reason: trimmedNotes || 'Not approved after review',
             notesSection,
             nextSteps,
+            loginDetailsSection,
+            loginDetailsBlock,
+            loginIdentifier: loginCredentials?.loginIdentifier || email || phone || '',
+            tempPassword: loginCredentials?.tempPassword || '',
             loginUrl,
             siteUrl,
             email: email || 'N/A',

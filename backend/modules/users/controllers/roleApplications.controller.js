@@ -1,6 +1,10 @@
+const crypto = require('crypto');
+const bcrypt = require('bcryptjs');
+const { v4: uuidv4 } = require('uuid');
 const { RoleApplication, User, Notification, JobOpening, sequelize } = require('../../../database/models.registry');
 const { Op } = require('sequelize');
-const { normalizeKenyanPhone } = require('../../../middleware/validators');
+const { normalizeKenyanPhone, getKenyanPhoneVariants, isValidEmail } = require('../../../middleware/validators');
+const { generateUniqueReferralCode } = require('../../../utils/referralUtils');
 const {
   createNotification,
   notifyRoleApplicationSubmitted,
@@ -611,6 +615,123 @@ const getRoleApplications = async (req, res) => {
     });
   }
 };
+/**
+ * Provision a new User account (or link an existing matching User) when an
+ * unlinked/guest RoleApplication is approved. Returns the linked/created User
+ * and initial login credentials when a new account was created.
+ */
+const provisionOrLinkGuestUserOnApproval = async (application) => {
+  const cleanEmailInput = (val) => {
+    if (!val) return null;
+    const s = String(val).trim().toLowerCase();
+    if (!s || s.startsWith('noemail_') || s.includes('@placeholder.local') || s.includes('@comrades360.placeholder')) {
+      return null;
+    }
+    return isValidEmail(s) ? s : null;
+  };
+  const cleanPhoneInput = (val) => {
+    if (!val) return null;
+    const s = String(val).trim();
+    if (!s || s.startsWith('nophone_') || s.startsWith('placeholder-')) {
+      return null;
+    }
+    return normalizeKenyanPhone(s) || s;
+  };
+
+  const cleanEmail = cleanEmailInput(application.emailAddress) || cleanEmailInput(application.guestEmail);
+  const cleanPhone = cleanPhoneInput(application.phoneNumber) || cleanPhoneInput(application.guestPhone);
+  const displayName = (application.fullName || application.guestName || (cleanEmail ? cleanEmail.split('@')[0] : cleanPhone) || 'New User').trim();
+
+  if (!cleanEmail && !cleanPhone) {
+    return { user: null, loginCredentials: null };
+  }
+
+  // Check if an account already exists with this email or phone
+  const lookupConditions = [];
+  if (cleanEmail) {
+    lookupConditions.push({ email: cleanEmail });
+  }
+  if (cleanPhone) {
+    const phoneVariants = getKenyanPhoneVariants(cleanPhone);
+    if (phoneVariants.length > 0) {
+      lookupConditions.push({ phone: { [Op.in]: phoneVariants } });
+    }
+  }
+
+  const existingUser = lookupConditions.length > 0
+    ? await User.findOne({ where: { [Op.or]: lookupConditions } })
+    : null;
+
+  if (existingUser) {
+    let currentRoles = existingUser.roles || ['customer'];
+    if (!Array.isArray(currentRoles)) {
+      currentRoles = [existingUser.role || 'customer'];
+    }
+    existingUser.roles = [...new Set([...currentRoles, application.appliedRole])];
+    existingUser.role = application.appliedRole;
+    existingUser.applicationStatus = 'approved';
+    existingUser.isVerified = true;
+    if (cleanEmail && existingUser.email === cleanEmail) existingUser.emailVerified = true;
+    if (cleanPhone) existingUser.phoneVerified = true;
+    await existingUser.save();
+
+    application.userId = existingUser.id;
+    await application.save();
+
+    const identifier = cleanEmail || (!String(existingUser.email || '').includes('@placeholder.local') ? existingUser.email : cleanPhone) || existingUser.phone;
+    return {
+      user: existingUser,
+      loginCredentials: {
+        isNewAccount: false,
+        linkedExistingAccount: true,
+        loginIdentifier: identifier,
+        email: cleanEmail,
+        phone: cleanPhone
+      }
+    };
+  }
+
+  // Create a brand new user account with initial temporary password
+  const tempPassword = crypto.randomBytes(4).toString('hex'); // 8-char initial password
+  const hashedPassword = await bcrypt.hash(tempPassword, 10);
+  const publicId = uuidv4();
+  const referralCode = await generateUniqueReferralCode();
+
+  const emailValue = cleanEmail || `noemail_${publicId}@placeholder.local`;
+  const phoneValue = cleanPhone || `nophone_${publicId}`;
+
+  const createdUser = await User.create({
+    name: displayName,
+    email: emailValue,
+    phone: phoneValue,
+    password: hashedPassword,
+    role: application.appliedRole,
+    roles: [application.appliedRole],
+    publicId,
+    referralCode,
+    applicationStatus: 'approved',
+    isVerified: true,
+    emailVerified: !!cleanEmail,
+    phoneVerified: !!cleanPhone,
+    mustChangePassword: true
+  });
+
+  application.userId = createdUser.id;
+  await application.save();
+
+  return {
+    user: createdUser,
+    loginCredentials: {
+      isNewAccount: true,
+      linkedExistingAccount: false,
+      loginIdentifier: cleanEmail || cleanPhone,
+      email: cleanEmail,
+      phone: cleanPhone,
+      tempPassword
+    }
+  };
+};
+
 const updateRoleApplicationStatus = async (req, res) => {
   try {
     const { id } = req.params;
@@ -660,8 +781,9 @@ const updateRoleApplicationStatus = async (req, res) => {
 
     await application.save();
 
-    // Update user role / application status when linked to a registered user
+    // Update user role / application status (or create an account for approved guest applicants)
     let applicantUser = null;
+    let loginCredentials = null;
     if (application.userId) {
       applicantUser = await User.findByPk(application.userId);
       if (applicantUser) {
@@ -683,9 +805,13 @@ const updateRoleApplicationStatus = async (req, res) => {
           await applicantUser.save();
         }
       }
+    } else if (status === 'approved') {
+      const provisioned = await provisionOrLinkGuestUserOnApproval(application);
+      applicantUser = provisioned.user;
+      loginCredentials = provisioned.loginCredentials;
     }
 
-    // --- NOTIFICATION START (Email, SMS, WhatsApp, + In-App for registered users) ---
+    // --- NOTIFICATION START (Email, SMS, WhatsApp, + In-App for registered/newly created users) ---
     try {
       if (status === 'approved' || status === 'rejected' || (status === 'pending' && adminNotes && String(adminNotes).trim())) {
         await notifyRoleApplicationStatusUpdate(
@@ -693,9 +819,10 @@ const updateRoleApplicationStatus = async (req, res) => {
           applicantUser || application.user || null,
           status,
           adminNotes,
-          application.jobOpening || null
+          application.jobOpening || null,
+          loginCredentials
         );
-        console.log(`[Notification] Dispatched multi-channel status update (${status}) for application #${application.id} (userId=${application.userId || 'GUEST'})`);
+        console.log(`[Notification] Dispatched multi-channel status update (${status}) for application #${application.id} (userId=${application.userId || 'GUEST'}, newAccount=${Boolean(loginCredentials?.isNewAccount)})`);
       }
     } catch (notifErr) {
       console.error('[Notification] Error sending status update notification:', notifErr);
@@ -704,7 +831,10 @@ const updateRoleApplicationStatus = async (req, res) => {
 
     res.json({
       success: true,
-      message: 'Application status updated',
+      message: loginCredentials?.isNewAccount
+        ? 'Application approved, user account created, and initial login details sent'
+        : 'Application status updated',
+      accountCreated: Boolean(loginCredentials?.isNewAccount),
       data: application
     });
   } catch (error) {

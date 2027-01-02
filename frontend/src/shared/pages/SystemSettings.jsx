@@ -1965,7 +1965,7 @@ export default function SystemSettings() {
                         onChannelChange={(ch) => updateTemplateChannels('roleApplicationRejected', ch)}
                       />
                     </div>
-                    <p className="mt-4 text-[10px] text-gray-400 font-medium">Available Placeholders: {"{name}, {role}, {jobTitle}, {jobContext}, {applicationId}, {notesSection}, {nextSteps}, {reason}, {adminNotes}, {loginUrl}"}</p>
+                    <p className="mt-4 text-[10px] text-gray-400 font-medium">Available Placeholders: {"{name}, {role}, {jobTitle}, {jobContext}, {applicationId}, {notesSection}, {nextSteps}, {loginDetailsSection}, {loginIdentifier}, {tempPassword}, {reason}, {adminNotes}, {loginUrl}"}</p>
                   </div>
                 </div>
                 <SaveButton onClick={() => updateSettings('whatsapp_config', settings.whatsapp_config)} loading={loading} />

@@ -139,13 +139,13 @@ export default function PendingApplications() {
       }
 
       // Use the admin API to update the application status
-      await adminApi.updateApplicationStatus(id, {
+      const res = await adminApi.updateApplicationStatus(id, {
         status: mappedStatus,
         adminNotes: comments,
         adminId: currentUser?.id || 'admin'
       });
 
-      setSuccess(`Application ${mappedStatus} successfully`);
+      setSuccess(res?.data?.message || `Application ${mappedStatus} successfully`);
       // Reload applications to reflect the changes
       loadApplications();
       return true;
