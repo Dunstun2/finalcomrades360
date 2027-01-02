@@ -1,4 +1,4 @@
-﻿import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate, useParams, useLocation } from 'react-router-dom';
 import { FaUserGraduate, FaUserTie, FaIdCard, FaUpload, FaArrowLeft, FaSave, FaSpinner, FaUsers, FaFilePdf, FaFileWord, FaFileImage, FaFile, FaTrash, FaPaperclip, FaFileContract, FaDownload } from 'react-icons/fa';
 import { useAuth } from '@/contexts/AuthContext';
@@ -45,14 +45,16 @@ const ROLE_OPTIONS = [
 export default function RoleApplicationForm() {
   const { user } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
   const { role: roleParam } = useParams();
 
-  // Pure function for initial state
+  // Format any role param or passed job opening role cleanly (supports standard, admin-created, and custom roles)
   const getInitialRole = () => {
-    if (!roleParam) return ROLE_OPTIONS[0];
-    const normalized = roleParam.toLowerCase().replace(/_/g, ' ');
+    const rawRole = location.state?.jobOpening?.role || roleParam;
+    if (!rawRole) return ROLE_OPTIONS[0];
+    const normalized = String(rawRole).trim().toLowerCase().replace(/[-_]+/g, ' ');
     const found = ROLE_OPTIONS.find(opt => opt.toLowerCase() === normalized);
-    return found || ROLE_OPTIONS[0];
+    return found || normalized.replace(/\b\w/g, c => c.toUpperCase());
   };
 
   const [formData, setFormData] = useState(() => ({
@@ -86,7 +88,6 @@ export default function RoleApplicationForm() {
     expectedRemuneration: ''
   }));
 
-  const location = useLocation();
   const [jobOpeningId, setJobOpeningId] = useState(location.state?.jobId || null);
   const [jobOpeningDetails, setJobOpeningDetails] = useState(location.state?.jobOpening || null);
 
@@ -187,53 +188,54 @@ export default function RoleApplicationForm() {
   // Check for existing roles and pending applications on mount
   useEffect(() => {
     const checkExistingStatus = async () => {
-      if (!user?.id || !roleParam) return;
+      const targetRole = location.state?.jobOpening?.role || roleParam;
+      if (!user?.id || !targetRole) return;
 
-      const normalized = roleParam.toLowerCase().replace(/_/g, ' ');
+      const normalized = String(targetRole).toLowerCase().replace(/[-_]+/g, ' ');
       const found = ROLE_OPTIONS.find(opt => opt.toLowerCase() === normalized);
+      const roleLabel = found || normalized.replace(/\b\w/g, c => c.toUpperCase());
+      const roleToCheck = String(targetRole).trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+      const userRoles = (user.roles || ['customer']).map(r =>
+        String(r || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '')
+      );
 
-      if (found) {
-        const roleToCheck = found.toLowerCase().replace(/ /g, '_');
-        const userRoles = user.roles || ['customer'];
+      // 1. Check if user already holds the role
+      if (userRoles.includes(roleToCheck)) {
+        setModalConfig({
+          type: 'warning',
+          title: 'Role Already Assigned',
+          description: `You already have the ${roleLabel} role and cannot apply for it again.`,
+          onConfirm: () => navigate(-1)
+        });
+        setShowModal(true);
+        return;
+      }
 
-        // 1. Check if user already holds the role
-        if (userRoles.includes(roleToCheck)) {
-          setModalConfig({
-            type: 'warning',
-            title: 'Role Already Assigned',
-            description: `You already have the ${found} role and cannot apply for it again.`,
-            onConfirm: () => navigate(-1)
-          });
-          setShowModal(true);
-          return;
-        }
+      // 2. Check if user has a pending application for this role
+      try {
+        const response = await api.get(`/role-applications/user/${user.id}`);
+        if (response.data.success && response.data.data) {
+          const hasPending = response.data.data.some(
+            app => app.appliedRole === roleToCheck && app.status === 'pending'
+          );
 
-        // 2. Check if user has a pending application for this role
-        try {
-          const response = await api.get(`/role-applications/user/${user.id}`);
-          if (response.data.success && response.data.data) {
-            const hasPending = response.data.data.some(
-              app => app.appliedRole === roleToCheck && app.status === 'pending'
-            );
-
-            if (hasPending) {
-              setModalConfig({
-                type: 'warning',
-                title: 'Application Pending',
-                description: `You already have a pending application for the ${found} role. Please wait for our team to review it.`,
-                onConfirm: () => navigate(-1)
-              });
-              setShowModal(true);
-            }
+          if (hasPending) {
+            setModalConfig({
+              type: 'warning',
+              title: 'Application Pending',
+              description: `You already have a pending application for the ${roleLabel} role. Please wait for our team to review it.`,
+              onConfirm: () => navigate(-1)
+            });
+            setShowModal(true);
           }
-        } catch (err) {
-          console.error('Error checking application status:', err);
         }
+      } catch (err) {
+        console.error('Error checking application status:', err);
       }
     };
 
     checkExistingStatus();
-  }, [user?.id, roleParam, navigate]);
+  }, [user?.id, roleParam, location.state?.jobOpening?.role, navigate]);
 
   // Use a ref to track the last saved state to avoid redundant saves and loops
   const lastSavedDataRef = useRef(null);

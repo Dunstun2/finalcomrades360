@@ -8,7 +8,7 @@ module.exports = (sequelize) => {
             autoIncrement: true
         },
         role: {
-            type: DataTypes.ENUM('seller', 'marketer', 'delivery_agent', 'service_provider'),
+            type: DataTypes.STRING(100),
             allowNull: false
         },
         title: {

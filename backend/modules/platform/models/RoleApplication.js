@@ -28,7 +28,7 @@ module.exports = (sequelize) => {
       allowNull: true
     },
     appliedRole: {
-      type: DataTypes.ENUM('seller', 'marketer', 'delivery_agent', 'service_provider'),
+      type: DataTypes.STRING(100),
       allowNull: false
     },
     status: {

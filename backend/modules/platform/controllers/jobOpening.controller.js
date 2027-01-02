@@ -1,6 +1,15 @@
 const { JobOpening, RoleApplication, User, sequelize } = require('../../../database/models.registry');
 const { Op } = require('sequelize');
 
+const normalizeRoleSlug = (val) => {
+    const cleaned = String(val || '')
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '_')
+        .replace(/^_+|_+$/g, '');
+    return cleaned || String(val || '').trim().toLowerCase();
+};
+
 const createJobOpening = async (req, res) => {
     try {
         const {
@@ -16,8 +25,9 @@ const createJobOpening = async (req, res) => {
 
         const requestedStatus = ['draft', 'active', 'closed', 'filled'].includes(status) ? status : 'active';
         const isDraft = requestedStatus === 'draft';
+        const normalizedRole = normalizeRoleSlug(role);
 
-        if (!role) {
+        if (!normalizedRole) {
             return res.status(400).json({
                 success: false,
                 message: 'Role is required.'
@@ -59,7 +69,7 @@ const createJobOpening = async (req, res) => {
             : (typeof responsibilities === 'string' ? responsibilities : JSON.stringify(responsibilities));
 
         const jobOpening = await JobOpening.create({
-            role,
+            role: normalizedRole,
             title: title && String(title).trim() ? String(title).trim() : 'Untitled Job Opening',
             description: description != null ? String(description).trim() : '',
             imageUrl: imageUrl || '',
@@ -116,7 +126,7 @@ const getJobOpenings = async (req, res) => {
         } else if (!isAdmin) {
             whereClause.status = { [Op.ne]: 'draft' };
         }
-        if (role) whereClause.role = role;
+        if (role) whereClause.role = normalizeRoleSlug(role);
 
         console.log('[DEBUG] Fetching job openings with where:', whereClause);
 
@@ -210,8 +220,10 @@ const updateJobOpening = async (req, res) => {
             ? jobOpening.responsibilities
             : (responsibilities == null ? null : (typeof responsibilities === 'string' ? responsibilities : JSON.stringify(responsibilities)));
 
+        const normalizedRoleUpdate = role !== undefined ? normalizeRoleSlug(role) : '';
+
         await jobOpening.update({
-            role: role || jobOpening.role,
+            role: normalizedRoleUpdate || jobOpening.role,
             title: nextTitle || jobOpening.title,
             description: nextDescription !== undefined ? nextDescription : jobOpening.description,
             imageUrl: nextImageUrl,

@@ -3,6 +3,15 @@ const { Op } = require('sequelize');
 const { normalizeKenyanPhone } = require('../../../middleware/validators');
 const { getIO } = require('../../../realtime/socket');
 
+const normalizeRoleSlug = (val, fallback = '') => {
+  const cleaned = String(val || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  return cleaned || fallback;
+};
+
 // Helper function to handle file uploads
 const handleFileUpload = (file, path) => {
   if (!file) return null;
@@ -36,7 +45,7 @@ const saveDraftApplication = async (req, res) => {
 
     // Check if user already has this role
     const userRoles = user.roles || ['customer'];
-    const normalizedAppliedRole = (appliedRole || 'seller').toLowerCase().replace(/ /g, '_');
+    const normalizedAppliedRole = normalizeRoleSlug(appliedRole, 'seller');
     if (userRoles.includes(normalizedAppliedRole)) {
       console.log('❌ saveDraft: User already has role:', normalizedAppliedRole);
       return res.status(400).json({
@@ -215,7 +224,7 @@ const createRoleApplication = async (req, res) => {
 
     // Check if user already has this role
     const userRoles = user.roles || ['customer'];
-    const normalizedAppliedRole = appliedRole.toLowerCase().replace(/ /g, '_');
+    const normalizedAppliedRole = normalizeRoleSlug(appliedRole, 'seller');
     if (userRoles.includes(normalizedAppliedRole)) {
       console.log('❌ createRoleApplication: User already has role:', normalizedAppliedRole);
       return res.status(400).json({
@@ -868,7 +877,7 @@ const createGuestRoleApplication = async (req, res) => {
       });
     }
 
-    const normalizedAppliedRole = appliedRole.toLowerCase().replace(/ /g, '_');
+    const normalizedAppliedRole = normalizeRoleSlug(appliedRole, 'seller');
 
     const normalizedJobOpeningId = (jobOpeningId !== undefined && jobOpeningId !== null && String(jobOpeningId).trim() !== '')
       ? parseInt(jobOpeningId, 10) || null

@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useRef, useCallback } from 'react';
+import React, { useEffect, useState, useRef, useCallback, useMemo } from 'react';
 import { jobOpeningApi } from '@/shared/services/api';
 import api from '@/shared/services/api';
 import { FaPlus, FaEdit, FaTrash, FaCheckCircle, FaTimesCircle, FaClock, FaImage, FaTimes, FaSave, FaRocket, FaFileContract, FaDownload } from 'react-icons/fa';
@@ -6,6 +6,13 @@ import CustomDialog from '@/shared/components/CustomDialog';
 import { resolveImageUrl } from '@/utils/imageUtils';
 
 const LOCAL_DRAFT_KEY = 'comrades360_job_opening_draft_v1';
+
+const DEFAULT_ROLE_OPTIONS = [
+    { value: 'seller', label: 'Seller' },
+    { value: 'marketer', label: 'Marketer' },
+    { value: 'delivery_agent', label: 'Delivery Agent' },
+    { value: 'service_provider', label: 'Service Provider' }
+];
 
 const INITIAL_FORM_DATA = {
     role: 'seller',
@@ -47,6 +54,8 @@ const readLocalDraft = () => {
 
 export default function JobOpeningManagement() {
     const [openings, setOpenings] = useState([]);
+    const [adminRoles, setAdminRoles] = useState([]);
+    const [isCustomRole, setIsCustomRole] = useState(false);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState(null);
     const [showForm, setShowForm] = useState(false);
@@ -90,6 +99,45 @@ export default function JobOpeningManagement() {
         fetchOpenings();
     }, [fetchOpenings]);
 
+    // Fetch roles created by admin in Role Management
+    useEffect(() => {
+        let mounted = true;
+        api.get('/role-management')
+            .then(res => {
+                if (!mounted) return;
+                const list = Array.isArray(res.data) ? res.data : (res.data?.data || []);
+                setAdminRoles(list);
+            })
+            .catch(err => {
+                console.warn('Could not load admin roles for job opening dropdown:', err.message);
+            });
+        return () => { mounted = false; };
+    }, []);
+
+    // Merge built-in role options with admin-created roles (deduped by slug, excluding generic customer)
+    const roleOptions = useMemo(() => {
+        const map = new Map();
+        DEFAULT_ROLE_OPTIONS.forEach(opt => {
+            map.set(opt.value, { ...opt, isAdminCreated: false });
+        });
+        adminRoles.forEach(r => {
+            const slug = String(r.id || r.name || '')
+                .trim()
+                .toLowerCase()
+                .replace(/[^a-z0-9]+/g, '_')
+                .replace(/^_+|_+$/g, '');
+            if (!slug || slug === 'customer') return;
+            if (!map.has(slug)) {
+                map.set(slug, {
+                    value: slug,
+                    label: r.name || slug.replace(/_/g, ' '),
+                    isAdminCreated: true
+                });
+            }
+        });
+        return Array.from(map.values());
+    }, [adminRoles]);
+
     const hasMeaningfulFormContent = (data) => Boolean(
         data.title?.trim() ||
         data.description?.trim() ||
@@ -115,7 +163,7 @@ export default function JobOpeningManagement() {
         if (!hasMeaningfulFormContent(dataSnapshot)) return;
         if (isAutoSavingRef.current) return;
 
-        const payload = { ...dataSnapshot, status: 'draft' };
+        const payload = { ...dataSnapshot, role: dataSnapshot.role?.trim() || 'seller', status: 'draft' };
         const serialized = JSON.stringify(payload);
         if (serialized === lastServerSnapshotRef.current) return;
 
@@ -189,6 +237,7 @@ export default function JobOpeningManagement() {
         setEditingId(null);
         setEditingOriginalStatus(null);
         setAutoSaveState('idle');
+        setIsCustomRole(false);
         setFormData(INITIAL_FORM_DATA);
         setImagePreview(null);
         setCurrentSection(1);
@@ -204,11 +253,15 @@ export default function JobOpeningManagement() {
 
         const saved = readLocalDraft();
         if (saved?.formData) {
+            const nextRole = saved.formData.role || 'seller';
+            const inList = roleOptions.some(opt => opt.value === nextRole);
+            setIsCustomRole(!inList && nextRole !== '');
             setFormData({ ...INITIAL_FORM_DATA, ...saved.formData, status: saved.formData.status || 'active' });
             setImagePreview(saved.imagePreview || saved.formData.imageUrl || null);
             setCurrentSection(saved.currentSection || 1);
             setLocalSavedAt(saved.savedAt || null);
         } else {
+            setIsCustomRole(false);
             setFormData(INITIAL_FORM_DATA);
             setImagePreview(null);
             setCurrentSection(1);
@@ -225,8 +278,11 @@ export default function JobOpeningManagement() {
 
     const handleEdit = (opening) => {
         if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
+        const openingRole = opening.role || 'seller';
+        const inList = roleOptions.some(opt => opt.value === openingRole);
+        setIsCustomRole(!inList);
         const mapped = {
-            role: opening.role,
+            role: openingRole,
             title: opening.title === 'Untitled Job Opening' ? '' : (opening.title || ''),
             description: opening.description || '',
             imageUrl: opening.imageUrl || '',
@@ -372,6 +428,12 @@ export default function JobOpeningManagement() {
         setSubmitting(true);
         try {
             if (!isDraftStatus) {
+                if (!formData.role?.trim()) {
+                    setCurrentSection(1);
+                    setDialog({ isOpen: true, title: 'Error', message: 'Please select or enter a Role Type before publishing.', type: 'error' });
+                    setSubmitting(false);
+                    return;
+                }
                 if (!formData.title?.trim() || formData.title.trim() === 'Untitled Job Opening') {
                     setCurrentSection(1);
                     setDialog({ isOpen: true, title: 'Error', message: 'Please provide a job title before publishing.', type: 'error' });
@@ -485,16 +547,45 @@ export default function JobOpeningManagement() {
                             <div>
                                 <label className="block text-sm font-medium mb-1">Role Type <span className="text-red-500">*</span></label>
                                 <select
-                                    value={formData.role}
-                                    onChange={e => setFormData({ ...formData, role: e.target.value })}
+                                    value={isCustomRole ? '__custom__' : (roleOptions.some(o => o.value === formData.role) ? formData.role : '__custom__')}
+                                    onChange={e => {
+                                        const val = e.target.value;
+                                        if (val === '__custom__') {
+                                            setIsCustomRole(true);
+                                            setFormData(prev => ({
+                                                ...prev,
+                                                role: roleOptions.some(o => o.value === prev.role) ? '' : prev.role
+                                            }));
+                                        } else {
+                                            setIsCustomRole(false);
+                                            setFormData(prev => ({ ...prev, role: val }));
+                                        }
+                                    }}
                                     className="w-full p-2 border rounded-lg"
                                     required
                                 >
-                                    <option value="seller">Seller</option>
-                                    <option value="marketer">Marketer</option>
-                                    <option value="delivery_agent">Delivery Agent</option>
-                                    <option value="service_provider">Service Provider</option>
+                                    {roleOptions.map(opt => (
+                                        <option key={opt.value} value={opt.value}>
+                                            {opt.label}{opt.isAdminCreated ? ' (Admin Role)' : ''}
+                                        </option>
+                                    ))}
+                                    <option value="__custom__">+ Other (Enter Custom Role)...</option>
                                 </select>
+                                {isCustomRole && (
+                                    <div className="mt-2">
+                                        <input
+                                            type="text"
+                                            value={formData.role}
+                                            onChange={e => setFormData({ ...formData, role: e.target.value })}
+                                            placeholder="Enter custom role name (e.g. Campus Ambassador, Moderator)"
+                                            className="w-full p-2 border border-blue-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 text-sm"
+                                            required
+                                        />
+                                        <p className="text-xs text-gray-500 mt-1">
+                                            Enter any role title if it is not listed above or created in Role Management.
+                                        </p>
+                                    </div>
+                                )}
                             </div>
                             <div>
                                 <label className="block text-sm font-medium mb-1">Number of Positions <span className="text-red-500">*</span></label>
@@ -1023,7 +1114,7 @@ export default function JobOpeningManagement() {
                                         <div className="text-xs text-gray-500 truncate max-w-[250px]">{op.description}</div>
                                     </td>
                                     <td className="px-4 py-3 capitalize text-sm text-gray-600">
-                                        {op.role.replace('_', ' ')}
+                                        {op.role?.replace(/_/g, ' ')}
                                     </td>
                                     <td className="px-4 py-3 text-center">
                                         <div className="text-sm font-semibold">{op.totalApplications || 0}</div>
